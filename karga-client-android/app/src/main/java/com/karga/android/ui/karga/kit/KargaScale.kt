@@ -20,6 +20,21 @@ object KargaCanvas {
 
     /** Below this width the app is treated as narrow (the reported 360 × 740 dp phone sits here). */
     val NARROW: Dp = 380.dp
+
+    /**
+     * The reading width (K72): on a window wider than this, the chat keeps to one column of this width, centred,
+     * and only the top bar and the background span the window. A phone never reaches it, so phones are unchanged.
+     * 640 dp is about 75 characters of body text on a line, the top of the readable range, and leaves clear
+     * margins on a 10-inch tablet (800 dp) and an unfolded foldable (841 dp).
+     */
+    val READING: Dp = 640.dp
+
+    /**
+     * The least width of a card's answer on a wide window (K72): Run and Reject, Skip and Save keep the width of their
+     * label and are never narrower than this, so the pair reads as a pair and each is a comfortable target. A phone
+     * splits the card between its two answers instead, as the frames draw it.
+     */
+    val WIDE_ACTION_MIN: Dp = 96.dp
 }
 
 /**
@@ -40,6 +55,9 @@ data class KargaMetrics(val width: Dp, val height: Dp) {
 
     /** True when the window is narrower than [KargaCanvas.NARROW]. Paired actions stack when they do not fit. */
     val narrow: Boolean = width < KargaCanvas.NARROW
+
+    /** True when the window is wider than [KargaCanvas.READING] (K72): the chat reads in a centred column and its cards size their actions to their content. */
+    val wide: Boolean = width > KargaCanvas.READING
 
     /** A horizontal gutter or gap, scaled to the width. */
     fun gutter(base: Dp): Dp = base * widthScale
