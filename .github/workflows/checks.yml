@@ -38,10 +38,14 @@ jobs:
         with:
           distribution: temurin
           java-version: "17"
-      # The machine's own Android SDK. With the licences accepted, the build
-      # downloads the platform and build-tools it needs.
+      # The machine's own Android SDK. Its command-line tools are not on the
+      # runner's path, so the licences are accepted through their full location.
+      # With the licences accepted, the build downloads the platform and
+      # build-tools it needs.
       - name: Android SDK licences
-        run: yes | sdkmanager --licenses > /dev/null
+        run: >-
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses
+          > /dev/null
       - name: Unit tests and debug builds
         working-directory: karga-client-android
         run: ./gradlew -q test assembleDebug --console=plain
