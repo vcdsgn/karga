@@ -18,8 +18,9 @@ import kotlinx.coroutines.cancel
 
 /**
  * Foreground service (A9) keeping the application-scoped transport alive
- * while the app is backgrounded: a silent, static 'Karga' notification (the sync channel can be turned off on Android 13+; the service stays),
- * started from MainActivity.onStop and stopped from onStart. The
+ * while the app is backgrounded: a silent, static 'Karga' notification (the sync channel can be turned off on Android 13+; the service stays).
+ * Started and stopped by the runtime's hold ([BackgroundHold]): the backgrounding edge and every wake start it,
+ * the end of the last legitimate hold and MainActivity.onStart stop it. The
  * transport itself (ClientRuntime) is process-scoped — this service
  * only holds the process at foreground priority so Doze doesn't freeze
  * the heartbeat mid-conversation. Plain Service: no lifecycle-service
@@ -100,7 +101,7 @@ class ConnectionForegroundService : Service() {
             Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
-        return NotificationCompat.Builder(this, com.karga.android.notify.NotificationChannels.CONNECTION)
+        val builder = NotificationCompat.Builder(this, com.karga.android.notify.NotificationChannels.CONNECTION)
             .setSmallIcon(android.R.drawable.stat_notify_sync)
             .setContentTitle(NOTIFICATION_TEXT)
             .setOngoing(true)
@@ -108,7 +109,14 @@ class ConnectionForegroundService : Service() {
             .setOnlyAlertOnce(true)
             .setContentIntent(tap)
             .setCategory(NotificationCompat.CATEGORY_SERVICE)
-            .build()
+        val manager = androidx.core.app.NotificationManagerCompat.from(this)
+        val channel = manager.getNotificationChannel(com.karga.android.notify.NotificationChannels.CONNECTION)
+        if (ServiceNoticePolicy.immediate(Build.VERSION.SDK_INT, manager.areNotificationsEnabled(), channel?.importance)) {
+            // Android 12+ otherwise holds a notice for a service started from the background for ~10 s: the entry
+            // surfaced after the reply it kept alive. At once, the entry shows for exactly as long as the hold is.
+            builder.setForegroundServiceBehavior(ServiceNoticePolicy.BEHAVIOR)
+        }
+        return builder.build()
     }
 
     companion object {

@@ -3,9 +3,7 @@ package com.karga.android
 import android.Manifest
 import android.content.Context
 import com.karga.android.contract.GatewayFrame
-import com.karga.android.contract.generated.GatewayEvents
 import com.karga.android.contract.generated.SessionListParams
-import com.karga.android.net.AgentPrompt
 import com.karga.android.net.AndroidDeviceKey
 import com.karga.android.net.DataStoreWatermarks
 import com.karga.android.net.DeviceKeySigner
@@ -14,12 +12,13 @@ import com.karga.android.net.OkHttpTransport
 import com.karga.android.net.TransportStatus
 import com.karga.android.net.ConnectionConfig
 import com.karga.android.net.ConnectionConfigStore
+import com.karga.android.service.BackgroundHold
+import com.karga.android.service.ConnectionForegroundService
+import com.karga.android.service.ForegroundServicePort
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.withTimeoutOrNull
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
@@ -440,8 +439,31 @@ class ClientRuntime(
     /** K44 (F30.14): the phone asks its server to register it again. */
     fun registerThisPhoneAgain() = pushController.registerAgain()
 
-    /** R4c §5/§7: teardown countdown (grace end / ceiling / must-post) while a hold runs. */
-    private var holdCheckJob: Job? = null
+    /**
+     * N14 (R4c) + K53: the background hold — the machine, the service, the park and the §5b notice behind one
+     * arbiter. Pure ([BackgroundHold] is JVM-proven); these are the production ports. The runtime is the service's
+     * one writer: every background start and stop goes through the hold, so the service runs exactly while a
+     * legitimate hold does.
+     */
+    private val hold = BackgroundHold(
+        machine = wakeMachine,
+        isForeground = { foregroundTracker.isForeground },
+        service = object : ForegroundServicePort {
+            override fun start() = ConnectionForegroundService.start(appContext)
+            override fun stop() = ConnectionForegroundService.stop(appContext)
+        },
+        park = ::parkClient,
+        postGenericNotice = ::postGenericNotice,
+        onServiceStartRefused = { refused ->
+            android.util.Log.w(TAG, "N14 FGS start rejected: ${refused.message}")
+            logWake(lastWakeTrigger ?: com.karga.android.notify.WakeTrigger.DOORBELL, "fgs-rejected", refused.javaClass.simpleName)
+        },
+        onServiceRestartWake = {
+            android.util.Log.i(TAG, "N14: service started with no hold — treating as a wake")
+            onPushWake(com.karga.android.notify.WakeTrigger.SERVICE_RESTART)
+        },
+        scope = scope,
+    )
 
     // ── PF3-2 (docs/briefs/PF3-2-quiet-tick.md): the quiet tick ──
 
@@ -480,30 +502,11 @@ class ClientRuntime(
         // and Online transitions (register per contract §2.2 (a)).
         scope.launch {
             _clients.flatMapLatest { it?.events ?: emptyFlow() }.collect { frame ->
-                val sid = frame.frame.params.sessionId
-                when (frame.frame.params.type) {
-                    GatewayEvents.MESSAGE_START -> wakeMachine.onTurnStart(sid)
-                    GatewayEvents.MESSAGE_COMPLETE -> {
-                        wakeMachine.onTurnTerminal(sid)
-                        wakeMachine.onNotified() // §5b: the replay produced a notification
-                    }
-                    GatewayEvents.ERROR -> wakeMachine.onTurnTerminal(sid)
-                    else -> Unit
-                }
-                onHoldStateChanged()
+                hold.onGatewayEvent(frame.frame.params.type, frame.frame.params.sessionId)
             }
         }
         scope.launch {
-            _clients.flatMapLatest { it?.prompts ?: emptyFlow() }.collect { prompt ->
-                when (prompt) {
-                    is AgentPrompt.Active -> {
-                        wakeMachine.onPromptOpened()
-                        wakeMachine.onNotified()
-                    }
-                    is AgentPrompt.Cancelled -> wakeMachine.onPromptClosed()
-                }
-                onHoldStateChanged()
-            }
+            _clients.flatMapLatest { it?.prompts ?: emptyFlow() }.collect { prompt -> hold.onPrompt(prompt) }
         }
         scope.launch {
             pushController.bootstrap(appContext, configStore.notifications.first())
@@ -519,8 +522,7 @@ class ClientRuntime(
         }
         // R4c §1 row 1: foreground always has its socket; a parked client returns now.
         foregroundTracker.onForegroundGained {
-            wakeMachine.onForegroundGained()
-            holdCheckJob?.cancel()
+            hold.onForegroundGained()
             if (_clients.value == null) {
                 scope.launch {
                     val config = activeConfig ?: configStore.current() ?: return@launch
@@ -614,8 +616,7 @@ class ClientRuntime(
         }
         scope.launch {
             launchClientWhenConfigured(configStore.config, ::applyConfig) {
-                foregroundTracker.isForeground ||
-                    wakeMachine.evaluate() != com.karga.android.notify.HoldDecision.Release
+                foregroundTracker.isForeground || hold.isHeld()
             }
         }
     }
@@ -772,23 +773,19 @@ class ClientRuntime(
     }
 
     /**
-     * N14 (R4c §1): called from MainActivity.onStop at the backgrounding edge —
-     * evaluates the background hold and PARKS the client when nothing is
-     * running (row 2: no socket, no FGS, no timers). Returns whether the FGS
-     * should start (rows 3/4: a live turn, or a wake's fetch window).
+     * N14 (R4c §1) + K53: MainActivity.onStop at the backgrounding edge (never on a recreate). The hold
+     * evaluates the background state and does what it says: row 2 — nothing runs — parks the client; rows 3/4 —
+     * a live turn, a wake's fetch window, a grace — start the foreground service and arm the teardown
+     * countdowns. Returns whether the app holds.
      */
-    fun shouldHoldForeground(): Boolean {
-        wakeMachine.onBackgrounded()
-        return when (val decision = wakeMachine.evaluate()) {
-            is com.karga.android.notify.HoldDecision.Hold -> {
-                scheduleHoldCheck()
-                true
-            }
-            com.karga.android.notify.HoldDecision.Release -> {
-                parkClient()
-                false
-            }
-        }
+    fun onBackgrounded(): Boolean = hold.onBackgrounded()
+
+    /** R4c §5b: a wake may never end notification-less — the generic content-free notice stands in when no event
+     *  produced one. The push-log entry names the trigger and how the digest ended. */
+    private fun postGenericNotice() {
+        com.karga.android.notify.WakeNotifier.postGeneric(appContext)
+        android.util.Log.i(TAG, "N14 wake: generic notice posted (no event produced a notification)")
+        logWake(lastWakeTrigger ?: com.karga.android.notify.WakeTrigger.DOORBELL, "generic", lastDigestNote)
     }
 
     /**
@@ -811,22 +808,14 @@ class ClientRuntime(
             return
         }
         lastWakeTrigger = trigger
-        val opened: com.karga.android.notify.WakeOutcome.Opened
-        when (val outcome = wakeMachine.onWake(trigger, foregroundTracker.isForeground)) {
-            is com.karga.android.notify.WakeOutcome.Opened -> {
+        when (val outcome = hold.onWake(trigger)) {
+            is com.karga.android.notify.WakeOutcome.Opened ->
                 android.util.Log.i(TAG, "N14 wake (${trigger.name.lowercase()}): ${outcome.reason}")
-                opened = outcome
-            }
             is com.karga.android.notify.WakeOutcome.Ignored -> {
                 logWake(trigger, "ignored", outcome.reason)
                 return
             }
         }
-        runCatching { com.karga.android.service.ConnectionForegroundService.start(appContext) }
-            .onFailure {
-                android.util.Log.w(TAG, "N14 FGS start rejected: ${it.message}")
-                logWake(trigger, "fgs-rejected", it.javaClass.simpleName)
-            }
         // PF3-2: fallback-class wakes take the quiet lane — a nothing-new tick
         // serves stt-config from its window and stands the cron watch down on
         // the digest's own listing; doorbell wakes always pay today's full path.
@@ -848,7 +837,7 @@ class ClientRuntime(
                     cronChannel.endQuietWake(run.cronRow)
                     settleQuietStt(run.outcome)
                 }
-                scheduleHoldCheck()
+                hold.onWakeSettled()
             }
         }
     }
@@ -859,13 +848,7 @@ class ClientRuntime(
     }
 
     /** N14: the FGS started while nothing holds — a sticky system restart: fetch once, then park. */
-    fun onServiceStarted() {
-        if (foregroundTracker.isForeground) return
-        if (wakeMachine.evaluate() == com.karga.android.notify.HoldDecision.Release) {
-            android.util.Log.i(TAG, "N14: service started with no hold — treating as a wake")
-            onPushWake(com.karga.android.notify.WakeTrigger.SERVICE_RESTART)
-        }
-    }
+    fun onServiceStarted() = hold.onServiceStarted()
 
     /** A live/Online or Connecting client serves the wake; anything else rebuilds for an immediate attempt. */
     private suspend fun ensureClientForWake(trigger: com.karga.android.notify.WakeTrigger) {
@@ -941,7 +924,7 @@ class ClientRuntime(
             // N14.3: the growth was ALL non-karga — silent by design (V already
             // heard on Telegram/CLI); the §5b window is served so no generic noise.
             wakeMarks.setAll(rows.associate { it.id to it.messageCount }) // foreign marks advance too — no later burst
-            wakeMachine.onNotified()
+            hold.onNotified()
             lastDigestNote = digest.skipped.joinToString(", ") { "${it.storedId} (${it.reason})" }
             logWake(trigger, "skipped-foreign", lastDigestNote)
             return WakeDigestRun(QuietDigestOutcome.FOREIGN, cronRow)
@@ -950,7 +933,7 @@ class ClientRuntime(
         val skipped = digest.skipped.toMutableList()
         for (n in news) {
             if (notificationCoordinator?.hasPostedMessageFor(n.storedId) == true) {
-                wakeMachine.onNotified() // the socket replay already notified this chat — no double
+                hold.onNotified() // the socket replay already notified this chat — no double
                 notified += n.storedId
                 continue
             }
@@ -968,7 +951,7 @@ class ClientRuntime(
                 continue
             }
             notificationCoordinator?.postWakeMessage(n.storedId, n.displayTitle, reply)
-            wakeMachine.onNotified() // §5b: the window is served with real content
+            hold.onNotified() // §5b: the window is served with real content
             notified += n.storedId
         }
         wakeMarks.setAll(rows.associate { it.id to it.messageCount }) // AFTER posting: a mid-wake death re-notifies, never loses
@@ -994,45 +977,6 @@ class ClientRuntime(
                 com.karga.android.notify.PushLogEntry(System.currentTimeMillis(), trigger.name, outcome, reason),
             )
         }.onFailure { android.util.Log.w(TAG, "N14.1 push log write failed: ${it.message}") }
-    }
-
-    /** Re-evaluate after a machine mutation; events only flow while holding, so Release here parks (defensive). */
-    private fun onHoldStateChanged() {
-        if (foregroundTracker.isForeground) return
-        when (wakeMachine.evaluate()) {
-            is com.karga.android.notify.HoldDecision.Hold -> scheduleHoldCheck()
-            com.karga.android.notify.HoldDecision.Release -> releaseHold()
-        }
-    }
-
-    private fun releaseHold() {
-        runCatching { com.karga.android.service.ConnectionForegroundService.stop(appContext) }
-        parkClient()
-    }
-
-    private fun scheduleHoldCheck() {
-        holdCheckJob?.cancel()
-        val deadline = wakeMachine.nextDeadline() ?: return
-        holdCheckJob = scope.launch {
-            delay((deadline - System.currentTimeMillis()).coerceAtLeast(0))
-            onHoldDeadline()
-        }
-    }
-
-    private fun onHoldDeadline() {
-        if (foregroundTracker.isForeground) return
-        if (wakeMachine.mustPostDue()) {
-            // R4c §5b: a wake may never end notification-less — the generic
-            // content-free notice stands in when no event produced one.
-            com.karga.android.notify.WakeNotifier.postGeneric(appContext)
-            wakeMachine.onGenericPosted()
-            android.util.Log.i(TAG, "N14 wake: generic notice posted (no event produced a notification)")
-            logWake(lastWakeTrigger ?: com.karga.android.notify.WakeTrigger.DOORBELL, "generic", lastDigestNote)
-        }
-        when (wakeMachine.evaluate()) {
-            is com.karga.android.notify.HoldDecision.Hold -> scheduleHoldCheck()
-            com.karga.android.notify.HoldDecision.Release -> releaseHold()
-        }
     }
 
     /** FX1-5 (AUD1 F9): when the client was last parked — a foreground return
@@ -1112,7 +1056,8 @@ class ClientRuntime(
      */
     private val statusWatchers = com.karga.android.net.PerClientStatusWatchers(scope)
 
-    /** R4c §1 row 2: background idle — the client stops (terminal), no socket, no timers. */
+    /** R4c §1 row 2: background idle — the client stops (terminal), no socket, no timers. The hold forgets
+     *  the hold with it ([BackgroundHold] resets the machine and its countdowns once this returns). */
     private fun parkClient() {
         if (foregroundTracker.isForeground) return
         _clients.value?.let { client ->
@@ -1122,8 +1067,6 @@ class ClientRuntime(
             client.stop()
             android.util.Log.i(TAG, "N14: background idle — client parked (no socket, no FGS, no timers)")
         }
-        wakeMachine.onClientParked()
-        holdCheckJob?.cancel()
     }
 
     /**

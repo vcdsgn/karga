@@ -214,12 +214,17 @@ class PushWakeMachine(
         genericPosted = true
     }
 
-    /** The socket is gone (parked): turn knowledge dies with it; replay re-derives it. So does the idle grace. */
+    /**
+     * The socket is gone (parked): turn knowledge dies with it; replay re-derives it. So do the idle grace and
+     * the ceiling anchor — the hold ended with the socket, so the next hold (a wake, a backgrounding) is a NEW
+     * continuous hold. A kept anchor read as "15 minutes already up" and released every later wake at once.
+     */
     fun onClientParked() {
         liveTurns.clear()
         openPrompts = 0
         lastTerminalAt = null
         idleSinceAt = null
+        holdAnchorAt = null
     }
 
     /** True when the woken app has reached its 20 s deadline with nothing posted (§5b). */

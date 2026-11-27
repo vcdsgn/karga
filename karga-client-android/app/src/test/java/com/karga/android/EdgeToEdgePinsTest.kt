@@ -140,11 +140,13 @@ class EdgeToEdgePinsTest {
         // A recreate is old onStop -> new onStart within milliseconds. Starting the service from that onStop made
         // it startForegroundService() followed at once by onStart's stopService(), which leaves the foreground-start
         // requirement armed; Android then kills the app when it expires (seen on the device). The guard prevents
-        // that, so it is pinned to the start call itself.
+        // that, so it is pinned to the call that owns the service start (the runtime's hold, since the hold
+        // became the service's one writer).
         val main = moduleFile("src/main/java/com/karga/android/MainActivity.kt").readText()
-        val guard = main.indexOf("!isChangingConfigurations && runtime.shouldHoldForeground()")
-        val start = main.indexOf("com.karga.android.service.ConnectionForegroundService.start(this)")
-        assertTrue("the service start in onStop must be guarded by !isChangingConfigurations", guard in 0 until start)
+        val guard = main.indexOf("!isChangingConfigurations")
+        val call = main.indexOf("runtime.onBackgrounded()")
+        assertTrue("the backgrounding edge in onStop must be guarded by !isChangingConfigurations", guard in 0 until call)
+        assertFalse("the activity itself never starts the service", main.contains("ConnectionForegroundService.start("))
     }
 
     @Test

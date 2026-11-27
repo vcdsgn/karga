@@ -243,6 +243,27 @@ class PushWakeMachineTest {
     }
 
     @Test
+    fun `parking ends the continuous hold - the ceiling anchor dies with it`() {
+        val m = machine()
+        m.onBackgrounded()
+        m.onTurnStart("s1")
+        m.evaluate()
+        assertTrue(m.holdAnchor() != null)
+        now = PushWakeMachine.CEILING_MS
+        assertEquals(HoldDecision.Release, m.evaluate()) // §7 releases even mid-turn
+        m.onClientParked()
+        assertNull("a released hold is no longer continuous", m.holdAnchor())
+        now += 60_000
+        assertTrue(m.onWake(WakeTrigger.DOORBELL, foreground = false) is WakeOutcome.Opened)
+        assertEquals(
+            "the wake's fetch window holds as a NEW continuous hold, not an already-ended one",
+            HoldReason.WAKE_FETCH,
+            reason(m),
+        )
+        assertEquals(now + PushWakeMachine.MUST_POST_MS, m.nextDeadline())
+    }
+
+    @Test
     fun `the constants are pinned to the contract`() {
         assertEquals(90_000L, PushWakeMachine.GRACE_MS)
         assertEquals(3 * 60_000L, PushWakeMachine.IDLE_GRACE_MS)

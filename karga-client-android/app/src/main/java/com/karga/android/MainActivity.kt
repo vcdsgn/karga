@@ -183,14 +183,15 @@ class MainActivity : ComponentActivity() {
         val runtime = (application as KargaApplication).runtime
         runtime.foregroundTracker.onActivityStopped()
         // A recreate (the user picking a theme, K40, or the phone's own theme / locale / font change) is not a
-        // background transition: the new activity starts within milliseconds. Starting the service here anyway
-        // made every recreate a startForegroundService() followed at once by onStop's counterpart, onStart's
-        // stopService(). That start->stop race leaves the foreground-start requirement armed, and Android then
-        // kills the app when it expires ("did not then call Service.startForeground()", found on the device).
-        if (!isChangingConfigurations && runtime.shouldHoldForeground()) {
-            // started from the foreground transition; a background-start
-            // rejection is caught and simply means Doze may pause us.
-            runCatching { com.karga.android.service.ConnectionForegroundService.start(this) }
+        // background transition: the new activity starts within milliseconds. Handing the edge to the runtime on a
+        // recreate made every recreate a startForegroundService() followed at once by onStart's counterpart,
+        // onStart's stopService(). That start->stop race leaves the foreground-start requirement armed, and Android
+        // then kills the app when it expires ("did not then call Service.startForeground()", found on the device).
+        if (!isChangingConfigurations) {
+            // The runtime's hold owns the service from here: it starts it when something legitimate runs (a live
+            // turn, a wake's fetch window, a grace) and parks the client otherwise. A background-start refusal is
+            // caught inside the hold and simply means Doze may pause us.
+            runtime.onBackgrounded()
         }
         super.onStop()
     }
