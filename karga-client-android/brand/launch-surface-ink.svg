@@ -1,0 +1,23 @@
+<svg preserveAspectRatio="none" overflow="visible" style="display: block;" width="412" height="915" viewBox="0 0 412 915" fill="none" xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink">
+<g id="Editable surface layers" clip-path="url(#clip0_0_69)">
+<g id="Ground">
+<use xlink:href="#stroke0_0_69" fill="black"/>
+<use xlink:href="#stroke0_0_69" fill="url(#paint0_linear_0_69)"/>
+</g>
+<path id="Atmospheric-light" opacity="0.42" d="M240 682C400.715 682 531 540.97 531 367C531 193.03 400.715 52 240 52C79.2851 52 -51 193.03 -51 367C-51 540.97 79.2851 682 240 682Z" fill="url(#paint1_radial_0_69)"/>
+</g>
+<defs>
+<linearGradient id="paint0_linear_0_69" x1="206" y1="0" x2="206" y2="915" gradientUnits="userSpaceOnUse">
+<stop stop-color="white" stop-opacity="0"/>
+<stop offset="1" stop-color="white" stop-opacity="0.12"/>
+</linearGradient>
+<radialGradient id="paint1_radial_0_69" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="translate(240 367) scale(291 315)">
+<stop stop-color="white" stop-opacity="0.1"/>
+<stop offset="1" stop-color="white" stop-opacity="0"/>
+</radialGradient>
+<clipPath id="clip0_0_69">
+<rect width="412" height="915" fill="white"/>
+</clipPath>
+<path id="stroke0_0_69" d="M412 0H0V915H412V0Z"/>
+</defs>
+</svg>

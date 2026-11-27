@@ -1,0 +1,1 @@
+{"name":"patch","tool_id":"t4","args":{"path":"docs/RELEASES.md"},"duration_s":0.2,"inline_diff":"docs/RELEASES.md\n-status: dispatched\n+status: landed 0a1b2c3\n+gate 890/0","result":{"success":true,"lines_added":2,"lines_removed":1}}

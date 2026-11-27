@@ -1,0 +1,1 @@
+{"name":"read_file","tool_id":"t9","args":{"path":"maybe/missing.md"},"duration_s":0.1,"result":{"error":"File not found: maybe/missing.md"}}

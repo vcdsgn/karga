@@ -1,0 +1,6 @@
+# No recordings are kept in the repository (K64). To run the benchmark, record
+# yourself reading the lines in ../scripts/texts.sh, plus three seconds of
+# silence (edge_silence.wav) and of noise (edge_noise.wav), as 16 kHz mono PCM16
+# WAV files with the names the scripts list. They stay here, untracked.
+*
+!.gitignore

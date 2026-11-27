@@ -1,0 +1,16 @@
+.gradle/
+build/
+local.properties
+# N14 (R4c): Firebase client values for the push-wake doorbell live OUTSIDE
+# the repo (~/.config/karga/firebase-client.json, mode 600). K44: nothing Firebase
+# is read at build time. The API key is a public client identifier but still never
+# enters git; a leftover build-time file from before K44 stays ignored here.
+local-firebase.properties
+google-services.json
+.idea/
+*.iml
+.DS_Store
+captures/
+.externalNativeBuild/
+.cxx/
+.kotlin/

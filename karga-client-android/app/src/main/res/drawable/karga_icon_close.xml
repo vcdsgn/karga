@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Karga close icon from Figma. Painted white and tinted by the screen's icon token at runtime. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M17.3809 5.38092C17.7226 5.03921 18.2774 5.03921 18.6191 5.38092C18.9608 5.72262 18.9608 6.27749 18.6191 6.6192L6.61914 18.6192C6.27743 18.9609 5.72256 18.9609 5.38085 18.6192C5.03915 18.2775 5.03915 17.7226 5.38085 17.3809L17.3809 5.38092Z"/>
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M5.38085 5.38092C5.72256 5.03921 6.27743 5.03921 6.61914 5.38092L18.6191 17.3809C18.9608 17.7226 18.9608 18.2775 18.6191 18.6192C18.2774 18.9609 17.7226 18.9609 17.3809 18.6192L5.38085 6.6192C5.03915 6.27749 5.03915 5.72262 5.38085 5.38092Z"/>
+</vector>

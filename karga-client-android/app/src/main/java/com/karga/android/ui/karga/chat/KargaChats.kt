@@ -1,0 +1,404 @@
+package com.karga.android.ui.karga.chat
+
+import com.karga.android.ui.karga.demo.KargaDemoCopy
+import com.karga.android.ui.karga.kit.KargaIconButton
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.text.BasicText
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.karga.android.R
+import com.karga.android.theme.KargaShapes
+import com.karga.android.theme.KargaTokenColors
+import com.karga.android.theme.KargaTokenType
+import com.karga.android.ui.karga.kit.KargaDialog
+
+/** A labelled group of chats in the drawer (F17.02): "Today" and "Previous 7 days". */
+data class KargaChatSection(val label: String, val chats: List<KargaChatSearchResult>)
+
+/** Search rows carry a stored session ID; the visible title need not be unique. */
+data class KargaChatSearchResult(val id: String, val title: String)
+
+/** Copy for the chat list (Figma F17.02–F17.05). Quoted strings are verbatim from the frames. */
+internal object KargaChatsCopy {
+    const val SEARCH_CHATS = "Search chats"
+    const val NEW_CHAT = "New chat"
+    const val TASKS = "Tasks"
+    const val AUTOMATIONS = "Automations"
+    const val CAPABILITIES = "Capabilities"
+    const val SETTINGS = "Settings"
+    const val ONLINE = "karga · Online"
+    const val SWITCH_SERVER = "Switch server"
+    const val BACK = "Back"
+    const val RENAME = "Rename"
+    const val PIN = "Pin"
+    const val UNPIN = "Unpin"
+    const val PINNED = "Pinned"
+    const val PIN_PENDING = "Saving pin…"
+    const val PIN_PINNED = "Chat pinned"
+    const val PIN_UNPINNED = "Chat unpinned"
+    const val PIN_UNSUPPORTED = "This server doesn’t support pinning saved chats."
+    const val PIN_REJECTED = "Hermes couldn’t save the pin. Refresh your chats and try again."
+    const val PIN_UNCONFIRMED = "Pin not confirmed. Check your chats before trying again."
+    const val BRANCH = "Branch"
+    const val BRANCH_PENDING = "Branching chat…"
+    const val BRANCH_CREATED = "New chat created from this chat"
+    const val BRANCH_UNSUPPORTED = "This server doesn’t support branching saved chats."
+    const val BRANCH_REJECTED = "Hermes couldn’t branch this chat."
+    const val BRANCH_UNCONFIRMED = "Branch not confirmed. Check your chats before trying again."
+    const val EXPORT = "Export"
+    const val EXPORT_PENDING = "Preparing export…"
+    const val EXPORT_SAVED = "Chat exported"
+    const val EXPORT_SAVE_FAILED = "Couldn’t save the export. Try another location."
+    const val EXPORT_UNSUPPORTED = "This server doesn’t support exporting saved chats."
+    const val EXPORT_REJECTED = "Hermes couldn’t export this chat."
+    const val EXPORT_UNCONFIRMED = "Export not confirmed. Try again."
+    const val DELETE = "Delete"
+    const val CANCEL = "Cancel"
+    const val DELETE_TITLE = "Delete this chat?"
+    fun deleteBody(title: String): String = "“$title” and its history are removed from studio. This can't be undone."
+    const val MORE_ACTIONS = "More actions"
+    /** DG6 §25: plural resources, so one chat reads "1 chat". */
+    fun chatCount(count: Int): String = if (count == 1) "1 chat" else "$count chats"
+}
+
+/**
+ * The chat drawer (Figma `Drawer`, F17.02): a 320 dp panel with the search pill, New chat, Tasks (with its count),
+ * Automations and Capabilities, the chats by section, and the server footer with Settings. The open chat is filled.
+ */
+@Composable
+fun KargaDrawer(
+    sections: List<KargaChatSection>,
+    /** The chat list has not answered yet: placeholder rows hold its place. */
+    loading: Boolean = false,
+    openId: String?,
+    tasksCount: Int,
+    host: String,
+    onSearch: () -> Unit,
+    onNewChat: () -> Unit,
+    onTasks: () -> Unit,
+    onAutomations: () -> Unit,
+    onCapabilities: () -> Unit,
+    onChat: (String) -> Unit,
+    onSettings: () -> Unit,
+    onChatActions: (String) -> Unit = {},
+    /** K58: the demo's way out, one line above the server footer. Null for a paired server. */
+    onQuitDemo: (() -> Unit)? = null,
+    /** The line under the address in the footer. Null hides it: the demo has no connection to report (K58). */
+    hostStatus: String? = KargaChatsCopy.ONLINE,
+    modifier: Modifier = Modifier,
+) {
+    Column(
+        modifier
+            .width(320.dp)
+            .fillMaxHeight()
+            .background(KargaTokenColors.canvas)
+            .padding(start = 12.dp, top = 48.dp, end = 12.dp, bottom = 32.dp),
+    ) {
+        SearchPill(onClick = onSearch)
+        Spacer(Modifier.height(8.dp))
+        NavItem(icon = R.drawable.karga_chat_newchat, label = KargaChatsCopy.NEW_CHAT, onClick = onNewChat)
+        NavItem(icon = R.drawable.karga_nav_tasks, label = KargaChatsCopy.TASKS, count = tasksCount.toString(), onClick = onTasks)
+        NavItem(icon = R.drawable.karga_nav_automations, label = KargaChatsCopy.AUTOMATIONS, onClick = onAutomations)
+        NavItem(icon = R.drawable.karga_nav_capabilities, label = KargaChatsCopy.CAPABILITIES, onClick = onCapabilities)
+        Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
+            if (loading && sections.isEmpty()) {
+                com.karga.android.ui.karga.kit.KargaSkeletonList(
+                    count = 6, rowHeight = 52.dp, subtitle = false,
+                    modifier = Modifier.padding(start = 20.dp, top = 12.dp, end = 20.dp),
+                )
+            }
+            sections.forEach { section ->
+                Row(Modifier.fillMaxWidth().padding(start = 4.dp, top = 16.dp, end = 4.dp, bottom = 6.dp)) {
+                    BasicText(section.label, style = KargaTokenType.captionStrong.copy(color = KargaTokenColors.textSecondary))
+                }
+                section.chats.forEach { (id, title) ->
+                    ChatRow(title, id == openId, onClick = { onChat(id) }, onActions = { onChatActions(id) })
+                }
+            }
+        }
+        // K58: the demo's way out, above a footer that reads "Demo" in place of a server (V, 2026-11-26)
+        onQuitDemo?.let { quit -> NavItem(icon = R.drawable.karga_icon_close, label = KargaDemoCopy.QUIT, onClick = quit) }
+        ServerFooter(host = host, status = hostStatus, onSettings = onSettings)
+    }
+}
+
+/** The search results and the search field (Figma F17.03): the query, the count, and the matching chats. */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+fun KargaChatSearch(
+    query: String,
+    results: List<KargaChatSearchResult>,
+    openId: String? = null,
+    onOpen: (String) -> Unit,
+    onActions: (String) -> Unit,
+    /** When given, the search field can be typed in (F17.03). Without it the field only shows [query]. */
+    onQueryChange: ((String) -> Unit)? = null,
+    modifier: Modifier = Modifier,
+    /** The back arrow beside the field (V, 2026-11-25: search could only be left with the gesture). */
+    onBack: (() -> Unit)? = null,
+) {
+    val focus = remember { FocusRequester() }
+    val keyboard = LocalSoftwareKeyboardController.current
+    if (onQueryChange != null) {
+        LaunchedEffect(Unit) {
+            focus.requestFocus()
+            withFrameNanos { }
+            keyboard?.show()
+        }
+    }
+    Column(modifier.fillMaxSize().background(KargaTokenColors.canvas).imePadding()) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+        if (onBack != null) {
+            KargaIconButton(R.drawable.karga_icon_back, KargaChatsCopy.BACK, onBack, Modifier.padding(start = 4.dp))
+        }
+        Row(
+            Modifier
+                .weight(1f)
+                .padding(start = if (onBack != null) 0.dp else 16.dp, top = 8.dp, end = 16.dp, bottom = 8.dp)
+                .height(44.dp)
+                .clip(KargaShapes.pill)
+                .background(KargaTokenColors.bgSurface, KargaShapes.pill)
+                .padding(start = 14.dp, end = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Image(painterResource(R.drawable.karga_chat_search), null, Modifier.size(18.dp), colorFilter = ColorFilter.tint(KargaTokenColors.textSecondary))
+            if (onQueryChange == null) {
+                BasicText(query, style = KargaTokenType.body.copy(color = KargaTokenColors.textMuted), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            } else {
+                BasicTextField(
+                    value = query,
+                    onValueChange = onQueryChange,
+                    singleLine = true,
+                    textStyle = KargaTokenType.body.copy(color = KargaTokenColors.textPrimary),
+                    cursorBrush = SolidColor(KargaTokenColors.textPrimary),
+                    modifier = Modifier.weight(1f).focusRequester(focus),
+                    decorationBox = { inner ->
+                        if (query.isEmpty()) BasicText(KargaChatsCopy.SEARCH_CHATS, style = KargaTokenType.body.copy(color = KargaTokenColors.textMuted))
+                        inner()
+                    },
+                )
+            }
+        }
+        }
+        Row(Modifier.fillMaxWidth().padding(start = 20.dp, top = 16.dp, end = 20.dp, bottom = 6.dp)) {
+            BasicText(KargaChatsCopy.chatCount(results.size), style = KargaTokenType.captionStrong.copy(color = KargaTokenColors.textSecondary))
+        }
+        Column(Modifier.weight(1f).fillMaxWidth().padding(horizontal = 16.dp).verticalScroll(rememberScrollState())) {
+            results.forEach { (id, title) ->
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .height(44.dp)
+                        .clip(KargaShapes.sm)
+                        .then(if (id == openId) Modifier.background(KargaTokenColors.bgPressed) else Modifier)
+                        .semantics {
+                            // DG6 §25: the current chat is distinguished by selection, and the actions sheet is an accessibility action
+                            selected = id == openId
+                            customActions = listOf(CustomAccessibilityAction(KargaChatsCopy.MORE_ACTIONS) { onActions(id); true })
+                        }
+                        .combinedClickable(role = Role.Button, onClick = { onOpen(id) }, onLongClick = { onActions(id) })
+                        .padding(start = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    BasicText(title, Modifier.weight(1f), style = KargaTokenType.body.copy(color = KargaTokenColors.textPrimary), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    // the trailing More is a 48 dp target that opens the same sheet as a long press
+                    Box(
+                        Modifier
+                            .size(48.dp)
+                            .clickable(role = Role.Button, onClick = { onActions(id) })
+                            .semantics { contentDescription = KargaChatsCopy.MORE_ACTIONS },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Image(painterResource(R.drawable.karga_chat_more), null, Modifier.size(18.dp), colorFilter = ColorFilter.tint(KargaTokenColors.textSecondary))
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** The actions for one chat (Figma F17.04, `List sheet`): Rename, Pin, Branch, Export, and Delete in danger. */
+@Composable
+fun KargaChatActionsSheet(
+    subtitle: String,
+    onRename: () -> Unit,
+    onPin: () -> Unit,
+    onBranch: () -> Unit,
+    onExport: () -> Unit,
+    onDelete: () -> Unit,
+    onClose: () -> Unit,
+    modifier: Modifier = Modifier,
+    pinned: Boolean = false,
+) {
+    KargaListSheet(
+        title = null,
+        subtitle = subtitle,
+        rows = listOf(
+            KargaSheetRow(R.drawable.karga_chat_rename, KargaChatsCopy.RENAME, onClick = onRename),
+            KargaSheetRow(R.drawable.karga_chat_pin, if (pinned) KargaChatsCopy.UNPIN else KargaChatsCopy.PIN, onClick = onPin),
+            KargaSheetRow(R.drawable.karga_list_branch, KargaChatsCopy.BRANCH, onClick = onBranch),
+            KargaSheetRow(R.drawable.karga_chat_export, KargaChatsCopy.EXPORT, onClick = onExport),
+            KargaSheetRow(R.drawable.karga_chat_delete, KargaChatsCopy.DELETE, danger = true, onClick = onDelete),
+        ),
+        onClose = onClose,
+        modifier = modifier,
+    )
+}
+
+/** Delete this chat? (Figma F17.05): the title and the history line, with Cancel and a danger Delete. */
+@Composable
+fun KargaDeleteChatDialog(title: String, onConfirm: () -> Unit, onCancel: () -> Unit, modifier: Modifier = Modifier) {
+    KargaDialog(
+        title = KargaChatsCopy.DELETE_TITLE,
+        body = KargaChatsCopy.deleteBody(title),
+        confirmLabel = KargaChatsCopy.DELETE,
+        onConfirm = onConfirm,
+        cancelLabel = KargaChatsCopy.CANCEL,
+        onCancel = onCancel,
+        modifier = modifier,
+        confirmDanger = true,
+    )
+}
+
+@Composable
+private fun SearchPill(onClick: () -> Unit) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .height(44.dp)
+            .clip(KargaShapes.pill)
+            .background(KargaTokenColors.bgSurface, KargaShapes.pill)
+            .clickable(role = Role.Button, onClick = onClick)
+            .padding(start = 14.dp, end = 14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Image(painterResource(R.drawable.karga_chat_search), null, Modifier.size(18.dp), colorFilter = ColorFilter.tint(KargaTokenColors.textSecondary))
+        BasicText(KargaChatsCopy.SEARCH_CHATS, style = KargaTokenType.body.copy(color = KargaTokenColors.textSecondary))
+    }
+}
+
+@Composable
+private fun NavItem(icon: Int, label: String, onClick: () -> Unit, count: String? = null) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .height(44.dp)
+            .clip(KargaShapes.sm)
+            .clickable(role = Role.Button, onClick = onClick)
+            .padding(horizontal = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Image(painterResource(icon), null, Modifier.size(20.dp), colorFilter = ColorFilter.tint(KargaTokenColors.textPrimary))
+        BasicText(label, style = KargaTokenType.body.copy(color = KargaTokenColors.textPrimary), modifier = Modifier.weight(1f))
+        if (count != null) {
+            Box(
+                Modifier.clip(KargaShapes.pill).background(KargaTokenColors.bgSurface, KargaShapes.pill).padding(horizontal = 8.dp, vertical = 3.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                BasicText(count, style = KargaTokenType.captionStrong.copy(color = KargaTokenColors.textSecondary))
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun ChatRow(title: String, open: Boolean, onClick: () -> Unit, onActions: () -> Unit) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .height(44.dp)
+            .clip(KargaShapes.sm)
+            .background(if (open) KargaTokenColors.bgPressed else KargaTokenColors.canvas.copy(alpha = 0f), KargaShapes.sm)
+            .semantics { selected = open }
+            .combinedClickable(
+                role = Role.Button,
+                onClick = onClick,
+                onLongClickLabel = KargaChatsCopy.MORE_ACTIONS,
+                onLongClick = onActions,
+            )
+            .padding(horizontal = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        BasicText(title, style = KargaTokenType.body.copy(color = KargaTokenColors.textPrimary), maxLines = 1, overflow = TextOverflow.Ellipsis)
+    }
+}
+
+/**
+ * The server footer: one card that opens Settings (V, 2026-11-25). It names the server and its state; switching
+ * servers lives in Settings › Servers, not here.
+ */
+@Composable
+private fun ServerFooter(host: String, status: String?, onSettings: () -> Unit) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .clip(KargaShapes.md)
+            .background(KargaTokenColors.bgSurface, KargaShapes.md)
+            .clickable(role = Role.Button, onClick = onSettings)
+            .semantics { contentDescription = KargaChatsCopy.SETTINGS }
+            .padding(start = 12.dp, top = 10.dp, end = 10.dp, bottom = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Box(
+            Modifier.size(36.dp).clip(KargaShapes.sm).background(KargaTokenColors.bgSurfaceRaised, KargaShapes.sm),
+            contentAlignment = Alignment.Center,
+        ) {
+            Image(painterResource(R.drawable.karga_icon_server), null, Modifier.size(20.dp), colorFilter = ColorFilter.tint(KargaTokenColors.textPrimary))
+        }
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            BasicText(host, style = KargaTokenType.body.copy(color = KargaTokenColors.textPrimary))
+            if (status != null) Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Box(Modifier.size(8.dp).clip(CircleShape).background(KargaTokenColors.statusOk, CircleShape))
+                BasicText(status, style = KargaTokenType.caption.copy(color = KargaTokenColors.textSecondary))
+            }
+        }
+        Box(Modifier.size(40.dp), contentAlignment = Alignment.Center) {
+            Image(painterResource(R.drawable.karga_chat_settings), null, Modifier.size(22.dp), colorFilter = ColorFilter.tint(KargaTokenColors.textPrimary))
+        }
+    }
+}

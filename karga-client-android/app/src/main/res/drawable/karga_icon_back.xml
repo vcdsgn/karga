@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Karga back arrow icon from Figma. Painted white and tinted by the screen's icon token at runtime. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M11.3809 4.38092C11.7226 4.03921 12.2774 4.03921 12.6191 4.38092C12.9608 4.72262 12.9608 5.27749 12.6191 5.6192L6.23828 12.0001L12.6191 18.3809C12.9608 18.7226 12.9608 19.2775 12.6191 19.6192C12.2774 19.9609 11.7226 19.9609 11.3809 19.6192L4.38085 12.6192C4.03915 12.2775 4.03915 11.7226 4.38085 11.3809L11.3809 4.38092Z"/>
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M19 11.125C19.4832 11.125 19.875 11.5168 19.875 12C19.875 12.4832 19.4832 12.875 19 12.875H5C4.51675 12.875 4.125 12.4832 4.125 12C4.125 11.5168 4.51675 11.125 5 11.125H19Z"/>
+</vector>

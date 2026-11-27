@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Launch window before Android 12: the F00.01 ground with the crow emblem centred. From Android 12 the
+     platform splash (values-v31) covers it with the mid tone alone and no emblem: the dither is the only crow.
+     The emblem follows the phone's theme (karga_splash_icon has a night variant): this window is drawn before
+     the app's own theme choice (K40) can apply. -->
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:drawable="@drawable/karga_launch_gradient" />
+    <item
+        android:width="240dp"
+        android:height="240dp"
+        android:gravity="center"
+        android:drawable="@drawable/karga_splash_icon" />
+</layer-list>

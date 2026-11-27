@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The ground of the F00.01 splash (Figma 137:1149 dark, 137:1174 light), top to bottom. The colours are the
+     theme's: values/ carries the paper ground and values-night/ the ink ground. The platform splash (Android 12+)
+     cannot draw a gradient and uses the mid tone, karga_launch_mid. -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
+    <gradient
+        android:angle="270"
+        android:startColor="@color/karga_launch_top"
+        android:endColor="@color/karga_launch_bottom" />
+</shape>

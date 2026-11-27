@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- K57: only the github build may install the APKs Hermes delivers (the file card's Install action, N15), so only
+     this manifest asks for it. Play refuses the permission for a chat app; the play build has no such file and its
+     file card saves an APK like any other file, through Android's own save dialog. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+</manifest>

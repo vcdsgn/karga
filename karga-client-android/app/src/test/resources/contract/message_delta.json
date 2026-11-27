@@ -1,0 +1,12 @@
+{
+  "jsonrpc": "2.0",
+  "method": "event",
+  "params": {
+    "type": "message.delta",
+    "session_id": "s-7f3a2bc41d",
+    "seq": 42,
+    "payload": {
+      "text": "Here is the status you asked for:"
+    }
+  }
+}

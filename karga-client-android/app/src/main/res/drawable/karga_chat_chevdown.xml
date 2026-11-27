@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Karga chevron down (reasoning row) from Figma. White by default; screens tint it with a KargaTokenColors role. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="14dp"
+    android:height="14dp"
+    android:viewportWidth="14"
+    android:viewportHeight="14">
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M10.1388 4.88887C10.3382 4.68954 10.6618 4.68954 10.8612 4.88887C11.0605 5.0882 11.0605 5.41187 10.8612 5.6112L7.36116 9.1112C7.16183 9.31053 6.83816 9.31053 6.63883 9.1112L3.13883 5.6112C2.9395 5.41187 2.9395 5.0882 3.13883 4.88887C3.33816 4.68954 3.66183 4.68954 3.86116 4.88887L7 8.0277L10.1388 4.88887Z"/>
+</vector>

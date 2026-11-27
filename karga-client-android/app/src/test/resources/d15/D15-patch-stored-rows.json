@@ -1,0 +1,28 @@
+{
+ "session_id": "d15-app-chat",
+ "session_key": "karga-demo",
+ "message_count": 2,
+ "info": {},
+ "messages": [
+  {
+   "role": "user",
+   "text": "(text)",
+   "timestamp": 1791735000.0,
+   "row_id": 149080
+  },
+  {
+   "role": "tool",
+   "name": "patch",
+   "context": "/home/user/projects/karga-demo/docs/RELEASES.md",
+   "tool_call_id": "toolu_synthetic000000000000018",
+   "timestamp": 1791735010.0,
+   "row_id": 149081,
+   "args": {
+    "new_string": "| 0a1b2c3 | build 3: delivered as a card, install not yet confirmed |\n| — | D14: nothing collapses by itself; check the card for a delivered build |",
+    "old_string": "| 0a1b2c3 | build 3: delivered as a card, install not yet confirmed |",
+    "path": "/home/user/projects/karga-demo/docs/RELEASES.md"
+   },
+   "content": "{\"success\": true, \"diff\": \"--- a///home/user/projects/karga-demo/docs/RELEASES.md\\n+++ b///home/user/projects/karga-demo/docs/RELEASES.md\\n@@ -12,3 +12,4 @@\\n | 0bca020 | build 1: routes 9/9 in the running sidecar, no restart |\\n | — | D13: the card list keeps its order after a reopen |\\n | 0a1b2c3 | build 3: delivered as a card, install not yet confirmed |\\n+| — | D14: nothing collapses by itself; check the card for a delivered build |\", \"files_modified\": [\"/home/user/projects/karga-demo/docs/RELEASES.md\"], \"lint\": {\"status\": \"skipped\", \"message\": \"No linter for .md files\"}, \"_warning\": \"/home/user/projects/karga-demo/docs/RELEASES.md was last read with offset/limit pagination (partial view). Read the remaining pages, or use patch, before overwriting it.\", \"resolved_path\": \"/home/user/projects/karga-demo/docs/RELEASES.md\"}"
+  }
+ ]
+}

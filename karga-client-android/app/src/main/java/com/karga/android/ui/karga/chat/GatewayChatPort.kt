@@ -1,0 +1,1334 @@
+package com.karga.android.ui.karga.chat
+
+import com.karga.android.contract.Gateway
+import com.karga.android.contract.GatewayFrame
+import com.karga.android.contract.RpcException
+import com.karga.android.contract.generated.ApprovalChoice
+import com.karga.android.contract.generated.GatewayEvents
+import com.karga.android.contract.generated.MessageCompletePayload
+import com.karga.android.contract.generated.SessionCreateParams
+import com.karga.android.contract.generated.SessionListParams
+import com.karga.android.contract.generated.ReviewSummaryPayload
+import com.karga.android.contract.generated.SlashExecResult
+import com.karga.android.contract.generated.CommandsCatalogResult
+import com.karga.android.contract.generated.StatusUpdatePayload
+import com.karga.android.contract.generated.ToolCompletePayload
+import com.karga.android.contract.generated.ToolStartPayload
+import kotlinx.serialization.Serializable
+import com.karga.android.contract.generated.SessionResumeParams
+import com.karga.android.contract.generated.TranscriptMessage
+import com.karga.android.contract.payloadAs
+import com.karga.android.contract.resultAs
+import com.karga.android.domain.SlashCommands
+import com.karga.android.net.AgentPrompt
+import com.karga.android.net.GatewayClient
+import com.karga.android.net.SessionStore
+import com.karga.android.net.TransportStatus
+import com.karga.android.ui.chat.AttachedRef
+import com.karga.android.ui.chat.ChatResync
+import com.karga.android.ui.chat.AutomationJob
+import com.karga.android.ui.chat.ConnectionNote
+import com.karga.android.ui.chat.McpServerRow
+import com.karga.android.ui.chat.MemoryStatus
+import com.karga.android.ui.chat.SkillGroup
+import com.karga.android.ui.chat.ToolsetSummary
+import com.karga.android.ui.chat.ContextCompressed
+import com.karga.android.ui.chat.ContextUsage
+import com.karga.android.ui.chat.ModelChoices
+import com.karga.android.ui.chat.ModelSwitch
+import com.karga.android.ui.chat.SteerResult
+import com.karga.android.ui.chat.ChatBranchResult
+import com.karga.android.ui.chat.ChatRenameResult
+import com.karga.android.ui.chat.ChatSummary
+import com.karga.android.ui.chat.ScheduleVerdict
+import com.karga.android.ui.chat.TurnApproval
+import com.karga.android.ui.chat.TurnApprovalAnswer
+import com.karga.android.ui.chat.TurnQuestion
+import com.karga.android.ui.chat.TurnSecret
+import com.karga.android.ui.chat.TurnSecretKind
+import com.karga.android.ui.chat.TypedChatTurn
+import com.karga.android.ui.chat.TypedChatPort
+import com.karga.android.ui.chat.TypedChatUpdate
+import java.io.IOException
+import java.util.concurrent.ConcurrentHashMap
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.longOrNull
+import kotlinx.serialization.json.put
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.channels.ProducerScope
+import kotlinx.coroutines.channels.awaitClose
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.channelFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
+import com.karga.android.contract.generated.ClarifyQuestion
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.channels.SendChannel
+
+/**
+ * The Karga chat transport (todo #110, approvals #113). A send goes to karga-core over the app's gateway client,
+ * which relays it to Hermes. It uses the same session and prompt calls as the legacy conversation: `session.create`
+ * with source `karga` once, then `prompt.submit` per message. The Karga screens see text deltas, approvals asked
+ * during the turn, and then complete.
+ *
+ * Every failure reaches the screen as an [IOException], so the reply shows as interrupted and the app keeps running.
+ * A stale session (4001, for example after the server restarted) is replaced by a new one, and the send is retried once.
+ */
+internal class GatewayChatPort(
+    private val clients: StateFlow<GatewayClient?>,
+    private val sessions: SessionStore,
+    /** The read-only memory status through the bridge (Hermes GET /api/memory). Null when the app has no bridge. */
+    private val readMemory: (suspend () -> String)? = null,
+    private val pins: com.karga.android.net.ChatPinsHttp? = null,
+    /** Where the reconnect watcher runs; null in tests that do not reconnect. */
+    scope: kotlinx.coroutines.CoroutineScope? = null,
+) : TypedChatPort {
+
+    // declared before the init below: the reconnect watcher it starts may emit here at once
+    private val chatResyncs = MutableSharedFlow<ChatResync>(extraBufferCapacity = 4)
+
+    override val resyncs: Flow<ChatResync> = chatResyncs
+
+    init {
+        // Hermes detaches a chat whose socket closed and stops its running turn after a 20 s grace window
+        // (tui_gateway ws_orphan_reap_grace_s); only session.resume re-attaches it. A reconnect therefore
+        // re-attaches the open chat at once, so a network blip or a moment in another app does not kill
+        // the reply (V, 2026-11-25: "your messages … kill the mid-run call") nor turn the next message
+        // into a new chat.
+        scope?.launch {
+            clients.flatMapLatest { it?.resync ?: kotlinx.coroutines.flow.emptyFlow() }.collect { signal -> reattach(signal) }
+        }
+    }
+
+    @Volatile private var lastReattach = 0L
+
+    private suspend fun reattach(signal: com.karga.android.net.ResyncSignal) {
+        // a restarted backend lost the session and any reply it was running; the next prompt opens a fresh one
+        // (STALE_SESSION). A reply on screen would otherwise spin forever: say it is not running.
+        if (signal is com.karga.android.net.ResyncSignal.Full) {
+            chatResyncs.tryEmit(ChatResync(turns = null, running = false, askedAt = System.nanoTime()))
+            return
+        }
+        // one reconnect replays every chat it saw, one signal each: the open chat is re-attached once
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (now - lastReattach < REATTACH_ONCE_MS) return
+        lastReattach = now
+        val own = sessions.own() ?: return
+        val stored = own.storedSessionId ?: return
+        val client = clients.value ?: return
+        try {
+            val askedAt = System.nanoTime()
+            val resumed = client.sessionResume(SessionResumeParams(sessionId = stored, source = "karga"))
+            if (resumed.sessionId != own.runtimeSessionId) {
+                sessions.save(own.copy(runtimeSessionId = resumed.sessionId))
+                if (runningSession == own.runtimeSessionId) runningSession = resumed.sessionId
+            }
+            // the reply's end may have been sent while no socket was attached: the transcript has it either way
+            val running = resumed.running == true
+            chatResyncs.tryEmit(ChatResync(turnsFrom(resumed.messages), running, askedAt))
+            android.util.Log.i(TAG, "reconnect: chat re-attached running=$running messages=${resumed.messages.size}")
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            android.util.Log.w(TAG, "reconnect: re-attach failed: ${failure.javaClass.simpleName}")
+        }
+    }
+
+    /** Approvals still waiting for an answer, by request id. An answer that is delivered removes its entry. */
+    private val approvals = ConcurrentHashMap<String, AgentPrompt.Approval>()
+
+    /** Questions still waiting for an answer, by request id. */
+    private val questions = ConcurrentHashMap<String, AgentPrompt.Clarify>()
+
+    /** Clarify sets (several questions in one request) by request id: asked one at a time, each answer a `clarify.lock`. */
+    private val clarifySets = ConcurrentHashMap<String, ClarifySequence>()
+    private val answerScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+
+    /** The open turn's channel, where the next question of a set takes the card's place. Set for the life of `send`'s flow. */
+    @Volatile
+    private var turnChannel: SendChannel<TypedChatUpdate>? = null
+
+    /** Secrets and passwords still waiting for an answer, by request id (F13). */
+    private val secrets = ConcurrentHashMap<String, AgentPrompt.Active>()
+
+    // One content-free timing line per turn (VxTurn), to tell network from model time when a reply feels slow.
+    @Volatile private var turnStarted = 0L
+    @Volatile private var sessionReadyAt = 0L
+    @Volatile private var firstEventAt = 0L
+    @Volatile private var firstTokenAt = 0L
+
+    private fun markEvent(token: Boolean) {
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (firstEventAt == 0L) firstEventAt = now
+        if (token && firstTokenAt == 0L) firstTokenAt = now
+    }
+
+    private fun logTurn() {
+        if (turnStarted == 0L) return
+        val now = android.os.SystemClock.elapsedRealtime()
+        fun since(t: Long) = if (t == 0L) "-" else "${t - turnStarted}ms"
+        android.util.Log.i("VxTurn", "session=${since(sessionReadyAt)} first_event=${since(firstEventAt)} first_token=${since(firstTokenAt)} done=${now - turnStarted}ms")
+        turnStarted = 0L
+    }
+
+    /** The session of the reply in progress, so Stop can ask Hermes to stop it. */
+    @Volatile
+    private var runningSession: String? = null
+
+    override fun send(text: String): Flow<TypedChatUpdate> = channelFlow {
+        turnChannel = this
+        try {
+            val client = clients.value ?: throw IOException("This phone is not connected to the Karga server yet.")
+            turnStarted = android.os.SystemClock.elapsedRealtime()
+            firstEventAt = 0L
+            firstTokenAt = 0L
+            var sessionId = sessionFor(client)
+            sessionReadyAt = android.os.SystemClock.elapsedRealtime()
+            runningSession = sessionId
+            var jobs = subscribe(client, sessionId)
+            try {
+                client.promptSubmit(sessionId, text)
+            } catch (stale: RpcException) {
+                jobs.forEach { it.cancel() }
+                if (stale.code != STALE_SESSION) throw IOException(stale.message ?: "The prompt was not accepted.", stale)
+                // the server no longer knows this session (it restarted): open a new one and send once more
+                sessions.clear()
+                sessionId = sessionFor(client)
+                runningSession = sessionId
+                jobs = subscribe(client, sessionId)
+                client.promptSubmit(sessionId, text)
+            }
+            awaitClose {
+                turnChannel = null
+                jobs.forEach { it.cancel() }
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: IOException) {
+            throw failure
+        } catch (failure: Exception) {
+            throw IOException(failure.message ?: "The prompt failed.", failure)
+        }
+    }
+
+    /**
+     * Listens for this session's deltas, completion and approvals. It starts before the prompt goes out, so the first
+     * delta or approval is not missed.
+     */
+    private fun ProducerScope<TypedChatUpdate>.subscribe(client: GatewayClient, sessionId: String): List<Job> {
+        // a reconnect can resume the chat under a new runtime id (reattach moves runningSession to it): the turn's
+        // events and requests then arrive under that id, and the turn must still hear them
+        fun isThisTurn(id: String?): Boolean = id != null && (id == sessionId || id == runningSession)
+        // when the reasoning started and whether its end was sent, so "Thought for Ns" is written once, when the reply begins
+        var reasoningStarted: Long? = null
+        var reasoningEnded = false
+        val events = launch(start = CoroutineStart.UNDISPATCHED) {
+            client.events.filter { isThisTurn(it.frame.params.sessionId) }.collect { event ->
+                when (event.frame.params.type) {
+                    GatewayEvents.REASONING_DELTA -> {
+                        markEvent(token = false)
+                        if (reasoningStarted == null) reasoningStarted = System.currentTimeMillis()
+                        send(TypedChatUpdate.ReasoningDelta(event.payloadAs(ReasoningTextPayload.serializer()).text))
+                    }
+                    // thinking.delta is the CLI spinner line ("(｡•́︿•̀｡) pondering..."), not the model's reasoning.
+                    // Hermes Desktop keeps it out of the transcript (message-stream.ts); so does Karga. Before this,
+                    // it was appended to the reasoning, so "pondering..." showed as thought even with reasoning off.
+                    GatewayEvents.THINKING_DELTA -> Unit
+                    GatewayEvents.MESSAGE_DELTA -> {
+                        markEvent(token = true)
+                        val started = reasoningStarted
+                        if (started != null && !reasoningEnded) {
+                            reasoningEnded = true
+                            send(TypedChatUpdate.ReasoningFinished(maxOf(1L, (System.currentTimeMillis() - started) / 1000)))
+                        }
+                        send(TypedChatUpdate.Delta(Gateway.decodeMessageDelta(event).text))
+                    }
+                    GatewayEvents.TOOL_START -> markEvent(token = false).let {
+                        send(TypedChatUpdate.ToolStarted(toolCallFromStart(event.payloadAs(ToolStartPayload.serializer()))))
+                    }
+                    GatewayEvents.TOOL_COMPLETE -> {
+                        val done = event.payloadAs(ToolCompletePayload.serializer())
+                        send(TypedChatUpdate.ToolFinished(done.toolId, done.resultText))
+                    }
+                    GatewayEvents.MESSAGE_COMPLETE -> {
+                        logTurn()
+                        val done = event.payloadAs(MessageCompletePayload.serializer())
+                        val error = done.error
+                        if (error != null) close(IOException(error))
+                        else send(TypedChatUpdate.Complete)
+                    }
+                    // Hermes' background review summary: it follows the reply, so the listening goes on after Complete
+                    GatewayEvents.REVIEW_SUMMARY ->
+                        send(TypedChatUpdate.ReviewNotice(event.payloadAs(ReviewSummaryPayload.serializer()).text))
+                    // the goal's state lines ("↻ Continuing toward goal …", "✓ Goal achieved …") go to the goal banner (F20.04)
+                    GatewayEvents.STATUS_UPDATE ->
+                        event.payloadAs(StatusUpdatePayload.serializer()).takeIf { it.kind == GOAL_STATUS_KIND }?.let { goalStatusLines.tryEmit(it.text) }
+                    else -> Unit
+                }
+            }
+        }
+        val asks = launch(start = CoroutineStart.UNDISPATCHED) {
+            client.prompts.collect { prompt ->
+                if (prompt is AgentPrompt.Approval && isThisTurn(prompt.params.sessionId)) {
+                    approvals[prompt.srqId] = prompt
+                    send(
+                        TypedChatUpdate.ApprovalAsked(
+                            TurnApproval(
+                                requestId = prompt.srqId,
+                                command = prompt.params.command,
+                                reason = prompt.params.description,
+                                allowSession = prompt.params.allowSession == true,
+                                allowAlways = prompt.params.allowPermanent == true,
+                            ),
+                        ),
+                    )
+                }
+            }
+        }
+        val clarify = launch(start = CoroutineStart.UNDISPATCHED) {
+            client.prompts.collect { prompt ->
+                if (prompt is AgentPrompt.Clarify && isThisTurn(prompt.params.sessionId)) {
+                    questions[prompt.srqId] = prompt
+                    val only = prompt.params.questions.singleOrNull()
+                    if (only == null) {
+                        // a set (Hermes asks 1-5): the first question opens the card; each answer locks it and the
+                        // next takes its place. This used to answer with nothing, which Hermes reads as decline-all.
+                        val set = ClarifySequence(prompt.srqId, prompt.params.questions)
+                        clarifySets[prompt.srqId] = set
+                        send(TypedChatUpdate.QuestionAsked(turnQuestion(set.requestId, set.current, set.position, set.questions.size)))
+                        return@collect
+                    }
+                    send(
+                        TypedChatUpdate.QuestionAsked(
+                            TurnQuestion(
+                                requestId = prompt.srqId,
+                                question = only.question,
+                                options = only.choices.orEmpty(),
+                            ),
+                        ),
+                    )
+                }
+            }
+        }
+        val secret = launch(start = CoroutineStart.UNDISPATCHED) {
+            client.prompts.collect { prompt ->
+                if (prompt is AgentPrompt.Secret && isThisTurn(prompt.params.sessionId)) {
+                    secrets[prompt.srqId] = prompt
+                    send(TypedChatUpdate.SecretAsked(TurnSecret(prompt.srqId, TurnSecretKind.Secret, prompt.params.prompt)))
+                } else if (prompt is AgentPrompt.Sudo && isThisTurn(prompt.params.sessionId)) {
+                    secrets[prompt.srqId] = prompt
+                    send(TypedChatUpdate.SecretAsked(TurnSecret(prompt.srqId, TurnSecretKind.Sudo, prompt.params.command)))
+                }
+            }
+        }
+        // a request Hermes withdrew (its wait timed out, or it was answered elsewhere) leaves the turn: its card can no
+        // longer be answered (V, 2026-11-26: a clarify that timed out stayed up, and answering it crashed the app)
+        val withdrawn = launch(start = CoroutineStart.UNDISPATCHED) {
+            client.prompts.collect { prompt ->
+                if (prompt !is AgentPrompt.Cancelled) return@collect
+                val id = prompt.srqId
+                val removed = listOf(approvals.remove(id), questions.remove(id), clarifySets.remove(id), secrets.remove(id))
+                val ours = removed.any { it != null }
+                if (ours) send(TypedChatUpdate.Withdrawn(id))
+            }
+        }
+        return listOf(events, asks, clarify, secret, withdrawn)
+    }
+
+    override suspend fun interrupt(): Boolean {
+        val sessionId = runningSession ?: return false
+        val client = clients.value ?: return false
+        return try {
+            client.sessionInterrupt(sessionId)
+            true
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            false
+        }
+    }
+
+    /** Karga chats for the drawer (F17), newest first. Only chats from the Karga source; empty when not listed. */
+    override suspend fun chats(): List<ChatSummary> {
+        val client = awaitOnline() ?: return emptyList()
+        return try {
+            val listed = try {
+                pins?.list()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                // Never silent: a pin-aware list that fails looks identical to "server doesn't support pins".
+                android.util.Log.w(TAG, "chats: pin-aware list failed: ${failure.javaClass.simpleName}: ${failure.message}")
+                null
+            }
+            if (clients.value !== client) return emptyList()
+            if (listed != null) return listed
+            client.sessionList(SessionListParams(limit = 50L)).sessions
+                .filter { it.source == "karga" }
+                .map { ChatSummary(id = it.id, title = it.title.ifBlank { it.preview }, startedAt = it.startedAt) }
+                .filter { it.title.isNotBlank() }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            android.util.Log.w(TAG, "chats: failed: ${failure.javaClass.simpleName}")
+            emptyList()
+        }
+    }
+
+    override suspend fun setPinned(chat: ChatSummary, pinned: Boolean, requestKey: String): com.karga.android.ui.chat.ChatPinResult = try {
+        pins?.set(chat, pinned, requestKey) ?: com.karga.android.ui.chat.ChatPinResult.Unavailable
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (_: Exception) {
+        com.karga.android.ui.chat.ChatPinResult.Unconfirmed
+    }
+
+    override suspend fun exportChat(chat: ChatSummary): com.karga.android.ui.chat.ChatExportResult = try {
+        pins?.export(chat) ?: com.karga.android.ui.chat.ChatExportResult.Unavailable
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (_: Exception) {
+        com.karga.android.ui.chat.ChatExportResult.Unconfirmed
+    }
+
+    private val renameRpc = StoredChatRenameRpc()
+
+    override suspend fun renameChat(id: String, title: String, requestKey: String): ChatRenameResult {
+        val client = awaitOnline() ?: return ChatRenameResult.Unconfirmed
+        val bound = client.boundRequests() ?: return ChatRenameResult.Unconfirmed
+        return try {
+            renameRpc.rename(GatewayClient.BoundRequests(bound.connection) { method, params ->
+                check(clients.value === client)
+                bound.request(method, params)
+            }, id, title, requestKey)
+        } catch (timeout: TimeoutCancellationException) {
+            currentCoroutineContext().ensureActive()
+            ChatRenameResult.Unconfirmed
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            android.util.Log.w(TAG, "renameChat: failed: ${failure.javaClass.simpleName}")
+            ChatRenameResult.Unconfirmed
+        }
+    }
+
+    /**
+     * K37: authority Branch replaces the legacy whole-session branch; there is no fallback to it.
+     * It rides the owner leg over the signed HTTP route, so it needs no live dashboard session (a
+     * cold chat can be branched). The phone sends only the stored id and the request key it retains
+     * per attempt; the bridge holds the fence and makes an exact retry replay the same child.
+     */
+    override suspend fun branchChat(parentId: String, requestKey: String): ChatBranchResult = try {
+        pins?.branch(parentId, requestKey) ?: ChatBranchResult.Unsupported
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (_: Exception) {
+        ChatBranchResult.Unconfirmed
+    }
+
+    /** Opens a stored chat (F17): resumes it on the server, makes it the current chat, and returns its turns. */
+    override suspend fun openChat(id: String): List<TypedChatTurn> {
+        val client = awaitOnline() ?: return emptyList()
+        return try {
+            val resumed = client.sessionResume(SessionResumeParams(sessionId = id, source = "karga"))
+            sessions.save(
+                SessionStore.OwnSession(
+                    storedSessionId = resumed.storedSessionId ?: id,
+                    runtimeSessionId = resumed.sessionId,
+                    mintedShell = false,
+                ),
+            )
+            turnsFrom(resumed.messages)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            android.util.Log.w(TAG, "openChat: failed: ${failure.javaClass.simpleName}")
+            emptyList()
+        }
+    }
+
+    /** The client once its connection is up, or null after [HISTORY_WAIT_MS]. A client object exists before its socket does. */
+    private suspend fun awaitOnline(): GatewayClient? = withTimeoutOrNull(HISTORY_WAIT_MS) {
+        val live = clients.filterNotNull().first()
+        live.status.first { it is TransportStatus.Online }
+        live
+    }
+
+    /** A Hermes setting, read only (Settings, F24). Null when it cannot be read. */
+    /** Stages a file or photo for the next prompt in this chat (F19). An image has no text reference; a file has one. */
+    override suspend fun attach(name: String, mime: String, bytes: ByteArray): AttachedRef? {
+        val client = awaitOnline() ?: return null
+        return try {
+            val sessionId = sessionFor(client)
+            if (mime.startsWith("image/")) {
+                if (client.imageAttachBytes(sessionId, bytes, name).attached) AttachedRef(null) else null
+            } else {
+                val result = client.fileAttach(sessionId, bytes, name, mime)
+                if (result.attached) AttachedRef(result.refText) else null
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            android.util.Log.w(TAG, "attach: failed: ${failure.javaClass.simpleName}")
+            null
+        }
+    }
+
+    /**
+     * The model Hermes is set to use (config.get `provider` returns the configured model). Read without a chat, so the
+     * top bar can show it before the first reply. Null when it cannot be read; nothing is guessed.
+     */
+    override suspend fun defaultModel(): String? {
+        val client = awaitOnline() ?: return null
+        return try {
+            val result = client.request("config.get", buildJsonObject { put("key", "provider") }).frame.result?.jsonObject
+            result?.get("model")?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            android.util.Log.w(TAG, "defaultModel: failed: ${failure.javaClass.simpleName}")
+            null
+        }
+    }
+
+    /**
+     * Steers the running turn (session.steer). The server answers "queued" when the text joins the turn, and "rejected"
+     * when no turn is running; a refusal or a failure leaves the draft to the user.
+     */
+    override suspend fun steer(text: String): SteerResult {
+        val client = awaitOnline() ?: return SteerResult.Failed
+        val sessionId = runningSession ?: return SteerResult.NotRunning
+        return try {
+            val result = client.request("session.steer", buildJsonObject {
+                put("session_id", sessionId)
+                put("text", text)
+            }).frame.result?.jsonObject
+            when (result?.get("status")?.jsonPrimitive?.contentOrNull) {
+                "queued" -> SteerResult.Queued
+                "rejected" -> SteerResult.NotRunning
+                else -> SteerResult.Failed
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            android.util.Log.w(TAG, "steer: failed: ${failure.javaClass.simpleName}")
+            SteerResult.Failed
+        }
+    }
+
+    /** The models the server can use (F18.02, model.options), with the model this chat uses now. Null when they cannot be read. */
+    override suspend fun modelChoices(): ModelChoices? {
+        val client = awaitOnline() ?: return null
+        val sessionId = sessions.own()?.runtimeSessionId
+        return try {
+            // the same listing Telegram's picker is built from: the providers the user logged in to or set up in Hermes
+            val options = client.request("model.options", KargaModelMenu.optionsParams(sessionId))
+                .resultAs(com.karga.android.domain.ModelOptions.serializer())
+            ModelChoices(
+                current = options.model,
+                provider = options.provider,
+                rows = modelChoiceRows(options),
+                providers = modelProviders(options),
+            )
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            android.util.Log.w(TAG, "modelChoices: failed: ${failure.javaClass.simpleName}")
+            null
+        }
+    }
+
+    /**
+     * Switches this chat's model (F18.03). Session-scoped (config.set model with the session id), so other chats keep
+     * theirs. Null when the server did not take it.
+     */
+    override suspend fun switchModel(model: String, providerSlug: String, effort: String?, confirm: Boolean): ModelSwitch? =
+        modelSwitch(model, com.karga.android.domain.ModelPicker.switchValue(model, providerSlug, effort), confirm)
+
+    /**
+     * Makes the model and the effort the default for new chats (F18.05–F18.07): the sheet's own switch with `--global`,
+     * so Hermes saves the default model and its reasoning effort together and switches the live session as well. It
+     * still carries the session id: Hermes writes a model only through a live session. While a reply is running Hermes
+     * holds the whole switch until the reply ends (deferred).
+     */
+    override suspend fun setDefaultModel(model: String, providerSlug: String, effort: String?, confirm: Boolean): ModelSwitch? =
+        modelSwitch(model, com.karga.android.domain.ModelPicker.defaultSwitchValue(model, providerSlug, effort), confirm)
+
+    /** One `config.set model` for the chat's session, and the server's answer: taken, held until the reply ends, or guarded. */
+    private suspend fun modelSwitch(model: String, value: String, confirm: Boolean): ModelSwitch? {
+        val client = awaitOnline() ?: return null
+        return try {
+            val sessionId = sessionFor(client)
+            val result = client.request("config.set", buildJsonObject {
+                put("key", "model")
+                put("session_id", sessionId)
+                put("value", value)
+                put("confirm_expensive_model", confirm)
+            }).resultAs(com.karga.android.domain.ModelSetResult.serializer())
+            if (result.confirmRequired == true) {
+                ModelSwitch.NeedsConfirmation(result.confirmMessage.orEmpty())
+            } else {
+                ModelSwitch.Switched(
+                    model = switchedModelName(result.value, requested = model),
+                    deferred = result.deferred == true,
+                )
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            android.util.Log.w(TAG, "modelSwitch: failed: ${failure.javaClass.simpleName}")
+            null
+        }
+    }
+
+    /** The reasoning effort this chat uses (config.get reasoning), read only. Null when unknown. */
+    override suspend fun reasoningEffort(): String? {
+        val client = awaitOnline() ?: return null
+        val sessionId = sessions.own()?.runtimeSessionId
+        return try {
+            val result = client.request("config.get", buildJsonObject {
+                put("key", "reasoning")
+                sessionId?.let { put("session_id", it) }
+            }).frame.result
+            reasoningValue(result)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            android.util.Log.w(TAG, "reasoningEffort: failed: ${failure.javaClass.simpleName}")
+            null
+        }
+    }
+
+    /** The reasoning effort Hermes is set to use for new chats (config.get reasoning, read without a chat). Null when unknown. */
+    override suspend fun defaultReasoningEffort(): String? {
+        val client = awaitOnline() ?: return null
+        return try {
+            reasoningValue(client.request("config.get", buildJsonObject { put("key", "reasoning") }).frame.result)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            android.util.Log.w(TAG, "defaultReasoningEffort: failed: ${failure.javaClass.simpleName}")
+            null
+        }
+    }
+
+    /** The effort in a `config.get reasoning` answer (`{"value": …}`), or null when the answer carries none. */
+    private fun reasoningValue(result: kotlinx.serialization.json.JsonElement?): String? =
+        result?.jsonObject?.get("value")?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+
+    /** Sets this chat's reasoning effort (config.set reasoning, session-scoped). False when the server refused it. */
+    override suspend fun setReasoningEffort(effort: String): Boolean {
+        val client = awaitOnline() ?: return false
+        return try {
+            val sessionId = sessionFor(client)
+            client.request("config.set", buildJsonObject {
+                put("key", "reasoning")
+                put("session_id", sessionId)
+                put("value", effort)
+            }).resultAs(kotlinx.serialization.json.JsonElement.serializer())
+            true
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            android.util.Log.w(TAG, "setReasoningEffort: failed: ${failure.javaClass.simpleName}")
+            false
+        }
+    }
+
+    override suspend fun mediaSessionId(): String? = sessions.own()?.let { it.storedSessionId ?: it.runtimeSessionId }
+
+    /**
+     * Hermes only streams reasoning to clients when `display.show_reasoning` is on (agent_callbacks
+     * `_emit_reasoning_delta`); a phone-only switch could not show what never arrives. Read from the full config.
+     */
+    override suspend fun showReasoning(): Boolean? {
+        val client = awaitOnline() ?: return null
+        return try {
+            val config = client.request("config.get", buildJsonObject { put("key", "full") }).frame.result?.jsonObject
+            config?.get("config")?.jsonObject?.get("display")?.jsonObject?.get("show_reasoning")
+                ?.jsonPrimitive?.contentOrNull?.toBooleanStrictOrNull() ?: false
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            android.util.Log.w(TAG, "showReasoning: failed: ${failure.javaClass.simpleName}")
+            null
+        }
+    }
+
+    /** `config.set reasoning show|hide`, as Hermes Desktop's /reasoning does; this chat follows at once. */
+    override suspend fun setShowReasoning(show: Boolean): Boolean {
+        val client = awaitOnline() ?: return false
+        return try {
+            client.request("config.set", buildJsonObject {
+                put("key", "reasoning")
+                put("value", if (show) "show" else "hide")
+                sessions.own()?.runtimeSessionId?.let { put("session_id", it) }
+            }).resultAs(kotlinx.serialization.json.JsonElement.serializer())
+            true
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            android.util.Log.w(TAG, "setShowReasoning: failed: ${failure.javaClass.simpleName}")
+            false
+        }
+    }
+
+    /** The context counters for this chat (F21, session.usage). Null when they cannot be read; nothing is guessed. */
+    override suspend fun contextUsage(): ContextUsage? {
+        val client = awaitOnline() ?: return null
+        val sessionId = sessions.own()?.runtimeSessionId ?: return null
+        return try {
+            val result = client.request("session.usage", buildJsonObject { put("session_id", sessionId) }).frame.result?.jsonObject
+                ?: return null
+            ContextUsage(
+                model = result["model"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                used = result["context_used"]?.jsonPrimitive?.longOrNull,
+                max = result["context_max"]?.jsonPrimitive?.longOrNull,
+                percent = result["context_percent"]?.jsonPrimitive?.longOrNull?.toInt(),
+                compressions = result["compressions"]?.jsonPrimitive?.longOrNull?.toInt() ?: 0,
+            )
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            android.util.Log.w(TAG, "contextUsage: failed: ${failure.javaClass.simpleName}")
+            null
+        }
+    }
+
+    /** Compresses the older turns of this idle chat (F21.03, session.compress). Null when it was not compressed. */
+    override suspend fun compressContext(): ContextCompressed? {
+        val client = awaitOnline() ?: return null
+        val sessionId = sessions.own()?.runtimeSessionId ?: return null
+        return try {
+            val result = client.request("session.compress", buildJsonObject { put("session_id", sessionId) }).frame.result?.jsonObject
+                ?: return null
+            if (result["compressed"]?.jsonPrimitive?.booleanOrNull != true) return null
+            ContextCompressed(
+                before = result["before_tokens"]?.jsonPrimitive?.longOrNull ?: return null,
+                after = result["after_tokens"]?.jsonPrimitive?.longOrNull ?: return null,
+                // the server's removed count, shown as turns summarized (decision to confirm: messages or turns)
+                turns = result["removed"]?.jsonPrimitive?.longOrNull?.toInt() ?: 0,
+            )
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            android.util.Log.w(TAG, "compressContext: failed: ${failure.javaClass.simpleName}")
+            null
+        }
+    }
+
+    /** The goal lines Hermes streams for the session being listened to (F20.04). */
+    private val goalStatusLines = MutableSharedFlow<String>(extraBufferCapacity = 16)
+
+    override val goalLines: Flow<String> get() = goalStatusLines
+
+    /** Slash commands that match a draft starting with a slash (F20, complete.slash). Empty when there is nothing to offer. */
+    override suspend fun commandsFor(text: String): List<KargaCommand> {
+        val client = awaitOnline() ?: return emptyList()
+        return try {
+            val result = client.request("complete.slash", buildJsonObject {
+                put("text", text)
+                sessions.own()?.runtimeSessionId?.let { put("session_id", it) }
+            }).frame.result?.jsonObject ?: return emptyList()
+            val items = result["items"]?.jsonArray ?: return emptyList()
+            items.mapNotNull { element ->
+                val item = element.jsonObject
+                val name = item["text"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+                // the server's text can leave out the slash; a command always shows and fills with one
+                KargaCommand(
+                    name = "/" + name.trimStart('/'),
+                    description = item["meta"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                    // "skill" or "command" when the server says
+                    kind = item["kind"]?.jsonPrimitive?.contentOrNull,
+                )
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            android.util.Log.w(TAG, "commandsFor: failed: ${failure.javaClass.simpleName}")
+            emptyList()
+        }
+    }
+
+    /** Hermes' catalog of commands for this chat (F20, commands.catalog): which a chat client may run. Null when it cannot be read. */
+    override suspend fun commandCatalog(): KargaSlashCatalog? {
+        val client = awaitOnline() ?: return null
+        return try {
+            client.request("commands.catalog", buildJsonObject {
+                sessions.own()?.runtimeSessionId?.let { put("session_id", it) }
+            }).resultAs(CommandsCatalogResult.serializer()).let(::slashCatalogOf)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            android.util.Log.w(TAG, "commandCatalog: failed: ${failure.javaClass.simpleName}")
+            null
+        }
+    }
+
+    /**
+     * Runs a slash command the way Hermes Desktop does (F20): `slash.exec` first; what its worker does not serve
+     * (skills, bundles, a pending input: code 4018) is asked of `command.dispatch`. [commandAnswer] reads the two.
+     * Null only when Hermes could not be asked at all.
+     */
+    override suspend fun runCommand(typed: String): SlashCommands.Outcome? {
+        val client = awaitOnline() ?: return null
+        val sessionId = sessionFor(client)
+        val trimmed = typed.trim()
+        val exec = ask {
+            client.request("slash.exec", buildJsonObject {
+                put("session_id", sessionId)
+                put("command", trimmed.trimStart('/'))
+            }).resultAs(SlashExecResult.serializer())
+        }
+        if (exec.result != null || (exec.failure as? RpcException)?.code != SLASH_NEEDS_DISPATCH) return commandAnswer(exec, null, trimmed)
+        val parsed = SlashCommands.parse(trimmed)
+        val dispatch = ask {
+            client.request("command.dispatch", buildJsonObject {
+                put("session_id", sessionId)
+                put("name", parsed.name)
+                put("arg", parsed.arg)
+            }).resultAs(SlashExecResult.serializer())
+        }
+        return commandAnswer(exec, dispatch, trimmed)
+    }
+
+    /** One ask of Hermes: its answer, or what it ended in. The caller's own cancellation is passed on. */
+    private suspend fun ask(request: suspend () -> SlashExecResult): SlashAsk = try {
+        SlashAsk(request())
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (failure: Exception) {
+        android.util.Log.w(TAG, "slash: not answered: ${failure.javaClass.simpleName} code=${(failure as? RpcException)?.code}")
+        SlashAsk(null, failure)
+    }
+
+    /** The chat's goal as Hermes prints it for `goal status` (F20.04). Null when it cannot be read, or the chat has no session yet. */
+    override suspend fun goalStatus(): String? {
+        val client = awaitOnline() ?: return null
+        // a chat without a session has no goal, and none is created just to ask
+        val sessionId = sessions.own()?.runtimeSessionId ?: return null
+        return try {
+            client.request("slash.exec", buildJsonObject {
+                put("session_id", sessionId)
+                put("command", "goal status")
+            }).resultAs(SlashExecResult.serializer()).output
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            android.util.Log.w(TAG, "goalStatus: failed: ${failure.javaClass.simpleName}")
+            null
+        }
+    }
+
+    /** The scheduled jobs for the automations list (F22, cron.manage list, read only). Null when they cannot be read. */
+    override suspend fun automations(): List<AutomationJob>? {
+        val client = awaitOnline() ?: return null
+        return try {
+            val result = client.request("cron.manage", buildJsonObject {
+                put("action", "list")
+                put("include_disabled", true)
+            }).frame.result?.jsonObject ?: return null
+            if (result["success"]?.jsonPrimitive?.booleanOrNull == false) return null
+            val jobs = result["jobs"]?.jsonArray ?: return emptyList()
+            jobs.mapNotNull { element ->
+                val job = element.jsonObject
+                val id = job["job_id"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null
+                fun text(key: String): String? = job[key]?.jsonPrimitive?.contentOrNull
+                AutomationJob(
+                    id = id,
+                    name = text("name").orEmpty().ifBlank { id },
+                    schedule = text("schedule").orEmpty(),
+                    prompt = text("prompt_preview").orEmpty(),
+                    enabled = job["enabled"]?.jsonPrimitive?.booleanOrNull ?: true,
+                    paused = text("paused_at") != null,
+                    nextRun = text("next_run_at"),
+                    lastRun = text("last_run_at"),
+                    lastStatus = text("last_status"),
+                    deliver = text("deliver"),
+                )
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            android.util.Log.w(TAG, "automations: failed: ${failure.javaClass.simpleName}")
+            null
+        }
+    }
+
+    /** The skills by category (F23, skills.manage list, read only). Null when they cannot be read. */
+    override suspend fun skills(): List<SkillGroup>? {
+        val client = awaitOnline() ?: return null
+        return try {
+            val result = client.request("skills.manage", buildJsonObject { put("action", "list") })
+                .frame.result?.jsonObject ?: return null
+            val skills = result["skills"]?.jsonObject ?: return emptyList()
+            skillGroupsOf(skills.mapValues { (_, value) -> (value as? kotlinx.serialization.json.JsonArray)?.mapNotNull { it.jsonPrimitive.contentOrNull } ?: emptyList() })
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            android.util.Log.w(TAG, "skills: failed: ${failure.javaClass.simpleName}")
+            null
+        }
+    }
+
+    /** Remembers whether this run's connection was ever online: before that it reads as connecting, after a loss as reconnecting. */
+    private val connectionTracker = ConnectionTracker()
+
+    /**
+     * The connection as the chat shows it (todo #134). A client that is not up yet reads as connecting before the first
+     * connection of this run, and as reconnecting after a loss.
+     */
+    override fun connection(): Flow<ConnectionNote> = clients.flatMapLatest { client ->
+        if (client == null) {
+            flowOf(if (connectionTracker.everOnline) ConnectionNote.Reconnecting else ConnectionNote.Connecting)
+        } else {
+            client.status.map { connectionTracker.note(it) }
+        }
+    }.distinctUntilChanged()
+
+    /** Pauses or resumes one scheduled job by its name (F22, cron.manage pause or resume). False when not confirmed. */
+    /** Hermes's `cron.manage` takes the job in its `name` parameter, which accepts a job id or a name; an id is unambiguous. */
+    override suspend fun setAutomationPaused(jobId: String, paused: Boolean): Boolean {
+        val client = awaitOnline() ?: return false
+        return try {
+            val result = client.request("cron.manage", buildJsonObject {
+                put("action", cronActionFor(targetPaused = paused))
+                put("name", jobId)
+            }).frame.result?.jsonObject ?: return false
+            (result["success"]?.jsonPrimitive?.booleanOrNull == true).also { ok ->
+                if (!ok) android.util.Log.w(TAG, "setAutomationPaused: Hermes refused: $result")
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            android.util.Log.w(TAG, "setAutomationPaused: failed: ${failure.javaClass.simpleName}")
+            false
+        }
+    }
+
+    /** K35: Hermes's own verdict on a schedule string, for the review screen. */
+    override suspend fun parseSchedule(text: String): ScheduleVerdict = try {
+        val http = pins ?: return ScheduleVerdict.Unavailable
+        val (code, payload) = http.schedule(text) ?: return ScheduleVerdict.Unavailable
+        when {
+            code != 200 || payload.optString("status") != "ok" -> ScheduleVerdict.Unavailable
+            !payload.optBoolean("parsed", false) ->
+                ScheduleVerdict.Unparsable(payload.optString("reason").ifBlank { "Hermes couldn’t read this schedule." })
+            else -> {
+                val kind = payload.optString("kind")
+                val schedule = payload.optJSONObject("schedule") ?: org.json.JSONObject()
+                val summary = http.summarizeSchedule(schedule, kind)
+                // the raw schedule exactly as Hermes parsed it: the cron expression, or the ISO timestamp
+                val expr = when (kind) { "cron" -> schedule.optString("expr"); "once" -> schedule.optString("run_at"); else -> "" }
+                ScheduleVerdict.Parsed(kind, summary, expr)
+            }
+        }
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (_: Exception) {
+        ScheduleVerdict.Unavailable
+    }
+
+    // Nullable on purpose (K35): null = reply lost (never replay; `add` has no receipt), false = refused.
+    override suspend fun createAutomation(name: String, schedule: String, prompt: String): Boolean? {
+        val client = awaitOnline() ?: return false
+        return try {
+            val result = client.request("cron.manage", buildJsonObject {
+                put("action", "add")
+                put("name", name)
+                put("schedule", schedule)
+                put("prompt", prompt)
+            }).frame.result?.jsonObject ?: return null
+            result["success"]?.jsonPrimitive?.booleanOrNull
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    /** Hermes memory for the Memory tab, through the bridge (GET /api/memory, read only). Null when it cannot be read. */
+    override suspend fun memory(): MemoryStatus? {
+        val read = readMemory ?: return null
+        return try {
+            memoryStatusOf(read())
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            android.util.Log.w(TAG, "memory: failed: ${failure.javaClass.simpleName}")
+            null
+        }
+    }
+
+    /**
+     * The toolsets as `hermes tools` presents them (Hermes' `profiles.describe`, the checklist Desktop shows): only the
+     * ones a person configures, with Hermes' labels, on or off for chats from this app and the terminal. Not
+     * `tools.list`: that is the raw registry, which also lists platform bundles such as `hermes-telegram` and
+     * `hermes-gateway` and reads them "off" here although Telegram runs on its own list (V, 2026-11-26).
+     */
+    override suspend fun toolsets(profile: String?): List<ToolsetSummary>? {
+        val client = awaitOnline() ?: return null
+        val name = profile?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        return try {
+            val result = client.request("profiles.describe", buildJsonObject { put("name", name) }).frame.result?.jsonObject ?: return null
+            val rows = result["toolsets"]?.jsonArray ?: return emptyList()
+            rows.mapNotNull { element ->
+                val row = element.jsonObject
+                val key = row["name"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null
+                // Speech-to-Text is switched in its own config section (Hermes' _CONFIG_ONLY_TOOLSETS), which
+                // tools.configure does not write and this list does not read: a switch here would not be true
+                if (key in CONFIG_ONLY_TOOLSETS) return@mapNotNull null
+                ToolsetSummary(
+                    name = key,
+                    // Hermes' labels lead with an emoji ("🔍 Web Search"); the row has its own icon, as Desktop's does
+                    label = row["label"]?.jsonPrimitive?.contentOrNull?.let(::toolsetLabel)?.takeIf { it.isNotBlank() } ?: key,
+                    description = row["description"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                    toolCount = row["tool_count"]?.jsonPrimitive?.longOrNull?.toInt() ?: 0,
+                    enabled = row["enabled"]?.jsonPrimitive?.booleanOrNull ?: false,
+                )
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            android.util.Log.w(TAG, "toolsets: failed: ${failure.javaClass.simpleName}")
+            null
+        }
+    }
+
+    /**
+     * A toolset on or off (Hermes' `tools.configure`, the method `/tools enable|disable` uses). No session is named, so the
+     * profile's config is written and new chats get it, as Desktop's toolset switch does; the chat on screen is not reset
+     * mid-conversation. True when Hermes reports the toolset in the state asked for.
+     */
+    override suspend fun setToolsetEnabled(name: String, enabled: Boolean): Boolean? {
+        val client = awaitOnline() ?: return null
+        return try {
+            val result = client.request("tools.configure", buildJsonObject {
+                put("action", if (enabled) "enable" else "disable")
+                put("names", kotlinx.serialization.json.buildJsonArray { add(kotlinx.serialization.json.JsonPrimitive(name)) })
+            }).frame.result?.jsonObject ?: return null
+            val on = result["enabled_toolsets"]?.jsonArray?.mapNotNull { it.jsonPrimitive.contentOrNull }.orEmpty()
+            (name in on == enabled).also { ok -> if (!ok) android.util.Log.w(TAG, "setToolsetEnabled: Hermes answered: $result") }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            android.util.Log.w(TAG, "setToolsetEnabled: failed: ${failure.javaClass.simpleName}")
+            null
+        }
+    }
+
+    /** The MCP servers and their runtime state (F23, mcp.servers.status, read only). Null when they cannot be read. */
+    override suspend fun mcpServers(): List<McpServerRow>? {
+        val client = awaitOnline() ?: return null
+        return try {
+            val result = client.request("mcp.servers.status", buildJsonObject {}).frame.result?.jsonObject ?: return null
+            val rows = result["servers"]?.jsonArray ?: return emptyList()
+            rows.mapNotNull { element ->
+                val row = element.jsonObject
+                val name = row["name"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null
+                McpServerRow(
+                    name = name,
+                    transport = row["transport"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                    tools = row["tools"]?.jsonPrimitive?.longOrNull?.toInt() ?: 0,
+                    connected = row["connected"]?.jsonPrimitive?.booleanOrNull ?: false,
+                    needsAuth = row["needs_auth"]?.jsonPrimitive?.booleanOrNull ?: false,
+                    disabled = row["disabled"]?.jsonPrimitive?.booleanOrNull ?: false,
+                )
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            android.util.Log.w(TAG, "mcpServers: failed: ${failure.javaClass.simpleName}")
+            null
+        }
+    }
+
+    override suspend fun setApprovalMode(mode: String): Boolean? {
+        val client = awaitOnline() ?: return null
+        return try {
+            // the gateway's `_set_word`: manual | smart | off, written to the profile's config and announced to its sessions
+            val result = client.request("config.set", buildJsonObject {
+                put("key", "approvals.mode")
+                put("value", mode)
+            }).frame.result?.jsonObject ?: return null
+            (result["value"]?.jsonPrimitive?.contentOrNull == mode).also { ok ->
+                if (!ok) android.util.Log.w(TAG, "setApprovalMode: Hermes answered: $result")
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            android.util.Log.w(TAG, "setApprovalMode: failed: ${failure.javaClass.simpleName}")
+            null
+        }
+    }
+
+    override suspend fun setting(key: String): String? {
+        val client = awaitOnline() ?: return null
+        return try {
+            client.configGet(key).value
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            android.util.Log.w(TAG, "setting: failed: ${failure.javaClass.simpleName}")
+            null
+        }
+    }
+
+    /** Deletes a Karga chat on the server (F17.05). Clears the saved session when it was the one deleted. */
+    override suspend fun deleteChat(id: String): Boolean {
+        val client = awaitOnline() ?: return false
+        return try {
+            val deleted = client.sessionDelete(id).isNotBlank()
+            if (deleted && sessions.own()?.let { it.storedSessionId == id || it.runtimeSessionId == id } == true) sessions.clear()
+            deleted
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            android.util.Log.w(TAG, "deleteChat: failed: ${failure.javaClass.simpleName}")
+            false
+        }
+    }
+
+    override suspend fun forgetSession() {
+        sessions.clear()
+    }
+
+    /**
+     * The stored chat, resumed on the server, as turns. A stored session the server no longer has is forgotten, so the
+     * next send opens a new chat. Waits briefly for the connection, so a chat opened at launch still loads.
+     */
+    override suspend fun history(): List<TypedChatTurn> {
+        val stored = sessions.own() ?: return emptyList()
+        // a client object exists before its socket is up, so wait for the connection, not just the object
+        val client = withTimeoutOrNull(HISTORY_WAIT_MS) {
+            val live = clients.filterNotNull().first()
+            live.status.first { it is TransportStatus.Online }
+            live
+        }
+        if (client == null) {
+            android.util.Log.w(TAG, "history: no connection within ${HISTORY_WAIT_MS} ms")
+            return emptyList()
+        }
+        return try {
+            val params = SessionResumeParams(sessionId = stored.storedSessionId, source = "karga")
+            // Hermes builds the chat's agent inside session.resume (a long chat on a slow provider can take more than
+            // the request's 30 s): a resume it did not answer in time is asked once more before the chat shows empty
+            val resumed = try {
+                client.sessionResume(params)
+            } catch (slow: com.karga.android.net.RpcTimeoutException) {
+                android.util.Log.w(TAG, "history: resume not answered in time, asking again")
+                client.sessionResume(params)
+            }
+            sessions.save(
+                stored.copy(
+                    storedSessionId = resumed.storedSessionId ?: stored.storedSessionId,
+                    runtimeSessionId = resumed.sessionId,
+                    mintedShell = false,
+                ),
+            )
+            android.util.Log.i(TAG, "history: resumed messages=${resumed.messages.size}")
+            turnsFrom(resumed.messages)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (rejected: RpcException) {
+            // diagnostics carry the exception class and message only, never chat content
+            android.util.Log.w(TAG, "history: resume rejected: ${rejected.javaClass.simpleName}: ${rejected.message}")
+            sessions.clear()
+            emptyList()
+        } catch (failure: Exception) {
+            android.util.Log.w(TAG, "history: failed: ${failure.javaClass.simpleName}: ${failure.message}")
+            emptyList()
+        }
+    }
+
+    /** Pairs each user message with the assistant text that follows it. Tool and other rows are not shown here. */
+    private fun turnsFrom(messages: List<TranscriptMessage>): List<TypedChatTurn> {
+        val turns = mutableListOf<TypedChatTurn>()
+        for (message in messages) {
+            val text = message.text?.takeIf { it.isNotBlank() } ?: continue
+            when (message.role) {
+                "user" -> turns += TypedChatTurn(prompt = text, status = TypedChatTurn.Status.Complete)
+                "assistant" -> {
+                    val last = turns.lastOrNull() ?: continue
+                    turns[turns.lastIndex] = last.copy(
+                        reply = if (last.reply.isEmpty()) text else last.reply + "\n\n" + text,
+                    )
+                }
+                else -> Unit
+            }
+        }
+        return turns
+    }
+
+    override fun answerQuestion(requestId: String, answer: String): Boolean {
+        val prompt = questions[requestId] ?: return false
+        val client = clients.value ?: return false
+        clarifySets[requestId]?.let { set ->
+            lockAnswer(client, prompt, set, answer)
+            return true
+        }
+        val delivered = client.respondClarify(prompt, answer)
+        if (delivered) questions.remove(requestId)
+        return delivered
+    }
+
+    private fun turnQuestion(requestId: String, question: ClarifyQuestion, position: Int = 1, total: Int = 1): TurnQuestion =
+        TurnQuestion(
+            requestId = requestId,
+            question = question.question,
+            options = question.choices.orEmpty(),
+            position = position,
+            total = total,
+        )
+
+    /**
+     * One answer of a clarify set. The gateway's `clarify.lock` records it (update-in-place until every question is
+     * locked; the last lock resolves the request). "expired": the wait ended while the card was up, nothing is owed.
+     * A failure answers with what we have rather than leave the agent waiting.
+     */
+    private fun lockAnswer(client: GatewayClient, prompt: AgentPrompt.Clarify, set: ClarifySequence, answer: String) {
+        answerScope.launch {
+            val status = try {
+                client.request("clarify.lock", buildJsonObject {
+                    put("request_id", set.requestId)
+                    put("question_id", set.current.qid)
+                    put("answer", answer)
+                }).frame.result?.jsonObject?.get("status")?.jsonPrimitive?.contentOrNull
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                android.util.Log.w(TAG, "clarify.lock: failed: ${failure.javaClass.simpleName}")
+                null
+            }
+            when (status) {
+                "ok" -> {
+                    val next = set.advance()
+                    if (next == null) {
+                        clarifySets.remove(set.requestId)
+                        questions.remove(set.requestId)
+                    } else {
+                        turnChannel?.trySend(
+                            TypedChatUpdate.QuestionAsked(turnQuestion(set.requestId, next, set.position, set.questions.size)),
+                        )
+                    }
+                }
+                "expired" -> {
+                    clarifySets.remove(set.requestId)
+                    questions.remove(set.requestId)
+                }
+                else -> {
+                    client.respondClarifyBatch(prompt, mapOf(set.current.qid to answer))
+                    clarifySets.remove(set.requestId)
+                    questions.remove(set.requestId)
+                }
+            }
+        }
+    }
+
+    override fun answerSecret(requestId: String, value: String): Boolean {
+        val prompt = secrets[requestId] ?: return false
+        val client = clients.value ?: return false
+        val delivered = client.respondValue(prompt, value)
+        if (delivered) secrets.remove(requestId)
+        return delivered
+    }
+
+    override fun answer(requestId: String, answer: TurnApprovalAnswer): Boolean {
+        val prompt = approvals[requestId] ?: return false
+        val client = clients.value ?: return false
+        val choice = when (answer) {
+            TurnApprovalAnswer.Once -> ApprovalChoice.ONCE
+            TurnApprovalAnswer.Session -> ApprovalChoice.SESSION
+            TurnApprovalAnswer.Always -> ApprovalChoice.ALWAYS
+            TurnApprovalAnswer.Deny -> ApprovalChoice.DENY
+        }
+        val delivered = client.respondApproval(prompt, choice)
+        if (delivered) approvals.remove(requestId)
+        return delivered
+    }
+
+    private suspend fun sessionFor(client: GatewayClient): String {
+        sessions.own()?.let { return it.runtimeSessionId }
+        val created = client.sessionCreate(SessionCreateParams(source = "karga"))
+        sessions.save(
+            SessionStore.OwnSession(
+                storedSessionId = created.storedSessionId,
+                runtimeSessionId = created.sessionId,
+                mintedShell = created.messageCount == 0L,
+            ),
+        )
+        return created.sessionId
+    }
+
+    private companion object {
+        /** The gateway's "session not found": the server no longer has the session (it restarted). */
+        const val STALE_SESSION = 4001
+
+        /** `status.update` payloads about the chat's goal carry this kind (F20.04). */
+        const val GOAL_STATUS_KIND = "goal"
+
+        /** How long a chat waits for the connection before it opens empty. */
+        const val HISTORY_WAIT_MS = 15_000L
+
+        const val TAG = "KargaChat"
+
+        /** Signals within this window belong to the same reconnect. */
+        const val REATTACH_ONCE_MS = 5_000L
+    }
+}
+
+/** Hermes keeps skills, bundles and a pending input from the slash worker: the live session runs them (`command.dispatch`). */
+internal const val SLASH_NEEDS_DISPATCH = 4018
+
+/** One ask of Hermes with a slash command: its answer, or what it ended in. */
+internal data class SlashAsk(val result: SlashExecResult?, val failure: Exception? = null)
+
+/**
+ * What the asks mean for a command, in Hermes Desktop's order
+ * (`apps/desktop/src/app/session/hooks/use-prompt-actions/slash.ts`): an answer is followed; when the slash worker
+ * will not serve the command (4018) the live session is asked, and its answer counts; a refusal is Hermes' answer,
+ * in its words (Desktop's `error: /name failed: …`); when Hermes was not reached at all, there is no answer.
+ */
+internal fun commandAnswer(exec: SlashAsk, dispatch: SlashAsk?, typed: String): SlashCommands.Outcome? {
+    exec.result?.let { return SlashCommands.interpret(it, typed) }
+    val refused = exec.failure as? RpcException ?: return null
+    if (refused.code == SLASH_NEEDS_DISPATCH) {
+        dispatch?.result?.let { return SlashCommands.interpret(it, typed) }
+        // only a refusal Hermes answered counts: when the live session could not be asked, the command was not run at all
+        return (dispatch?.failure as? RpcException)?.let { refusedText(typed, it) }
+    }
+    return refusedText(typed, refused)
+}
+
+/** Desktop's line for a command Hermes refused: its message follows the command, without the wire's `rpc <code>:` prefix. */
+private fun refusedText(typed: String, refusal: RpcException): SlashCommands.Outcome =
+    SlashCommands.Outcome.Output("error: ${typed.substringBefore(' ')} failed: ${refusal.message.orEmpty().removePrefix("rpc ${refusal.code}: ")}")
+
+/** "🔍 Web Search & Scraping" → "Web Search & Scraping": the leading emoji and its spacing dropped. */
+internal fun toolsetLabel(raw: String): String = raw.trim().dropWhile { !it.isLetterOrDigit() }.trim()
+
+/** Hermes' config-only toolsets (`hermes_cli.tools_config._CONFIG_ONLY_TOOLSETS`): not switched through tools.configure. */
+internal val CONFIG_ONLY_TOOLSETS = setOf("stt")

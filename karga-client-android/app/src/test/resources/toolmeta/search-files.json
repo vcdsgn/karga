@@ -1,0 +1,1 @@
+{"name":"search_files","tool_id":"t7","args":{"pattern":"idle_timeout"},"duration_s":0.3,"result":{"matches":["sidecar/src/proxy.rs:88","sidecar/src/config.rs:41","docs/PROTOCOL.md:212"]}}

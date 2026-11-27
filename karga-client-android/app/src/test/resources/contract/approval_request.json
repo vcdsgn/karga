@@ -1,0 +1,21 @@
+{
+  "jsonrpc": "2.0",
+  "id": "srq-9f2c41ab07de",
+  "method": "approval",
+  "params": {
+    "session_id": "s-7f3a2bc41d",
+    "request_id": "apr-4e719c",
+    "command": "rm -rf /tmp/karga-build-cache",
+    "description": "Cleanup step requested by the agent",
+    "choices": [
+      "once",
+      "session",
+      "always",
+      "deny"
+    ],
+    "tool_name": "bash",
+    "allow_session": true,
+    "allow_permanent": true,
+    "gateway_session_id": "s-7f3a2bc41d"
+  }
+}

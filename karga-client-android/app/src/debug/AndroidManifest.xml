@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <application>
+        <!-- DEBUG ONLY: every Karga state from the approved frames, with fixed sample data (no server). -->
+        <activity
+            android:name=".debug.KargaStatesActivity"
+            android:exported="true"
+            android:label="Karga states (debug)"
+            android:theme="@style/Theme.Karga">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+        <!-- DEBUG ONLY (todo #82): the Karga chat with the live dictation host, on the app's real speech controller.
+             start with: adb shell am start -n com.karga.android/.debug.KargaChatLiveActivity -->
+        <activity
+            android:name=".debug.KargaChatLiveActivity"
+            android:exported="true"
+            android:label="Karga chat (debug)"
+            android:theme="@style/Theme.Karga"
+            android:windowSoftInputMode="adjustResize" />
+        <!-- D1/D2 Roborazzi host (JVM visual tests): inert, launched by the
+             compose test rule only. -->
+        <activity
+            android:name=".debug.FrameHostActivity"
+            android:exported="true"
+            android:theme="@style/Theme.Karga" />
+    </application>
+</manifest>

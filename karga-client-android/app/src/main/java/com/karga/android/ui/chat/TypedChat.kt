@@ -1,0 +1,1102 @@
+package com.karga.android.ui.chat
+
+import com.karga.android.domain.SlashCommands
+import com.karga.android.ui.karga.chat.KargaAttachKind
+import com.karga.android.ui.karga.chat.KargaCommand
+import com.karga.android.ui.karga.chat.KargaAttachState
+import com.karga.android.ui.karga.chat.KargaAttachment
+import com.karga.android.ui.karga.chat.KargaSlashCatalog
+import java.io.IOException
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.takeWhile
+import kotlinx.coroutines.launch
+import androidx.compose.runtime.saveable.listSaver
+import androidx.compose.runtime.saveable.Saver
+
+/** One attachment staged for the next prompt (F19): its tile, and the reference the prompt carries once it is ready. */
+internal data class StagedAttachment(val id: Int, val attachment: KargaAttachment, val ref: String?)
+
+/** What the server returned for a staged attachment. [ref] is the text reference for a file, and null for an image. */
+internal data class AttachedRef(val ref: String?)
+
+/** The reason a refused attachment shows on its tile (F19.06). Copy pending Figma; a decision to confirm. */
+internal const val ATTACH_FAILED_REASON = "Could not attach. Try again."
+
+/** The context counters for this chat (F21), from session.usage. A null field is unknown, and nothing is guessed. */
+internal data class ContextUsage(val model: String, val used: Long?, val max: Long?, val percent: Int?, val compressions: Int)
+
+/** What a compression changed (F21.03): the token counts before and after, and the turns summarized. */
+internal data class ContextCompressed(val before: Long, val after: Long, val turns: Int)
+
+/** The models the server can use (F18.02): the model this chat uses now, and the rows the sheet lists. */
+internal data class ModelChoices(
+    val current: String,
+    /** The slug of the provider the chat uses now (empty when the server did not say). */
+    val provider: String = "",
+    val rows: List<ModelChoiceRow>,
+    /** The providers the menu opens on, each with its own models (F18.02: provider, then its models). */
+    val providers: List<ModelChoiceProvider> = emptyList(),
+)
+
+/** One provider in the menu, with the models it offers. */
+internal data class ModelChoiceProvider(val slug: String, val name: String, val models: List<String>, val isCurrent: Boolean)
+
+/** One model the server can use, with the provider it belongs to. */
+internal data class ModelChoiceRow(val model: String, val providerSlug: String, val providerName: String)
+
+/** The result of a model switch for this chat (F18.03). */
+internal sealed interface ModelSwitch {
+    /** This chat uses [model] now, or from its next message when [deferred] (a reply is still running). */
+    data class Switched(val model: String, val deferred: Boolean) : ModelSwitch
+
+    /** The server asks first (a model with unusually high known pricing). The app shows the server's text and does not switch. */
+    data class NeedsConfirmation(val message: String) : ModelSwitch
+}
+
+/** One scheduled job the server lists for automations (F22): its schedule, its last and next run, and whether it is held. */
+internal data class AutomationJob(
+    val id: String,
+    val name: String,
+    val schedule: String,
+    val prompt: String,
+    val enabled: Boolean,
+    val paused: Boolean,
+    val nextRun: String?,
+    val lastRun: String?,
+    val lastStatus: String?,
+    val deliver: String?,
+)
+
+/** Saves a job across an activity recreate: a theme change at sunset must not close the detail the user is reading. */
+internal val AutomationJobSaver: Saver<AutomationJob?, Any> = listSaver(
+    // Compose saves the current value even when it is null: nothing open saves as nothing and restores as nothing.
+    save = { job -> job?.let { listOf(it.id, it.name, it.schedule, it.prompt, it.enabled, it.paused, it.nextRun.orEmpty(), it.lastRun.orEmpty(), it.lastStatus.orEmpty(), it.deliver.orEmpty()) }.orEmpty() },
+    restore = { if (it.isEmpty()) null else AutomationJob(it[0] as String, it[1] as String, it[2] as String, it[3] as String, it[4] as Boolean, it[5] as Boolean, (it[6] as String).ifEmpty { null }, (it[7] as String).ifEmpty { null }, (it[8] as String).ifEmpty { null }, (it[9] as String).ifEmpty { null }) },
+)
+
+/**
+ * What the chat shows about the connection to the server (todo #134). [Connecting] is a connection being made before
+ * this run was ever online; [Reconnecting] one made after a loss (V, 2026-11-26).
+ */
+internal enum class ConnectionNote { Online, Connecting, Reconnecting, Unreachable }
+
+/** One memory provider Hermes lists (F23, Memory tab): its name, what it does, and its state. Any provider, not only one. */
+internal data class MemoryProviderRow(val name: String, val description: String, val available: Boolean, val configured: Boolean, val status: String)
+
+/** Hermes memory: the active provider (blank for the built-in memory), the providers, and the built-in file sizes in bytes. */
+internal data class MemoryStatus(val active: String, val providers: List<MemoryProviderRow>, val builtinFiles: Map<String, Long>)
+
+/** One toolset the server lists (F23, Tools tab): its name, what it is for, how many tools it has, and whether it is on. */
+internal data class ToolsetSummary(val name: String, val description: String, val toolCount: Int, val enabled: Boolean, val label: String = name)
+
+/** One MCP server the server reports (F23, MCP tab): its runtime state, read only. */
+internal data class McpServerRow(val name: String, val transport: String, val tools: Int, val connected: Boolean, val needsAuth: Boolean, val disabled: Boolean)
+
+/** The skills the server lists, grouped by category (F23, Skills tab). Names only: the list gives no descriptions. */
+internal data class SkillGroup(val category: String, val names: List<String>)
+
+/** One stored chat in the drawer (F17): its id, the title shown, and when it started (unix seconds). */
+internal data class ChatSummary(val id: String, val title: String, val startedAt: Double, val pin: ChatPinState? = null)
+
+internal data class ChatPinState(val pinned: Boolean, val revision: Long, val endpoint: String)
+
+internal sealed interface ChatPinResult {
+    data class Confirmed(val state: ChatPinState) : ChatPinResult
+    data object Unavailable : ChatPinResult
+    data object Rejected : ChatPinResult
+    data object Unconfirmed : ChatPinResult
+}
+
+/** The result of asking Hermes to render a chat as redacted Markdown (K34). The phone writes the file. */
+internal sealed interface ChatExportResult {
+    data class Rendered(val filename: String, val markdown: String) : ChatExportResult
+    data object Unavailable : ChatExportResult
+    data object Rejected : ChatExportResult
+    data object Unconfirmed : ChatExportResult
+}
+
+/** Hermes's own verdict on a schedule string (K35), straight from its `parse_schedule`. */
+internal sealed interface ScheduleVerdict {
+    /** [kind] is `once`, `interval` or `cron`; [summary] is what the review shows the user. */
+    /** [expr] is Hermes's own schedule string (a cron expression or ISO timestamp), shown verbatim. */
+    data class Parsed(val kind: String, val summary: String, val expr: String = "") : ScheduleVerdict
+    /** Hermes refused the string; [reason] is its own message, shown verbatim. Save stays disabled. */
+    data class Unparsable(val reason: String) : ScheduleVerdict
+    data object Unavailable : ScheduleVerdict
+}
+
+/** Saves Hermes's verdict with the draft it judges: after a recreate the review shows it again instead of re-asking. */
+internal val ScheduleVerdictSaver: Saver<ScheduleVerdict?, Any> = listSaver(
+    save = { verdict ->
+        when (verdict) {
+            null -> emptyList()   // Compose saves the current value even when it is null
+            is ScheduleVerdict.Parsed -> listOf("parsed", verdict.kind, verdict.summary, verdict.expr)
+            is ScheduleVerdict.Unparsable -> listOf("unparsable", verdict.reason)
+            ScheduleVerdict.Unavailable -> listOf("unavailable")
+        }
+    },
+    restore = {
+        when (it.firstOrNull()) {
+            "parsed" -> ScheduleVerdict.Parsed(it[1] as String, it[2] as String, it[3] as String)
+            "unparsable" -> ScheduleVerdict.Unparsable(it[1] as String)
+            else -> ScheduleVerdict.Unavailable
+        }
+    },
+)
+
+internal sealed interface ChatRenameResult {
+    data class Renamed(val title: String) : ChatRenameResult
+    data object Unavailable : ChatRenameResult
+    data object Rejected : ChatRenameResult
+    data object Unconfirmed : ChatRenameResult
+}
+
+internal sealed interface ChatBranchResult {
+    data class Created(val storedId: String) : ChatBranchResult
+    data object Unsupported : ChatBranchResult
+    data object Rejected : ChatBranchResult
+    data object Unconfirmed : ChatBranchResult
+}
+
+/** UI seam only. These events are not Karga Server or Hermes wire DTOs. */
+internal fun interface TypedChatPort {
+    fun send(text: String): Flow<TypedChatUpdate>
+
+    /** Answers a pending approval. False when the answer could not be delivered, so the card stays pending. */
+    fun answer(requestId: String, answer: TurnApprovalAnswer): Boolean = false
+
+    /** Answers a question Hermes asked (F12). An empty answer skips it. False when it could not be delivered. */
+    fun answerQuestion(requestId: String, answer: String): Boolean = false
+
+    /** Answers a secret or password Hermes asked for (F13). An empty value declines. False when it was not delivered. */
+    fun answerSecret(requestId: String, value: String): Boolean = false
+
+    /** Asks Hermes to stop the running turn (F06.04). False when the request could not be sent. */
+    suspend fun interrupt(): Boolean = false
+
+    /**
+     * Steers the running turn with a message sent during it (F14): Hermes adds it after the next tool call, without
+     * stopping the turn. [SteerResult.NotRunning] when no turn is running on the server.
+     */
+    suspend fun steer(text: String): SteerResult = SteerResult.NotRunning
+
+    /** Karga chats for the drawer (F17), newest first. Empty when they cannot be listed. */
+    suspend fun chats(): List<ChatSummary> = emptyList()
+
+    /** Opens a stored chat and returns its turns (F17). Empty when it cannot be opened. */
+    suspend fun openChat(id: String): List<TypedChatTurn> = emptyList()
+
+    suspend fun renameChat(id: String, title: String, requestKey: String): ChatRenameResult = ChatRenameResult.Unavailable
+
+    suspend fun setPinned(chat: ChatSummary, pinned: Boolean, requestKey: String): ChatPinResult = ChatPinResult.Unavailable
+
+    /** Asks Hermes to render a stored chat as redacted Markdown for the phone to save (K34). */
+    suspend fun exportChat(chat: ChatSummary): ChatExportResult = ChatExportResult.Unavailable
+
+    /** Copies a stored chat on Hermes without switching away from the current chat (F17.04). */
+    suspend fun branchChat(parentId: String, requestKey: String): ChatBranchResult = ChatBranchResult.Unsupported
+
+    /** Deletes a stored chat (F17.05). False when it was not deleted. */
+    suspend fun deleteChat(id: String): Boolean = false
+
+    /** A Hermes setting, read only (Settings, F24). Null when it cannot be read. */
+    /**
+     * Writes Hermes's `approvals.mode` for the connected profile the way Hermes Desktop writes it (`config.set`):
+     * persistent, for every chat on that server. `manual`, `smart` or `off`.
+     * true: the server reports the new mode; false: it refused; null: no reply.
+     */
+    suspend fun setApprovalMode(mode: String): Boolean? = null
+    suspend fun setting(key: String): String? = null
+
+    /** Stages a file or photo for the next prompt (F19). Null when the server did not take it. */
+    suspend fun attach(name: String, mime: String, bytes: ByteArray): AttachedRef? = null
+
+    /** The context counters for this chat (F21), read only. Null when they cannot be read. */
+    suspend fun contextUsage(): ContextUsage? = null
+
+    /** The model Hermes is set to use, read without a chat (top bar title). Null when it cannot be read. */
+    suspend fun defaultModel(): String? = null
+
+    /** The models the server can use, for the model sheet (F18.02). Null when they cannot be read. */
+    suspend fun modelChoices(): ModelChoices? = null
+
+    /** Switches this chat's model (F18.03). Null when the server did not take it. */
+    suspend fun switchModel(model: String, providerSlug: String, effort: String? = null, confirm: Boolean = false): ModelSwitch? = null
+
+    /** The reasoning effort Hermes is set to use for new chats (F18.05), as the server names it, read without a chat. Null when unknown. */
+    suspend fun defaultReasoningEffort(): String? = null
+
+    /**
+     * Makes [model] and [effort] the default for new chats (F18.05–F18.07): one write, the way Hermes'
+     * `/model --global` saves both. [confirm] answers the server's guard for an expensive model. Null when the
+     * server did not take it.
+     */
+    suspend fun setDefaultModel(model: String, providerSlug: String, effort: String? = null, confirm: Boolean = false): ModelSwitch? = null
+
+    /** The reasoning effort this chat uses (F18.02), as the server names it. Null when unknown. */
+    suspend fun reasoningEffort(): String? = null
+
+    /** Sets this chat's reasoning effort (F18.02). False when the server did not take it. */
+    suspend fun setReasoningEffort(effort: String): Boolean = false
+
+    /** The stored session the open chat's `MEDIA:` files are claimed under (karga-core media relay). */
+    suspend fun mediaSessionId(): String? = null
+
+    /** Hermes' `display.show_reasoning`: whether reasoning is streamed to clients at all. Null when unknown. */
+    suspend fun showReasoning(): Boolean? = null
+
+    /** Turns reasoning streaming on or off on the server (`/reasoning show|hide`). False when refused. */
+    suspend fun setShowReasoning(show: Boolean): Boolean = false
+
+    /** Compresses the older turns of an idle chat (F21.03). Null when it was not compressed. */
+    suspend fun compressContext(): ContextCompressed? = null
+
+    /** Slash commands that match a draft starting with a slash (F20). Empty when there is nothing to offer. */
+    suspend fun commandsFor(text: String): List<KargaCommand> = emptyList()
+
+    /** Hermes' catalog of commands for this chat (F20, `commands.catalog`): which a chat client may run. Null when it cannot be read. */
+    suspend fun commandCatalog(): KargaSlashCatalog? = null
+
+    /** Runs a slash command the way Hermes Desktop does (F20). Null when Hermes could not be asked at all. */
+    suspend fun runCommand(typed: String): SlashCommands.Outcome? = null
+
+    /** The chat's goal as Hermes prints it for `goal status` (F20.04). Null when it cannot be read. */
+    suspend fun goalStatus(): String? = null
+
+    /** The lines Hermes streams about the chat's goal while it replies (`status.update`, kind `goal`). */
+    val goalLines: Flow<String> get() = emptyFlow()
+
+    /** The server's scheduled jobs for the automations list (F22), read only. Null when they cannot be read. */
+    suspend fun automations(): List<AutomationJob>? = null
+
+    /** Pauses or resumes one scheduled job by its name (F22). False when the server did not confirm it. */
+    suspend fun setAutomationPaused(jobId: String, paused: Boolean): Boolean = false
+
+    /** K35: Hermes's own verdict on a schedule string, for the review screen. */
+    suspend fun parseSchedule(text: String): ScheduleVerdict = ScheduleVerdict.Unavailable
+
+    /**
+     * K35: creates a job with `cron.manage add`. The caller has already shown the review and obtained an
+     * explicit Save. False when the server refused; null when the reply was lost (NEVER replay blindly:
+     * `add` has no idempotent receipt, so a lost reply may already have created the job).
+     */
+    suspend fun createAutomation(name: String, schedule: String, prompt: String): Boolean? = false
+
+    /** The skills the server lists, by category (F23), read only. Null when they cannot be read. */
+    suspend fun skills(): List<SkillGroup>? = null
+
+    /** The toolsets the server lists (F23, Tools tab), read only. Null when they cannot be read. */
+    /** The toolsets of [profile] as `hermes tools` lists them (the app and terminal agent's checklist). */
+    suspend fun toolsets(profile: String? = null): List<ToolsetSummary>? = null
+
+    /** Turns a toolset on or off for new chats (Hermes' `tools.configure`, as `/tools` and Desktop do). Null when not answered. */
+    suspend fun setToolsetEnabled(name: String, enabled: Boolean): Boolean? = null
+
+    /** Hermes memory status (F23, Memory tab), read only. Null when it cannot be read. */
+    suspend fun memory(): MemoryStatus? = null
+
+    /** The MCP servers and their runtime state (F23, MCP tab), read only. Null when they cannot be read. */
+    suspend fun mcpServers(): List<McpServerRow>? = null
+
+    /** The connection to the server as the chat shows it (todo #134). */
+    fun connection(): Flow<ConnectionNote> = flowOf(ConnectionNote.Online)
+
+    /**
+     * What the server said about the open chat after each reconnect. A reply's end can be sent while the phone has
+     * no socket (asleep, in another app), and the live stream never hears it; this is how the chat learns it anyway.
+     */
+    val resyncs: Flow<ChatResync> get() = emptyFlow()
+
+    /** The earlier turns of the stored chat, oldest first, so a restart shows the conversation again (F06). */
+    suspend fun history(): List<TypedChatTurn> = emptyList()
+
+    /** Forgets the stored chat, so the next send starts a new one. */
+    suspend fun forgetSession() {}
+}
+
+/**
+ * The open chat as the server holds it, read after a reconnect (`session.resume`). [turns] is null when the server
+ * could not say (its backend restarted); [running] is whether a reply is still going there. [askedAt] is when the
+ * server was asked ([System.nanoTime]): a turn begun after that is not the one the answer is about.
+ */
+internal data class ChatResync(val turns: List<TypedChatTurn>?, val running: Boolean, val askedAt: Long)
+
+/** What the server did with a message sent during a reply (F14). */
+internal enum class SteerResult { Queued, NotRunning, Failed }
+
+internal sealed interface TypedChatUpdate {
+    data class Delta(val text: String) : TypedChatUpdate
+    data object Complete : TypedChatUpdate
+    /** The agent asks before it runs a command (F11.01). The card stays until the user answers. */
+    data class ApprovalAsked(val approval: TurnApproval) : TypedChatUpdate
+    /** Hermes asks a question during the turn (F12.01). It waits until the user answers. */
+    data class QuestionAsked(val question: TurnQuestion) : TypedChatUpdate
+    /** Hermes asks for a secret or a password during the turn (F13). It waits until the user answers. */
+    data class SecretAsked(val secret: TurnSecret) : TypedChatUpdate
+    /** Hermes' background review summary ("💾 Self-improvement review: …"). It can arrive after the reply has completed. */
+    data class ReviewNotice(val text: String) : TypedChatUpdate
+    /** Hermes withdrew a request (timed out, answered elsewhere): its card leaves the turn; it can no longer be answered. */
+    data class Withdrawn(val requestId: String) : TypedChatUpdate
+    /** Reasoning text as it streams (F10.02). The row reads "Thinking" until the reply text starts. */
+    data class ReasoningDelta(val text: String) : TypedChatUpdate
+    /** The reasoning phase ended [seconds] after it started, when the reply text began ("Thought for 6s"). */
+    data class ReasoningFinished(val seconds: Long) : TypedChatUpdate
+    /** A tool call started (F10.01): a running row. */
+    data class ToolStarted(val call: ToolCall) : TypedChatUpdate
+    /** A tool call finished: its row settles, and an output makes it open the detail sheet (F10.03). */
+    data class ToolFinished(val id: String, val output: String?) : TypedChatUpdate
+}
+
+/** The user's answer to an approval: once, for the session, always, or deny (F11). */
+internal enum class TurnApprovalAnswer { Once, Session, Always, Deny }
+
+/** One question Hermes asked on a turn. [answer] is null while it waits; "" means it was skipped. */
+internal data class TurnQuestion(
+    val requestId: String,
+    val question: String,
+    val options: List<String>,
+    val answer: String? = null,
+    /** This question's place in Hermes's set (it asks 1-5): the first of one for a lone question. */
+    val position: Int = 1,
+    val total: Int = 1,
+) {
+    /** The card keeps its selection per question. In a set every question shares the request id, so that alone is not a key. */
+    val key: String get() = "$requestId#$position"
+}
+
+/** Which masked input Hermes asked for: a secret Hermes saves, or the administrator password (F13). */
+internal enum class TurnSecretKind { Secret, Sudo }
+
+/** One masked input Hermes asked for on a turn (F13). [detail] is the prompt text, or the command for a password. */
+internal data class TurnSecret(val requestId: String, val kind: TurnSecretKind, val detail: String)
+
+/** One approval shown on a turn. [answered] is null while it waits for the user. */
+internal data class TurnApproval(
+    val requestId: String,
+    val command: String,
+    val reason: String,
+    val allowSession: Boolean,
+    val allowAlways: Boolean,
+    val answered: TurnApprovalAnswer? = null,
+)
+
+/**
+ * Where a prompt's text came from (Figma `Message / User` meta and the dictation chip). A dictated
+ * prompt records whether cleanup refined it, so the change is never invisible to the user.
+ */
+internal sealed interface PromptSource {
+    data object Typed : PromptSource
+
+    /**
+     * A dictated part of the draft. [original] is the raw transcript and is always kept (brief §3), so the
+     * user can compare, restore, or re-open the review. [refinedText] is the cleaned-up text, null while
+     * cleanup has not produced one. [cleanup] says which text the dictated part shows. [typedPrefix] is the typed
+     * text before the dictated part (F07.07): the draft is always `typedPrefix + dictatedText`, so restoring
+     * a version replaces only the dictated part and keeps what the user typed.
+     */
+    data class Dictated(
+        val original: String,
+        val refinedText: String?,
+        val cleanup: DictationCleanup,
+        val typedPrefix: String = "",
+    ) : PromptSource {
+        /** The text the dictated part shows right now. */
+        val dictatedText: String get() = if (cleanup == DictationCleanup.Refined) refinedText.orEmpty() else original
+    }
+}
+
+/**
+ * Which text a dictated part shows (Figma F07.05, F08.02–F08.05, F09.01, F09.05). Cleanup failure keeps the
+ * raw transcript in the draft and never claims it was refined.
+ */
+internal enum class DictationCleanup {
+    /** The cleaned-up text (refined chip). */
+    Refined,
+    /** The raw transcript, chosen in the review (original chip). */
+    Original,
+    /** Cleanup failed; the draft is the raw transcript and can be retried (warning chip). */
+    NotRefined,
+    /** A retry is running (F09.05); the raw draft is kept while it runs. */
+    Refining,
+}
+
+/** One point in a running turn: a tool started ([toolId]) or a message was steered in ([steer] index), at reply length [at]. */
+internal data class TurnMark(val at: Int, val toolId: String? = null, val steer: Int? = null)
+
+/** Ends the reply's text so far with a mark, when there is text since the last one: what comes next follows it. */
+/**
+ * A turn that has ended can no longer answer what it asked: an unanswered approval, question or secret leaves with it
+ * (seen on the S9: after Stop, the question card stayed with a live Confirm that could only fail). Answered cards stay.
+ */
+private fun TypedChatTurn.withoutOpenRequests(): TypedChatTurn = copy(
+    approval = approval?.takeIf { it.answered != null },
+    question = question?.takeIf { it.answer != null },
+    secret = null,
+)
+
+private fun TypedChatTurn.textClosed(): TypedChatTurn =
+    if (reply.length > (timeline.lastOrNull()?.at ?: 0)) copy(timeline = timeline + TurnMark(reply.length)) else this
+
+internal data class TypedChatTurn(
+    val prompt: String,
+    val reply: String = "",
+    val status: Status = Status.Sending,
+    /** Attachments sent with this turn (F19.05). */
+    val attachments: List<KargaAttachment> = emptyList(),
+    /** The reasoning row for this turn; null hides the row. */
+    val reasoning: TurnReasoning? = null,
+    /** Tool calls in the order they started. */
+    val tools: List<ToolCall> = emptyList(),
+    val source: PromptSource = PromptSource.Typed,
+    /** Messages sent while this reply ran and steered into it (F14), in the order they were sent. */
+    val steers: List<String> = emptyList(),
+    /** Background review summaries that followed this turn, in arrival order. */
+    val notices: List<String> = emptyList(),
+    /** The approval asked during this turn, if any (F11). */
+    val approval: TurnApproval? = null,
+    /** The question asked during this turn, if any (F12). */
+    val question: TurnQuestion? = null,
+    /** The secret or password asked during this turn, if any (F13). */
+    val secret: TurnSecret? = null,
+    /**
+     * Where tools and steers happened, as the reply's length at that moment, in order. The screen cuts the reply
+     * there, so a steer sent after some text shows after it, not above the whole reply. Empty for turns from history.
+     */
+    val timeline: List<TurnMark> = emptyList(),
+) {
+    enum class Status { Sending, Complete, Interrupted }
+}
+
+/**
+ * A turn's reasoning row. [label] is the collapsed summary ("Thought for 6s"); [detail] is the text
+ * shown when the row is opened (F10.02). Presentation data only; not a wire DTO.
+ */
+internal data class TurnReasoning(val label: String, val detail: String = "")
+
+/** Copy for the reasoning row (Figma F06.04 and F10.02): "Thinking" while it runs, "Thought for Ns" once the reply starts. */
+internal object TurnReasoningCopy {
+    const val THINKING = "Thinking"
+    fun thoughtFor(seconds: Long): String = "Thought for ${seconds}s"
+}
+
+/**
+ * One tool call shown as a row (F10.01). Presentation data only; not a wire DTO. A call with a
+ * [detail] opens the tool detail sheet (F10.03); a call without one does not open.
+ */
+internal data class ToolCall(
+    val kind: Kind,
+    val title: String,
+    val target: String,
+    val running: Boolean,
+    val detail: ToolDetail? = null,
+    /** The server's id for the call, so its finish can be matched to this row. Empty for a row without one. */
+    val id: String = "",
+    /** The turn ended before this call finished (interrupted or stopped): shown as stopped, never spinning on. */
+    val stopped: Boolean = false,
+) {
+    enum class Kind { File, Terminal }
+
+    /** The row once the call has finished: no longer running, and opened with its output when there is one (F10.03). */
+    /** A call still running when its turn ended did not finish: stopped, not done and not spinning (V, 2026-11-25). */
+    fun endedWithTurn(): ToolCall = if (running) copy(running = false, stopped = true) else this
+
+    fun settled(output: String?): ToolCall = copy(
+        running = false,
+        detail = output?.let {
+            ToolDetail(heading = title, subtitle = "", inputLanguage = if (kind == Kind.Terminal) "shell" else "text", input = target, output = it)
+        } ?: detail,
+    )
+
+    /**
+     * Only a completed call with a detail opens F10.03. A running call shows its progress inline and has no tap
+     * action, so it never opens a blank sheet (design requests, section 17).
+     */
+    val opensDetail: Boolean get() = !running && detail != null
+}
+
+/** What the tool detail sheet shows: a heading, a subtitle, the input and the output (F10.03). */
+internal data class ToolDetail(
+    val heading: String,
+    val subtitle: String,
+    val inputLanguage: String,
+    val input: String,
+    val output: String? = null,
+)
+
+internal data class TypedChatState(
+    val draft: String = "",
+    val turns: List<TypedChatTurn> = emptyList(),
+    /** Where the open draft came from. Resets to [PromptSource.Typed] when it is sent or cleared. */
+    val draftSource: PromptSource = PromptSource.Typed,
+    /** Attachments staged for the next prompt (F19). They are sent with the message and cleared when it is sent. */
+    val staged: List<StagedAttachment> = emptyList(),
+    /** A stored chat is being read from the server: the screen shows placeholders, not the empty greeting. */
+    val loadingChat: Boolean = false,
+) {
+    val busy: Boolean get() = turns.lastOrNull()?.status == TypedChatTurn.Status.Sending
+
+    fun withStaged(id: Int, change: (StagedAttachment) -> StagedAttachment): TypedChatState =
+        copy(staged = staged.map { if (it.id == id) change(it) else it })
+    /** A message needs text, and waits while an attachment is still uploading (F19.03). */
+    val canSend: Boolean get() = draft.isNotBlank() && !busy && staged.none { it.attachment.state is KargaAttachState.Uploading }
+
+    /**
+     * "Use original" (F08.02): the dictated part becomes the raw transcript. The typed part stays, and the
+     * refined text is kept so "Use refined" can bring it back (F08.05).
+     */
+    fun useOriginal(): TypedChatState = switchDictated(DictationCleanup.Refined, DictationCleanup.Original) { it.original }
+
+    /** "Use refined" (F08.05): the dictated part becomes the cleaned-up text again, when there is one. */
+    fun useRefined(): TypedChatState {
+        val source = draftSource as? PromptSource.Dictated ?: return this
+        if (source.cleanup == DictationCleanup.Refined || source.refinedText == null) return this
+        return copy(draft = source.typedPrefix + source.refinedText, draftSource = source.copy(cleanup = DictationCleanup.Refined))
+    }
+
+    private fun switchDictated(from: DictationCleanup, to: DictationCleanup, text: (PromptSource.Dictated) -> String): TypedChatState {
+        val source = draftSource as? PromptSource.Dictated ?: return this
+        if (source.cleanup != from) return this
+        val switched = source.copy(cleanup = to)
+        return copy(draft = source.typedPrefix + text(switched), draftSource = switched)
+    }
+
+    /** Clean-up started for the dictated part (F09.05 "Refining…"); only an unedited Not refined part can retry. */
+    fun refining(): TypedChatState {
+        val source = draftSource as? PromptSource.Dictated ?: return this
+        if (source.cleanup != DictationCleanup.NotRefined && source.cleanup != DictationCleanup.Refining) return this
+        return copy(draftSource = source.copy(cleanup = DictationCleanup.Refining))
+    }
+
+    /**
+     * Clean-up answered for [original]. [refined] null is a failure: the raw text stays, "Not refined · Retry".
+     * A late answer never overwrites the user's edits (BRIEF: a late transcript never overwrites edits): it applies
+     * only while the draft is still exactly the dictated part as it was.
+     */
+    fun refined(original: String, refined: String?): TypedChatState {
+        val source = draftSource as? PromptSource.Dictated ?: return this
+        if (source.original != original || source.cleanup != DictationCleanup.Refining) return this
+        if (draft != source.typedPrefix + source.original) return this
+        if (refined == null) return copy(draftSource = source.copy(cleanup = DictationCleanup.NotRefined))
+        val next = source.copy(refinedText = refined, cleanup = DictationCleanup.Refined)
+        return copy(draft = source.typedPrefix + refined, draftSource = next)
+    }
+
+    /**
+     * A dictation result (F07.07): it joins the draft after any typed text, with one space between, and the
+     * chip shows its cleanup. The typed part is kept as it is.
+     */
+    fun acceptDictation(original: String, refinedText: String?, cleanup: DictationCleanup): TypedChatState {
+        val prefix = when {
+            draft.isBlank() -> ""
+            draft.last().isWhitespace() -> draft
+            else -> "$draft "
+        }
+        val source = PromptSource.Dictated(original, refinedText, cleanup, typedPrefix = prefix)
+        return copy(draft = prefix + source.dictatedText, draftSource = source)
+    }
+
+    /**
+     * The user edits the draft. An edit that leaves the dictated part exactly as it was keeps its provenance.
+     * Any other edit makes the text plain typed text: the dictated part is never overwritten by a restore
+     * after the user has changed it (design requests, section 15).
+     */
+    fun withDraft(value: String): TypedChatState {
+        val source = draftSource as? PromptSource.Dictated
+        val unchanged = source != null && value == source.typedPrefix + source.dictatedText
+        return if (unchanged || source == null) copy(draft = value) else copy(draft = value, draftSource = PromptSource.Typed)
+    }
+
+    /** A message sent during the reply, steered into it: it leaves the draft and joins the turn. */
+    fun steered(text: String): TypedChatState = onLastTurn {
+        copy(steers = steers + text, timeline = timeline + TurnMark(reply.length, steer = steers.size))
+    }.copy(draft = "", draftSource = PromptSource.Typed)
+
+    fun begin(): TypedChatState = if (canSend) {
+        copy(draft = "", draftSource = PromptSource.Typed, turns = turns + TypedChatTurn(draft, source = draftSource))
+    } else this
+
+    fun apply(update: TypedChatUpdate): TypedChatState {
+        // a review summary arrives after the reply has completed, so it stays on that turn whatever its status
+        if (update is TypedChatUpdate.ReviewNotice) return onLastTurn { copy(notices = notices + update.text) }
+        if (update is TypedChatUpdate.Withdrawn) return onLastTurn {
+            copy(
+                approval = approval?.takeUnless { it.requestId == update.requestId && it.answered == null },
+                question = question?.takeUnless { it.requestId == update.requestId && it.answer == null },
+                secret = secret?.takeUnless { it.requestId == update.requestId },
+            )
+        }
+        return updateActive {
+            when (update) {
+                is TypedChatUpdate.Delta -> copy(reply = reply + update.text)
+                TypedChatUpdate.Complete -> copy(status = TypedChatTurn.Status.Complete, tools = tools.map { it.endedWithTurn() }).withoutOpenRequests()
+                // what Hermes asks for came after the text that introduced it: that text is closed here, so the screen
+                // draws it above the card (found on the S9: a card sat above its own sentence, live and in the demo)
+                is TypedChatUpdate.ApprovalAsked -> textClosed().copy(approval = update.approval)
+                is TypedChatUpdate.QuestionAsked -> textClosed().copy(question = update.question)
+                is TypedChatUpdate.SecretAsked -> textClosed().copy(secret = update.secret)
+                is TypedChatUpdate.ReviewNotice, is TypedChatUpdate.Withdrawn -> this
+                is TypedChatUpdate.ReasoningDelta ->
+                    copy(reasoning = TurnReasoning(TurnReasoningCopy.THINKING, reasoning?.detail.orEmpty() + update.text))
+                is TypedChatUpdate.ReasoningFinished ->
+                    copy(reasoning = reasoning?.copy(label = TurnReasoningCopy.thoughtFor(update.seconds)))
+                is TypedChatUpdate.ToolStarted ->
+                    copy(tools = tools + update.call, timeline = timeline + TurnMark(reply.length, toolId = update.call.id))
+                is TypedChatUpdate.ToolFinished ->
+                    copy(tools = tools.map { if (it.id == update.id) it.settled(update.output) else it })
+            }
+        }
+    }
+
+    fun streamEnded(): TypedChatState = updateActive {
+        copy(status = TypedChatTurn.Status.Interrupted, tools = tools.map { it.endedWithTurn() }).withoutOpenRequests()
+    }
+
+    private fun onLastTurn(update: TypedChatTurn.() -> TypedChatTurn): TypedChatState =
+        if (turns.isEmpty()) this else copy(turns = turns.dropLast(1) + turns.last().update())
+
+    private fun updateActive(update: TypedChatTurn.() -> TypedChatTurn): TypedChatState =
+        if (busy) copy(turns = turns.dropLast(1) + turns.last().update()) else this
+}
+
+/**
+ * UI-thread confined. The composition owns the scope and cancels it on exit. Open for the demo's stand-in (K58), which
+ * turns every change into the call-to-action sheet; the reads are the base's.
+ */
+internal open class TypedChatController(private val port: TypedChatPort, private val scope: CoroutineScope) {
+    private val mutableState = MutableStateFlow(TypedChatState())
+    val state = mutableState.asStateFlow()
+    private var active: Job? = null
+    private var attachmentSeq = 0
+    private var generation = 0L
+
+    /** When the newest turn was begun ([System.nanoTime]), so a resync asked before it cannot end it. */
+    private var turnBegunAt = Long.MIN_VALUE
+
+    init {
+        scope.launch { port.resyncs.collect { resync(it) } }
+    }
+
+    /**
+     * The server's word on the open chat after a reconnect (V, 2026-11-26: the phone slept through the end of a
+     * 38-minute reply, and on waking the chat stayed on its spinners until another chat was opened and closed).
+     *
+     * A reply on screen that the server says is no longer running is over: its turns are replaced by the server's,
+     * which hold the reply's end. If the server's last turn is not this prompt (it never arrived), the turn ends as
+     * interrupted instead, so the prompt stays for Retry. A reply still running is left to its stream. With no reply on
+     * screen, turns the server has and the screen does not (a reply that ended while the stream was cut) are shown.
+     */
+    internal fun resync(update: ChatResync) {
+        val current = mutableState.value
+        if (current.loadingChat) return
+        val server = update.turns
+        if (current.busy) {
+            if (update.running || turnBegunAt > update.askedAt) return
+            generation++
+            active?.cancel()
+            mutableState.value = if (server != null && server.endsWith(current.turns.last().prompt)) {
+                current.copy(turns = server)
+            } else {
+                current.streamEnded()
+            }
+            return
+        }
+        if (server.isNullOrEmpty() || update.running) return
+        val last = current.turns.lastOrNull()
+        val missed = server.size > current.turns.size ||
+            (last?.status == TypedChatTurn.Status.Interrupted && server.endsWith(last.prompt) && server.last().reply.isNotEmpty())
+        if (missed) mutableState.value = current.copy(turns = server)
+    }
+
+    /** Whether the last of these turns is the prompt [prompt] (the server's copy may carry attachment refs after it). */
+    private fun List<TypedChatTurn>.endsWith(prompt: String): Boolean {
+        val text = prompt.trim()
+        val theirs = lastOrNull()?.prompt?.trim() ?: return false
+        return text.isNotEmpty() && (theirs == text || theirs.startsWith(text))
+    }
+
+    fun edit(value: String) {
+        mutableState.value = mutableState.value.withDraft(value)
+    }
+
+    /**
+     * Sends the draft as a steer into the running reply. The draft is cleared only when the server queued it, so a
+     * refused steer keeps what was typed.
+     */
+    private fun steerDraft(before: TypedChatState) {
+        val text = before.draft.trim()
+        if (text.isEmpty()) return
+        scope.launch {
+            if (port.steer(text) == SteerResult.Queued) {
+                mutableState.value = mutableState.value.steered(text)
+            }
+        }
+    }
+
+    fun useOriginal() {
+        mutableState.value = mutableState.value.useOriginal()
+    }
+
+    /**
+     * A settled transcription (F07.07, [TypedChatState.acceptDictation]): it joins the draft after any typed
+     * text, raw ("Not refined") until clean-up answers; with a [refiner] it is cleaned up at once. It never sends.
+     */
+    fun acceptDictation(text: String) {
+        // clean-up switched off (F25.03): the words land as heard, with no chip claiming anything
+        if (refiner != null && !refineEnabled()) {
+            mutableState.value = mutableState.value.acceptDictation(text, null, DictationCleanup.Original)
+            return
+        }
+        mutableState.value = mutableState.value.acceptDictation(text, null, DictationCleanup.NotRefined)
+        refine()
+    }
+
+    /** F25.03 "Clean up dictation"; read at each transcript. */
+    var refineEnabled: () -> Boolean = { true }
+
+    /**
+     * K07 clean-up: set by the app when the server can clean up dictation; null leaves transcripts raw ("Not
+     * refined"). Returns the cleaned text, or null when it could not.
+     */
+    var refiner: (suspend (String) -> String?)? = null
+
+    /** Runs clean-up on the dictated part, and again from "Not refined · Retry" (F09.01, F09.05). */
+    fun refine() {
+        val run = refiner ?: return
+        val source = mutableState.value.draftSource as? PromptSource.Dictated ?: return
+        if (source.cleanup != DictationCleanup.NotRefined) return
+        mutableState.value = mutableState.value.refining()
+        scope.launch {
+            val result = runCatching { run(source.original) }.getOrNull()
+            mutableState.value = mutableState.value.refined(source.original, result)
+        }
+    }
+
+    open fun send() {
+        val before = mutableState.value
+        // a message sent during a reply steers it (F14); it leaves the draft only once the server queued it
+        if (before.busy) return steerDraft(before)
+        if (!before.canSend) return
+        val request = ++generation
+        val begun = before.begin()
+        val ready = before.staged.filter { it.attachment.state == KargaAttachState.Ready }
+        mutableState.value = begun.copy(
+            staged = emptyList(),
+            turns = begun.turns.dropLast(1) + begun.turns.last().copy(attachments = ready.map { it.attachment }),
+        )
+        // a new message ends the listening for the previous turn, so its late review summary is not shown here
+        stream(composedPrompt(before), request)
+    }
+
+    /** Follows the reply to [text], the turn just begun in the state. [request] is that turn's, so an older reply never lands on it. */
+    private fun stream(text: String, request: Long) {
+        turnBegunAt = System.nanoTime()
+        active?.cancel()
+        active = scope.launch {
+            try {
+                port.send(text).takeWhile { update ->
+                    if (request != generation) return@takeWhile false
+                    mutableState.value = mutableState.value.apply(update)
+                    // keep listening after Complete: Hermes sends its background review summary afterwards
+                    true
+                }.collect()
+            } catch (_: IOException) {
+                // Preserve the submitted text and any partial reply. Do not resend automatically.
+            }
+            if (request == generation) mutableState.value = mutableState.value.streamEnded()
+        }
+    }
+
+    /**
+     * Submits [message] as the next turn with the bubble showing [display]: a command's `send` directive (F20.04),
+     * where Hermes' text goes on the wire and the user keeps the command as typed. The staged files are not this
+     * turn's: they stay in the composer. False, and nothing sent, while a reply is running: a command does not steer
+     * it, and the caller keeps the text.
+     */
+    open fun submit(message: String, display: String): Boolean {
+        val base = mutableState.value
+        if (base.busy || message.isBlank() || display.isBlank()) return false
+        // an attachment still uploading is not this turn's either; the command waits
+        if (base.staged.any { it.attachment.state is KargaAttachState.Uploading }) return false
+        val request = ++generation
+        // the bubble is the command as it was typed; the staged files stay in the composer
+        val begun = base.copy(draft = display, draftSource = PromptSource.Typed, staged = emptyList()).begin()
+        mutableState.value = begun.copy(staged = base.staged)
+        stream(message, request)
+        return true
+    }
+
+    /**
+     * Answers the open approval on the active turn. The card changes only when the port delivered the answer, so a
+     * failed delivery leaves it pending and the user can try again.
+     */
+    /**
+     * Answers the masked input on the active turn (F13). An empty value declines. The sheet closes only when the answer
+     * was delivered; the return value says whether it was.
+     */
+    open fun answerSecret(value: String): Boolean {
+        val current = mutableState.value
+        val turn = current.turns.lastOrNull() ?: return false
+        val secret = turn.secret ?: return false
+        if (!port.answerSecret(secret.requestId, value)) return false
+        mutableState.value = current.copy(turns = current.turns.dropLast(1) + turn.copy(secret = null))
+        return true
+    }
+
+    /** Answers the open question on the active turn. An empty answer skips it. The card changes only when delivered. */
+    open fun answerQuestion(answer: String) {
+        val current = mutableState.value
+        val turn = current.turns.lastOrNull() ?: return
+        val question = turn.question ?: return
+        if (question.answer != null) return
+        if (!port.answerQuestion(question.requestId, answer)) return
+        mutableState.value = current.copy(
+            turns = current.turns.dropLast(1) + turn.copy(question = question.copy(answer = answer)),
+        )
+    }
+
+    open fun answerApproval(answer: TurnApprovalAnswer) {
+        val current = mutableState.value
+        val turn = current.turns.lastOrNull() ?: return
+        val approval = turn.approval ?: return
+        if (approval.answered != null) return
+        if (!port.answer(approval.requestId, answer)) return
+        mutableState.value = current.copy(
+            turns = current.turns.dropLast(1) + turn.copy(approval = approval.copy(answered = answer)),
+        )
+    }
+
+    /**
+     * Stops the running reply (F06.04). The turn ends as interrupted and keeps the partial reply, and Hermes is asked
+     * to stop too. A late update from the stopped stream is ignored.
+     */
+    open fun stop() {
+        if (!mutableState.value.busy) return
+        generation++
+        active?.cancel()
+        mutableState.value = mutableState.value.streamEnded()
+        scope.launch { port.interrupt() }
+    }
+
+    private var historyLoaded = false
+
+    /** Loads the stored chat's earlier turns, once. A chat that already has turns is left as it is. */
+    fun loadHistory() {
+        if (historyLoaded) return
+        historyLoaded = true
+        if (mutableState.value.turns.isEmpty()) mutableState.value = mutableState.value.copy(loadingChat = true)
+        scope.launch {
+            val turns = try {
+                port.history()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                emptyList()
+            }
+            mutableState.value = if (turns.isNotEmpty() && mutableState.value.turns.isEmpty()) {
+                mutableState.value.copy(turns = turns, loadingChat = false)
+            } else {
+                mutableState.value.copy(loadingChat = false)
+            }
+        }
+    }
+
+    /** The chats for the drawer (F17). */
+    suspend fun chats(): List<ChatSummary> = port.chats()
+
+    open suspend fun renameChat(id: String, title: String, requestKey: String): ChatRenameResult = port.renameChat(id, title, requestKey)
+
+    open suspend fun setPinned(chat: ChatSummary, pinned: Boolean, requestKey: String): ChatPinResult = port.setPinned(chat, pinned, requestKey)
+
+    open suspend fun exportChat(chat: ChatSummary): ChatExportResult = port.exportChat(chat)
+
+    open suspend fun branchChat(parentId: String, requestKey: String): ChatBranchResult = port.branchChat(parentId, requestKey)
+
+    /** Deletes a stored chat (F17.05). False when it was not deleted. */
+    open suspend fun deleteChat(id: String): Boolean = port.deleteChat(id)
+
+    /** A Hermes setting, read only (Settings, F24). */
+    open suspend fun setApprovalMode(mode: String): Boolean? = port.setApprovalMode(mode)
+    suspend fun setting(key: String): String? = port.setting(key)
+
+    /**
+     * Replaces the chat on screen with a stored one (F17). Ignored while a reply is running, a turn waiting on an
+     * approval or a question included: it returns false, and the caller keeps the current chat as the open one.
+     * Returns true when the chat is being loaded.
+     */
+    fun openChat(id: String): Boolean {
+        if (mutableState.value.busy && !opensWhileBusy) return false
+        generation++
+        val before = mutableState.value
+        // the chat being opened shows placeholders at once, not the previous chat and not the empty greeting
+        mutableState.value = TypedChatState(draft = before.draft, loadingChat = true)
+        scope.launch {
+            val turns = try {
+                port.openChat(id)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                emptyList()
+            }
+            // a chat that could not be loaded leaves the one before it, never its placeholders
+            mutableState.value = if (turns.isNotEmpty()) TypedChatState(draft = before.draft, turns = turns) else before.copy(loadingChat = false)
+        }
+        return true
+    }
+
+    /**
+     * Whether a stored chat opens over one whose reply is still running. The chat says no (the reply can be stopped
+     * first); a demo, where the waiting turns are only shown and nothing runs, says yes.
+     */
+    protected open val opensWhileBusy: Boolean get() = false
+
+    /**
+     * Sends the latest prompt again as a new turn (F06.07 Retry). The turn it came from stays above, and any text the
+     * user had typed goes back in the composer. Ignored while a reply runs. Decision to confirm: a new turn, not a
+     * replacement of the interrupted one.
+     */
+    open fun retry() {
+        val current = mutableState.value
+        val last = current.turns.lastOrNull() ?: return
+        if (current.busy || last.prompt.isBlank()) return
+        val typed = current.draft
+        mutableState.value = current.copy(draft = last.prompt)
+        send()
+        mutableState.value = mutableState.value.copy(draft = typed)
+    }
+
+    /** The text sent to Hermes: the draft, then the references of the attachments that are ready (F19). */
+    private fun composedPrompt(state: TypedChatState): String =
+        (listOf(state.draft) + state.staged.mapNotNull { it.ref }).joinToString(" ")
+
+    /**
+     * Stages a file or photo for the next prompt (F19). Its tile shows Uploading until the server takes it, then Ready,
+     * or Failed with the reason. Only a ready attachment is sent with the message.
+     */
+    open fun addAttachment(name: String, size: String, kind: KargaAttachKind, mime: String, bytes: ByteArray) {
+        val id = ++attachmentSeq
+        val tile = KargaAttachment(name, size, kind, KargaAttachState.Uploading(null))
+        mutableState.value = mutableState.value.copy(staged = mutableState.value.staged + StagedAttachment(id, tile, ref = null))
+        scope.launch {
+            val attached = try {
+                port.attach(name, mime, bytes)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                null
+            }
+            mutableState.value = mutableState.value.withStaged(id) { item ->
+                if (attached == null) {
+                    item.copy(attachment = item.attachment.copy(state = KargaAttachState.Failed(ATTACH_FAILED_REASON)))
+                } else {
+                    item.copy(attachment = item.attachment.copy(state = KargaAttachState.Ready), ref = attached.ref)
+                }
+            }
+        }
+    }
+
+    /** Shows a staged tile that was refused before upload, such as a file over the size limit (F19.06). */
+    fun refuseAttachment(name: String, size: String, kind: KargaAttachKind, reason: String) {
+        val id = ++attachmentSeq
+        val tile = KargaAttachment(name, size, kind, KargaAttachState.Failed(reason))
+        mutableState.value = mutableState.value.copy(staged = mutableState.value.staged + StagedAttachment(id, tile, ref = null))
+    }
+
+    /** The context counters for this chat (F21), read only. */
+    suspend fun contextUsage(): ContextUsage? = port.contextUsage()
+
+    /** The model Hermes is set to use (top bar title), read only. */
+    suspend fun defaultModel(): String? = port.defaultModel()
+
+    /** The models for the model sheet (F18.02), read only. */
+    suspend fun modelChoices(): ModelChoices? = port.modelChoices()
+
+    /** Switches this chat's model (F18.03). */
+    open suspend fun switchModel(model: String, providerSlug: String, effort: String? = null, confirm: Boolean = false): ModelSwitch? =
+        port.switchModel(model, providerSlug, effort, confirm)
+
+    /** The reasoning effort Hermes is set to use for new chats (F18.05), read only. */
+    suspend fun defaultReasoningEffort(): String? = port.defaultReasoningEffort()
+
+    /** Makes the model and the effort the default for new chats (F18.05–F18.07). */
+    open suspend fun setDefaultModel(model: String, providerSlug: String, effort: String? = null, confirm: Boolean = false): ModelSwitch? =
+        port.setDefaultModel(model, providerSlug, effort, confirm)
+
+    /** The reasoning effort this chat uses (F18.02), read only. */
+    suspend fun reasoningEffort(): String? = port.reasoningEffort()
+
+    /** Sets this chat's reasoning effort (F18.02). */
+    open suspend fun setReasoningEffort(effort: String): Boolean = port.setReasoningEffort(effort)
+
+    suspend fun showReasoning(): Boolean? = port.showReasoning()
+
+    suspend fun mediaSessionId(): String? = port.mediaSessionId()
+
+    open suspend fun setShowReasoning(show: Boolean): Boolean = port.setShowReasoning(show)
+
+    /** Compresses the older turns of an idle chat (F21.03). */
+    open suspend fun compressContext(): ContextCompressed? = port.compressContext()
+
+    /** Slash commands for the draft (F20). */
+    suspend fun commandsFor(text: String): List<KargaCommand> = port.commandsFor(text)
+
+    /** Hermes' catalog of commands for this chat (F20). Null when it cannot be read. */
+    suspend fun commandCatalog(): KargaSlashCatalog? = port.commandCatalog()
+
+    /** Runs a slash command on the chat (F20). Null when Hermes could not be asked. */
+    open suspend fun runCommand(typed: String): SlashCommands.Outcome? = port.runCommand(typed)
+
+    /** The chat's goal as Hermes prints it (F20.04). Null when it cannot be read. */
+    suspend fun goalStatus(): String? = port.goalStatus()
+
+    /** The goal lines Hermes streams while it replies (F20.04). */
+    val goalLines: Flow<String> get() = port.goalLines
+
+    /** The server's scheduled jobs for the automations list (F22). */
+    suspend fun automations(): List<AutomationJob>? = port.automations()
+
+    /** Pauses or resumes one scheduled job by its name (F22). */
+    open suspend fun setAutomationPaused(jobId: String, paused: Boolean): Boolean = port.setAutomationPaused(jobId, paused)
+
+    /** K35: Hermes's own verdict on a schedule string, for the review screen. */
+    open suspend fun parseSchedule(text: String): ScheduleVerdict = port.parseSchedule(text)
+
+    /** K35: creates a job. Null means the reply was lost; never replay blindly. */
+    open suspend fun createAutomation(name: String, schedule: String, prompt: String): Boolean? = port.createAutomation(name, schedule, prompt)
+
+    /** The skills the server lists, by category (F23). */
+    suspend fun skills(): List<SkillGroup>? = port.skills()
+
+    /** The toolsets the server lists (F23, Tools tab). */
+    suspend fun toolsets(profile: String? = null): List<ToolsetSummary>? = port.toolsets(profile)
+
+    open suspend fun setToolsetEnabled(name: String, enabled: Boolean): Boolean? = port.setToolsetEnabled(name, enabled)
+
+    /** Hermes memory status (F23, Memory tab). */
+    suspend fun memory(): MemoryStatus? = port.memory()
+
+    /** The MCP servers and their runtime state (F23, MCP tab). */
+    suspend fun mcpServers(): List<McpServerRow>? = port.mcpServers()
+
+    /** The connection to the server as the chat shows it (todo #134). */
+    fun connection(): Flow<ConnectionNote> = port.connection()
+
+    /** Drops a staged attachment from the draft. The server is not told yet: a file already staged there is not unstaged. */
+    fun removeAttachment(id: Int) {
+        mutableState.value = mutableState.value.copy(staged = mutableState.value.staged.filter { it.id != id })
+    }
+
+    open fun newChat() {
+        generation++
+        active?.cancel()
+        mutableState.value = TypedChatState()
+        scope.launch { port.forgetSession() }
+    }
+}

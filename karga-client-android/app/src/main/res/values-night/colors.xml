@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- The F00.01 splash ground in Dark (Figma 137:1149: ink #000000 to #1E1E1E, top to bottom). The mid tone is
+         the platform splash's flat colour on Android 12+. karga_launch_tile has no night variant on purpose: the
+         launcher is always the Light icon (see values/colors.xml). -->
+    <color name="karga_launch_top">#000000</color>
+    <color name="karga_launch_mid">#0F0F0F</color>
+    <color name="karga_launch_bottom">#1E1E1E</color>
+</resources>

@@ -1,0 +1,1 @@
+{"name":"terminal","tool_id":"t1","args":{"command":"systemctl --user is-active karga-core"},"duration_s":0.4,"result":{"error":false,"exit_code":0,"output":"active"}}

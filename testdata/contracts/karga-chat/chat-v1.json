@@ -1,0 +1,159 @@
+{
+  "envelopes": [
+    {
+      "name": "session.create with an idempotency key",
+      "note": "source is karga for new Karga sessions (decision K-chat-2). idempotency_key is in the upstream schema; its replay semantics must be verified before reliance.",
+      "request": {
+        "id": 1,
+        "jsonrpc": "2.0",
+        "method": "session.create",
+        "params": {
+          "idempotency_key": "fixture-create-0001",
+          "source": "karga",
+          "title": "Fixture chat"
+        }
+      }
+    },
+    {
+      "name": "prompt.submit returns an admission id",
+      "note": "prompt.submit has no idempotency key upstream. Karga matches a lost response against replay before any resend.",
+      "request": {
+        "id": 2,
+        "jsonrpc": "2.0",
+        "method": "prompt.submit",
+        "params": {
+          "session_id": "fixture-session-0001",
+          "text": "Why did the nightly backup fail?"
+        }
+      },
+      "response": {
+        "id": 2,
+        "jsonrpc": "2.0",
+        "result": {
+          "admission_id": "fixture-admission-0001",
+          "forwarded": true,
+          "status": "accepted",
+          "user_row_id": "fixture-row-0007"
+        }
+      }
+    },
+    {
+      "name": "session.events.since after a reconnect",
+      "note": "truncated true or a changed epoch means Karga refetches the session with session.history.",
+      "request": {
+        "id": 3,
+        "jsonrpc": "2.0",
+        "method": "session.events.since",
+        "params": {
+          "last_seen": 41,
+          "replay_epoch": "fixture-epoch-a",
+          "session_id": "fixture-session-0001"
+        }
+      },
+      "response": {
+        "id": 3,
+        "jsonrpc": "2.0",
+        "result": {
+          "count": 0,
+          "epoch": "fixture-epoch-a",
+          "events": [],
+          "latest_seq": 44,
+          "open_requests": [],
+          "truncated": false
+        }
+      }
+    },
+    {
+      "name": "session.events.since truncated",
+      "note": "Refetch with session.history; reset the watermark to latest_seq.",
+      "request": {
+        "id": 4,
+        "jsonrpc": "2.0",
+        "method": "session.events.since",
+        "params": {
+          "last_seen": 3,
+          "replay_epoch": "fixture-epoch-a",
+          "session_id": "fixture-session-0001"
+        }
+      },
+      "response": {
+        "id": 4,
+        "jsonrpc": "2.0",
+        "result": {
+          "count": 0,
+          "epoch": "fixture-epoch-a",
+          "events": [],
+          "latest_seq": 44,
+          "open_requests": [],
+          "truncated": true
+        }
+      }
+    }
+  ],
+  "handshake": {
+    "cases": [
+      {
+        "expect": "accept",
+        "headers": {
+          "X-Karga-Device": "aiseOW0NYpsFlqsFYEEMIJs/NJhWluPvmqPZ14qTf1I=",
+          "X-Karga-Nonce": "jhRH6QqjzZHKaLUF06OlugRDGm9TvEaZJ8PScz7/wN0=",
+          "X-Karga-Sig": "AqeyD6MFgELp9cP/4k5GTZvnsaRGmRGmgLWeuMVdMUnvhy1sCRiJp2CZuho2QypU6lEn0BLPNPVUbtUIKrtrCw=="
+        },
+        "name": "valid"
+      },
+      {
+        "expect": "reject-401",
+        "headers": {
+          "X-Karga-Device": "aiseOW0NYpsFlqsFYEEMIJs/NJhWluPvmqPZ14qTf1I=",
+          "X-Karga-Nonce": "jhRH6QqjzZHKaLUF06OlugRDGm9TvEaZJ8PScz7/wN0=",
+          "X-Karga-Sig": "tCWK7O+RHQnpjZQZQL7fIID6Ctd3angtPs0wMaPbTaVddNziPXiu1FbEagnHbzlF53xl6twgLEhbhGgWx7KBAg=="
+        },
+        "name": "legacy domain signature is rejected"
+      },
+      {
+        "expect": "reject-401",
+        "headers": {
+          "X-Karga-Device": "aiseOW0NYpsFlqsFYEEMIJs/NJhWluPvmqPZ14qTf1I=",
+          "X-Karga-Nonce": "rHRG8K9S9/0WdxuYDdWVNLccAgBiSC5GkgQ5GvQIpJM=",
+          "X-Karga-Sig": "AqeyD6MFgELp9cP/4k5GTZvnsaRGmRGmgLWeuMVdMUnvhy1sCRiJp2CZuho2QypU6lEn0BLPNPVUbtUIKrtrCw=="
+        },
+        "name": "signature over a different nonce is rejected"
+      },
+      {
+        "expect": "reject-401",
+        "headers": {
+          "X-Karga-Device": "FW+fdvOA/987qWBKdoO+aNpSJbvvAzpSuNtHxWBpoAw=",
+          "X-Karga-Nonce": "jhRH6QqjzZHKaLUF06OlugRDGm9TvEaZJ8PScz7/wN0=",
+          "X-Karga-Sig": "AqeyD6MFgELp9cP/4k5GTZvnsaRGmRGmgLWeuMVdMUnvhy1sCRiJp2CZuho2QypU6lEn0BLPNPVUbtUIKrtrCw=="
+        },
+        "name": "unknown device key is rejected"
+      },
+      {
+        "expect": "reject-401",
+        "headers": {
+          "X-Karga-Device": "aiseOW0NYpsFlqsFYEEMIJs/NJhWluPvmqPZ14qTf1I=",
+          "X-Karga-Nonce": "jhRH6QqjzZHKaLUF06OlugRDGm9TvEaZJ8PScz7/wN0="
+        },
+        "name": "missing signature header is rejected"
+      },
+      {
+        "expect": "reject-401",
+        "headers": {
+          "X-Vexline-Device": "aiseOW0NYpsFlqsFYEEMIJs/NJhWluPvmqPZ14qTf1I=",
+          "X-Vexline-Nonce": "jhRH6QqjzZHKaLUF06OlugRDGm9TvEaZJ8PScz7/wN0=",
+          "X-Vexline-Sig": "AqeyD6MFgELp9cP/4k5GTZvnsaRGmRGmgLWeuMVdMUnvhy1sCRiJp2CZuho2QypU6lEn0BLPNPVUbtUIKrtrCw=="
+        },
+        "name": "a legacy X-Vexline header set is not read"
+      }
+    ],
+    "domain": "karga-hs1",
+    "headers": {
+      "compress": "X-Karga-Compress",
+      "device": "X-Karga-Device",
+      "nonce": "X-Karga-Nonce",
+      "sig": "X-Karga-Sig"
+    }
+  },
+  "synthetic": true,
+  "version": 1
+}

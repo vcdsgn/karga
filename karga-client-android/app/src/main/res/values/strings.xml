@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Karga</string>
+    <!-- N9: Hermes locale string (apps/desktop/src/i18n/en.ts externalOpenFailed.title) -->
+    <string name="link_open_failed">Couldn’t open this link</string>
+</resources>

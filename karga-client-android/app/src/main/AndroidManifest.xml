@@ -1,0 +1,92 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <!-- A13: scan-to-pair only; runtime-requested from the button, app fully
+         functional (manual pairing) when denied. -->
+    <uses-permission android:name="android.permission.CAMERA" />
+    <!-- K57: no REQUEST_INSTALL_PACKAGES here (only the github build's manifest asks for it) and no
+         battery-optimisation exemption in any build: Play refuses both for a chat app, and the app's
+         background behaviour is the declared foreground service below. -->
+
+    <!-- A12: the transport is deliberately plaintext (ws:// + http://) — it dials
+         ONLY the tailnet sidecar / tailnet STT, where the wire is already encrypted
+         by the Tailscale overlay; raw-IP cleartext is blocked by default at
+         targetSdk 36, which zeroed connections_total on a Galaxy Z Fold8. No public
+         exposure. -->
+    <application
+        android:name=".KargaApplication"
+        android:usesCleartextTraffic="true"
+        android:label="@string/app_name"
+        android:icon="@mipmap/ic_launcher"
+        android:roundIcon="@mipmap/ic_launcher_round"
+        android:theme="@style/Theme.Karga"
+        android:allowBackup="false"
+        android:dataExtractionRules="@xml/data_extraction_rules"
+        android:fullBackupContent="@xml/backup_rules">
+        <!-- N11.5 (6.2): deliver a downloaded document to the system viewer, an APK to the installer (github
+             build) or to the save dialog (play build, K57), from the app's private media cache. -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.files"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/agent_media_paths" />
+        </provider>
+
+
+        <activity
+            android:name=".MainActivity"
+            android:exported="true"
+            android:launchMode="singleTask"
+            android:theme="@style/Theme.Karga.Starting"
+            android:windowSoftInputMode="adjustResize"
+            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <!-- N15: the system Share sheet — any file type, one or many, lands
+                 in the composer of the current chat (staged immediately; the
+                 URI grant is short-lived). -->
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <action android:name="android.intent.action.SEND_MULTIPLE" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="*/*" />
+            </intent-filter>
+        </activity>
+        <service
+            android:name=".service.ConnectionForegroundService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <!-- not on Play: a self-hosted agent connection kept open so replies arrive while backgrounded -->
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="persistent connection to the user's own agent gateway" />
+        </service>
+
+        <!-- N14 (R4c §5): the FCM doorbell — content-free data messages reach
+             onMessageReceived in foreground AND background, start the wake
+             path (FGS → connect → replay → notify → teardown). -->
+        <service
+            android:name=".notify.PushMessageService"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="com.google.firebase.MESSAGING_EVENT" />
+            </intent-filter>
+        </service>
+
+        <receiver
+            android:name=".notify.SrqActionReceiver"
+            android:exported="false" />
+    </application>
+
+</manifest>

@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Karga finish check (recording, F07.03) from Figma. White by default; screens tint it with a KargaTokenColors role. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="22dp"
+    android:height="22dp"
+    android:viewportWidth="22"
+    android:viewportHeight="22">
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M17.7658 4.93251C18.079 4.61927 18.5876 4.61927 18.9009 4.93251C19.2141 5.24574 19.2141 5.75436 18.9009 6.0676L8.81754 16.1509C8.50431 16.4642 7.99568 16.4642 7.68245 16.1509L3.09912 11.5676C2.78588 11.2544 2.78588 10.7457 3.09912 10.4325C3.41235 10.1193 3.92097 10.1193 4.23421 10.4325L8.25 14.4483L17.7658 4.93251Z"/>
+</vector>

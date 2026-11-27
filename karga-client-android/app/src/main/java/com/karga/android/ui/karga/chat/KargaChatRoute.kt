@@ -1,0 +1,195 @@
+package com.karga.android.ui.karga.chat
+
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import com.karga.android.net.DeliveryMode
+import com.karga.android.net.NotificationsHttp
+import com.karga.android.net.ServerNotifications
+import com.karga.android.ui.chat.ConnectionNote
+import com.karga.android.ui.karga.demo.DemoChat
+import com.karga.android.ui.karga.demo.KargaDemoCopy
+import com.karga.android.ui.karga.demo.KargaDemoSheet
+import com.karga.android.ui.onboarding.OnboardingFlow
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.MainScope
+import kotlinx.coroutines.flow.StateFlow
+
+/** Copy the route shows for values the pairing does not carry (requests §5). */
+internal object KargaRouteCopy {
+    const val NOT_SHARED = "Not shared"
+    const val COPIED = "Copied"
+    /** Settings and Servers show the paired address; there is no server name yet (requests §5). */
+    const val PAIRED = "Paired"
+    const val ON = "On"
+    const val OFF = "Off"
+    const val VERSION_LABEL = "Version"
+}
+
+/**
+ * The Karga chat after pairing (todo #38, #63). The chat and the composer come from the live host; without
+ * dictation the typed chat shows alone (Flow 5).
+ *
+ * This function keeps only what the surfaces share — the chat on screen, the toast over the chat, and the switches
+ * of the pages the drawer opens — and each surface owns the rest of its state in its own file:
+ * [KargaChatStage] (the screen, attachments, the model and context sheets), [KargaChatsHost] (drawer, search, chat
+ * actions), [KargaCapabilitiesHost], [KargaAutomationsHost] and [KargaChatSettingsHost].
+ *
+ * The surfaces are always composed, never only while open, so a state lives exactly as long as it did when it was
+ * declared in one function: a saveable survives the activity recreate a theme change triggers (K40).
+ *
+ * Why it is split: ART compiles no method of 16,383 or more code units (`Compiler::IsPathologicalCase`) and logs
+ * "Method exceeds compiler instruction limit"; the method then runs interpreted. One function holding all of this
+ * grew past the limit (23,384 units on 2026-11-25). `scripts/qa-karga-dex.py` checks a built APK against it.
+ */
+@Composable
+internal fun KargaChatRoute(
+    karga: KargaLiveChat,
+    dictationOn: Boolean,
+    /** The paired server address, shown in the drawer, Settings and Servers. */
+    serverHost: String,
+    /** The profile the chat's sessions bind to, named by the model sheet and its default dialog. */
+    serverProfile: String = com.karga.android.net.ConnectionConfig.DEFAULT_GATEWAY_PROFILE,
+    /** Files Hermes sends (`MEDIA:` tags), delivered through the server's media relay. */
+    media: com.karga.android.domain.MediaDelivery? = null,
+    mediaScope: kotlinx.coroutines.CoroutineScope = kotlinx.coroutines.MainScope(),
+    /** Flow 25: this phone's dictation choices, the server's speech report and Test speech. */
+    dictationPort: KargaDictationPort = KargaDictationPort.None,
+    /** Flow 27: the paired servers, switching, unpairing and pairing another. */
+    serversPort: KargaServersPort = KargaServersPort.None,
+    /** F25.02 "Check again": refetches the server's dictation config; true when dictation is on afterwards. */
+    onCheckDictation: suspend () -> Boolean = { false },
+    /** K44: the paired server's notification choice and this phone's delivery, as the runtime last reported them. Null = none: the row only reports. */
+    serverNotifications: kotlinx.coroutines.flow.StateFlow<com.karga.android.net.ServerNotifications?>? = null,
+    delivery: kotlinx.coroutines.flow.StateFlow<com.karga.android.net.DeliveryMode>? = null,
+    /** K44: how many test wakes (F30.16) this process has received; the test flow waits on the next one. */
+    testNotifications: kotlinx.coroutines.flow.StateFlow<Long>? = null,
+    /** K44 (F30.15): asks the server for one test wake. */
+    onSendTestNotification: suspend () -> com.karga.android.net.NotificationsHttp.TestResult =
+        { com.karga.android.net.NotificationsHttp.TestResult.Refused(0, "") },
+    /** K44 (F30.14): the phone asks its server to register it again. */
+    onRegisterThisPhoneAgain: () -> Unit = {},
+    modifier: Modifier = Modifier,
+    /** K58: the demo, when this chat runs over a ready-made conversation with no server. Null for a paired server. */
+    demo: DemoChat? = null,
+    onQuitDemo: () -> Unit = {},
+    /** The demo's sheet sent the user to real pairing, at the camera (F01.03) or the paste screen (F02.02). */
+    onPair: (OnboardingFlow.Stage) -> Unit = {},
+) {
+    val state by karga.chat.state.collectAsState()
+    val ui by karga.host.ui.collectAsState()
+    // the stored chat's earlier turns, once, when the chat opens (F06, after a restart)
+    LaunchedEffect(Unit) { karga.chat.loadHistory() }
+    // the chat on screen, so deleting it clears the screen; set when a chat opens, cleared by New chat
+    var openId by remember { mutableStateOf<String?>(null) }
+    // a word raised over the chat (Copied, a saved secret, a refused model switch). The chat screen draws it, beneath
+    // every page; the Servers surfaces raise theirs here too.
+    var toast by remember { mutableStateOf<String?>(null) }
+    // the connection as the chat shows it (todo #134), read as a flow once per route
+    val connectionFlow = remember(karga) { karga.chat.connection() }
+    val connection by connectionFlow.collectAsState(initial = ConnectionNote.Online)
+    // Flow 17 (drawer), Flow 22 (Automations), Flow 23 (Capabilities) and Flow 24 (Settings) open over the chat. The
+    // drawer is the way into the last three, so their switches live here; the surfaces own everything else.
+    var drawer by rememberSaveable { mutableStateOf(false) }
+    var automationsOpen by rememberSaveable { mutableStateOf(false) }
+    var capabilitiesOpen by rememberSaveable { mutableStateOf(false) }
+    // the Capabilities tab: the drawer's entry resets it to Skills
+    var capTab by rememberSaveable { mutableStateOf(0) }
+    // Saveable: a recreate (the user picking a theme, K40, or the phone's own theme toggle) must not throw the
+    // user out of Settings or Servers and back onto the chat.
+    var settings by rememberSaveable { mutableStateOf(false) }
+    Box(Modifier.fillMaxSize()) {
+        KargaChatStage(
+            karga = karga,
+            state = state,
+            ui = ui,
+            connection = connection,
+            dictationOn = dictationOn,
+            serverHost = serverHost,
+            serverProfile = serverProfile,
+            media = media,
+            mediaScope = mediaScope,
+            openId = openId,
+            onOpenId = { openId = it },
+            toast = toast,
+            onToast = { toast = it },
+            onMenu = { drawer = true },
+            // K58: the demo's status line reads "Demo", never "Online" (V, 2026-11-26)
+            statusLabel = demo?.let { KargaDemoCopy.STATUS },
+            demo = demo,
+            modifier = modifier,
+        )
+        KargaChatsHost(
+            chat = karga.chat,
+            drawer = drawer,
+            onDrawer = { drawer = it },
+            openId = openId,
+            onOpenId = { openId = it },
+            serverHost = serverHost,
+            onOpenAutomations = { automationsOpen = true },
+            onOpenCapabilities = {
+                capabilitiesOpen = true
+                capTab = 0
+            },
+            onOpenSettings = { settings = true },
+            demo = demo,
+            onQuitDemo = onQuitDemo,
+        )
+        KargaCapabilitiesHost(
+            chat = karga.chat,
+            open = capabilitiesOpen,
+            onOpen = { capabilitiesOpen = it },
+            tab = capTab,
+            onTab = { capTab = it },
+            profile = serverProfile,
+        )
+        KargaAutomationsHost(
+            chat = karga.chat,
+            open = automationsOpen,
+            onOpen = { automationsOpen = it },
+            connection = connection,
+        )
+        KargaChatSettingsHost(
+            chat = karga.chat,
+            settings = settings,
+            onSettings = { settings = it },
+            serverHost = serverHost,
+            dictationOn = dictationOn,
+            dictationPort = dictationPort,
+            serversPort = serversPort,
+            onCheckDictation = onCheckDictation,
+            serverNotifications = serverNotifications,
+            delivery = delivery,
+            testNotifications = testNotifications,
+            onSendTestNotification = onSendTestNotification,
+            onRegisterThisPhoneAgain = onRegisterThisPhoneAgain,
+            toast = toast,
+            onToast = { toast = it },
+        )
+    }
+    // K58: the call-to-action sheet, raised by every change the demo cannot make (DemoChat.ask)
+    if (demo != null) {
+        val sheet by demo.sheet.collectAsState()
+        if (sheet) {
+            KargaDemoSheet(
+                onScan = {
+                    demo.dismissSheet()
+                    onPair(OnboardingFlow.Stage.CAMERA)
+                },
+                onPaste = {
+                    demo.dismissSheet()
+                    onPair(OnboardingFlow.Stage.PASTE)
+                },
+                onDismiss = demo::dismissSheet,
+            )
+        }
+    }
+}

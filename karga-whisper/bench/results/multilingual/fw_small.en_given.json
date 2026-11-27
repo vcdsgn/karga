@@ -1,0 +1,25 @@
+{
+ "engine": "fw",
+ "model": "d1d751a5f8271d482d14ca55d9e2deeebbae577f",
+ "mode": "given",
+ "threads": 4,
+ "load_s": 0.5,
+ "peak_rss_mib": 611,
+ "lang_misdetected": 0,
+ "langs": {
+  "en": {
+   "wer": 7.4,
+   "x_realtime": 14.5,
+   "samples": [
+    {
+     "ref": "However, due to the slow communication channels, styles in the west could lag behind by 25 to 30 year.",
+     "hyp": "However, due to the slow communication channels, styles in the west could lag behind by 25-30  years."
+    },
+    {
+     "ref": "All nouns, alongside the word Sie for you, always begin with a capital letter, even in the middle of a sentence.",
+     "hyp": "All nouns alongside the world say for you always begin with a capital letter even in the middle of a sentence."
+    }
+   ]
+  }
+ }
+}

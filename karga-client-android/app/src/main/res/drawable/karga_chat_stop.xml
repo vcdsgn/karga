@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Karga stop glyph from Figma F06.03/F06.04: a filled rounded square. White here; screens tint it with KargaTokenColors.textInverse on the white Stop button. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="22dp"
+    android:height="22dp"
+    android:viewportWidth="22"
+    android:viewportHeight="22">
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M14.2083 5.5H7.79167C6.52601 5.5 5.5 6.52601 5.5 7.79167V14.2083C5.5 15.474 6.52601 16.5 7.79167 16.5H14.2083C15.474 16.5 16.5 15.474 16.5 14.2083V7.79167C16.5 6.52601 15.474 5.5 14.2083 5.5Z"/>
+</vector>

@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Karga background-task glyph from Figma (F15.01 banner icon). White by default; the banner tints it with textSecondary. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="18dp"
+    android:height="18dp"
+    android:viewportWidth="18"
+    android:viewportHeight="18">
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M15.8438 9C15.8438 5.2203 12.7797 2.15625 9 2.15625C5.2203 2.15625 2.15625 5.2203 2.15625 9C2.15625 12.7797 5.2203 15.8438 9 15.8438C12.7797 15.8438 15.8438 12.7797 15.8438 9ZM17.1562 9C17.1562 13.5046 13.5046 17.1562 9 17.1562C4.49543 17.1562 0.84375 13.5046 0.84375 9C0.84375 4.49543 4.49543 0.84375 9 0.84375C13.5046 0.84375 17.1562 4.49543 17.1562 9Z" />
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M8.34375 12V9C8.34375 8.63756 8.63756 8.34375 9 8.34375C9.36244 8.34375 9.65625 8.63756 9.65625 9V12C9.65625 12.3624 9.36244 12.6562 9 12.6562C8.63756 12.6562 8.34375 12.3624 8.34375 12Z" />
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M9.00732 5.34375C9.36976 5.34375 9.66357 5.63756 9.66357 6C9.66357 6.36244 9.36976 6.65625 9.00732 6.65625H9C8.63756 6.65625 8.34375 6.36244 8.34375 6C8.34375 5.63756 8.63756 5.34375 9 5.34375H9.00732Z" />
+</vector>

@@ -1,0 +1,100 @@
+{
+ "engine": "whisper.cpp",
+ "commit": "6e4ab85",
+ "model": "small",
+ "device": "cpu",
+ "compute": "f16-ggml",
+ "threads": 8,
+ "rows": [
+  {
+   "clip": "brief1_approval.wav",
+   "runs": 5,
+   "dur_s": 5.88,
+   "median_s": 0.9,
+   "p95_s(max,n<=5)": 0.91,
+   "rtf": 6.53,
+   "cold_load_s": 0.113,
+   "compute_ms": 767.0,
+   "text": "The deployment finished, check the staging dashboard and approve the rollout if the error rate looks fine."
+  },
+  {
+   "clip": "brief2_slash.wav",
+   "runs": 5,
+   "dur_s": 4.14,
+   "median_s": 0.87,
+   "p95_s(max,n<=5)": 0.87,
+   "rtf": 4.76,
+   "cold_load_s": 0.112,
+   "compute_ms": 736.0,
+   "text": "Start a fresh session for the pairing where can show me the session list."
+  },
+  {
+   "clip": "brief3_background.wav",
+   "runs": 5,
+   "dur_s": 4.17,
+   "median_s": 0.88,
+   "p95_s(max,n<=5)": 0.89,
+   "rtf": 4.74,
+   "cold_load_s": 0.114,
+   "compute_ms": 750.0,
+   "text": "Summarize today's cron results and send me the table when it is ready."
+  },
+  {
+   "clip": "brief4_reminder.wav",
+   "runs": 5,
+   "dur_s": 5.39,
+   "median_s": 0.89,
+   "p95_s(max,n<=5)": 0.9,
+   "rtf": 6.06,
+   "cold_load_s": 0.114,
+   "compute_ms": 757.0,
+   "text": "What is on my calendar tomorrow morning? Also cue a reminder for the dentist at 9."
+  },
+  {
+   "clip": "brief5_terminal.wav",
+   "runs": 5,
+   "dur_s": 7.06,
+   "median_s": 0.91,
+   "p95_s(max,n<=5)": 0.92,
+   "rtf": 7.76,
+   "cold_load_s": 0.111,
+   "compute_ms": 781.0,
+   "text": "Wi-Fi keeps dropping on the second floor, open a terminal and run the diagnostic script from the tools folder."
+  },
+  {
+   "clip": "short_ping.wav",
+   "runs": 5,
+   "dur_s": 1.31,
+   "median_s": 0.8,
+   "p95_s(max,n<=5)": 0.81,
+   "rtf": 1.64,
+   "cold_load_s": 0.112,
+   "compute_ms": 673.0,
+   "text": "So prove the rollout."
+  },
+  {
+   "clip": "edge_silence.wav",
+   "runs": 5,
+   "dur_s": 3.0,
+   "median_s": 0.77,
+   "p95_s(max,n<=5)": 0.78,
+   "rtf": 3.9,
+   "cold_load_s": 0.114,
+   "compute_ms": 641.0,
+   "text": "you"
+  },
+  {
+   "clip": "edge_noise.wav",
+   "runs": 5,
+   "dur_s": 3.0,
+   "median_s": 0.8,
+   "p95_s(max,n<=5)": 0.8,
+   "rtf": 3.75,
+   "cold_load_s": 0.113,
+   "compute_ms": 664.0,
+   "text": "(water splashing)"
+  }
+ ],
+ "peak_rss_mib": 634.9,
+ "macro_wer": 0.1641
+}

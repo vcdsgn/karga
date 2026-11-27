@@ -1,0 +1,40 @@
+# karga-core configuration (development sample)
+# Tailnet-facing authenticated bridge to the Hermes chat WebSocket.
+
+# Bind address — the Tailscale IP of this box, never 0.0.0.0.
+bind = "100.64.0.25:8904"
+
+# Upstream dashboard /api/ws endpoint (loopback).
+upstream = "ws://127.0.0.1:9119/api/ws"
+
+# Session token injected as ?token= for the loopback dashboard.
+# Loaded from this file or the KARGA_DASHBOARD_TOKEN env var
+# (env wins; avoids secrets in the repo).
+dashboard_token = ""  # via KARGA_DASHBOARD_TOKEN env (systemd), NOT here — see AUDIT F7
+
+# Paired device public keys (ed25519, base64). Add via
+# `karga pair` or by pasting the key line here.
+devices = ["44Mv87bLsG/GpOzOti53arGoP77JKmhXBxNozakrkfY="]
+
+# Max seconds without client frames before dropping the connection.
+idle_timeout_secs = 300
+
+# Dictation (K50). karga setup writes this section; keys live in their own
+# private files, never here. Absent = dictation off.
+# local: karga-whisper on loopback.   api: your OpenAI-compatible speech API.
+# [dictation]
+# provider = "local"
+# url = "http://127.0.0.1:8905"
+# key_file = "/home/you/.config/karga/speech.key"
+# secret_file = "/home/you/.config/karga/dictation.secret"
+
+# Session-scoped media relay (M1, docs/contracts/media.md). Every key is
+# optional — these ARE the defaults. The sidecar admits a media claim only
+# when the exact MEDIA: tag path occurs in that session's transcript, then
+# streams it for that device for claim_ttl_secs.
+[media]
+claim_ttl_secs = 600        # media_id lifetime
+max_bytes = 104857600       # 100 MB, the dashboard's own cap
+claims_per_device = 64      # live claims one device may hold
+claim_burst = 10            # per-device claim token bucket
+claim_refill_per_sec = 1

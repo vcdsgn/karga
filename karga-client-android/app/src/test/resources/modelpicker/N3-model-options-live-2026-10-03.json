@@ -1,0 +1,194 @@
+{
+ "model": "glm-5.3",
+ "provider": "zai",
+ "providers": [
+  {
+   "slug": "moa",
+   "name": "Mixture of Agents",
+   "models": [
+    "default"
+   ],
+   "total_models": 1,
+   "is_current": false,
+   "authenticated": true,
+   "warning": "Aggregator is the acting model billed for the run; references only advise once per user turn by default.",
+   "featured_models": []
+  },
+  {
+   "slug": "anthropic",
+   "name": "Anthropic",
+   "models": [
+    "claude-fable-5.1",
+    "claude-fable-5",
+    "claude-opus-5-5",
+    "claude-opus-5",
+    "claude-sonnet-5",
+    "claude-opus-4-8",
+    "claude-opus-4-7",
+    "claude-opus-4-6",
+    "claude-sonnet-4-6",
+    "claude-opus-4-5-20251101",
+    "claude-sonnet-4-5-20250929",
+    "claude-opus-4-20250514",
+    "claude-sonnet-4-20250514",
+    "claude-haiku-4-5-20251001",
+    "claude-sonnet-5-5",
+    "claude-fable-5-1"
+   ],
+   "total_models": 16,
+   "is_current": false,
+   "authenticated": true,
+   "featured_models": []
+  },
+  {
+   "slug": "copilot",
+   "name": "GitHub Copilot",
+   "models": [
+    "claude-fable-5.1",
+    "claude-fable-5",
+    "claude-opus-4.8-fast",
+    "claude-opus-4.8",
+    "claude-opus-5.5",
+    "claude-opus-5",
+    "claude-sonnet-5.5",
+    "claude-sonnet-5",
+    "copilot-search-a",
+    "copilot-search-b",
+    "copilot-search-c",
+    "exec-agent-a",
+    "exec-agent-b",
+    "exec-agent-c",
+    "gemini-3.7-flash",
+    "gemini-3.8-flash",
+    "gpt-5.4-mini-free-auto",
+    "gpt-5.4-mini",
+    "gpt-5.4",
+    "gpt-5.5",
+    "gpt-5.6-luna",
+    "gpt-5.6-sol",
+    "gpt-5.6-terra",
+    "gpt-6.1-sol",
+    "gpt-6-astra",
+    "gpt-6-luna",
+    "gpt-6-sol",
+    "kimi-k3-base",
+    "kimi-k3-copilot",
+    "kimi-k3",
+    "mai-code-1.1-flash",
+    "mai-code-1-flash-4th",
+    "mai-code-1-flash-secondary",
+    "mai-code-1-flash-tertiary",
+    "trajectory-compaction",
+    "gpt-5-mini",
+    "gpt-4o-mini-2024-07-18",
+    "gpt-4o-2024-11-20",
+    "gpt-4o-2024-08-06",
+    "claude-haiku-4.5",
+    "gpt-4.1-2025-04-14",
+    "gpt-5.6-luna-free-auto",
+    "gpt-3.5-turbo-0613",
+    "gpt-4",
+    "gpt-4-0613",
+    "gpt-4-0125-preview",
+    "gpt-4o-2024-05-13",
+    "gpt-4-o-preview",
+    "gpt-4.1",
+    "gpt-3.5-turbo",
+    "gpt-4o-mini",
+    "gpt-4o"
+   ],
+   "total_models": 52,
+   "is_current": false,
+   "authenticated": true,
+   "featured_models": []
+  },
+  {
+   "slug": "gemini",
+   "name": "Google AI Studio",
+   "models": [
+    "gemini-flash-latest",
+    "gemini-flash-lite-latest",
+    "gemini-3.6-flash",
+    "gemini-3.5-flash-lite",
+    "gemini-3.1-pro-preview",
+    "gemini-3.5-flash",
+    "gemini-2.5-pro",
+    "gemini-2.5-flash",
+    "gemini-3.7-flash",
+    "gemini-3-flash-preview",
+    "gemini-3.8-flash",
+    "gemini-2.5-flash-lite",
+    "gemini-3.1-flash-lite-preview",
+    "gemini-3.1-flash-lite",
+    "gemini-3-pro-preview"
+   ],
+   "total_models": 15,
+   "is_current": false,
+   "authenticated": true,
+   "featured_models": []
+  },
+  {
+   "slug": "deepseek",
+   "name": "DeepSeek",
+   "models": [
+    "deepseek-flash",
+    "deepseek-v4-pro"
+   ],
+   "total_models": 2,
+   "is_current": false,
+   "authenticated": true,
+   "featured_models": []
+  },
+  {
+   "slug": "zai",
+   "name": "Z.AI / GLM",
+   "models": [
+    "glm-4.5",
+    "glm-4.5-air",
+    "glm-4.6",
+    "glm-4.7",
+    "glm-5",
+    "glm-5-turbo",
+    "glm-5.1",
+    "glm-5.2",
+    "glm-5.3",
+    "glm-5.3-flash",
+    "glm-5.3-flashx"
+   ],
+   "total_models": 11,
+   "is_current": true,
+   "authenticated": true,
+   "featured_models": []
+  },
+  {
+   "slug": "minimax",
+   "name": "MiniMax",
+   "models": [
+    "MiniMax-M3",
+    "MiniMax-M2.7",
+    "MiniMax-M2.5",
+    "MiniMax-M2.1",
+    "MiniMax-M2"
+   ],
+   "total_models": 5,
+   "is_current": false,
+   "authenticated": true,
+   "featured_models": []
+  },
+  {
+   "slug": "custom:local-(127.0.0.1:8888)",
+   "name": "Local (127.0.0.1:8888)",
+   "models": [
+    "huihui-ai/Huihui-Qwen3.8-27B-abliterated-GGUF",
+    "ornith-ai/Ornith-1.5-35B-A3B-GGUF"
+   ],
+   "total_models": 2,
+   "is_current": false,
+   "authenticated": true,
+   "featured_models": [
+    "huihui-ai/Huihui-Qwen3.8-27B-abliterated-GGUF",
+    "ornith-ai/Ornith-1.5-35B-A3B-GGUF"
+   ]
+  }
+ ]
+}

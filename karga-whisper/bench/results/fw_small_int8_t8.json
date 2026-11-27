@@ -1,0 +1,85 @@
+{
+ "engine": "faster-whisper",
+ "version": "1.2.1/ct2-4.8.2",
+ "model": "small",
+ "device": "cpu",
+ "compute": "int8",
+ "threads": 8,
+ "cold_load_s": 0.631,
+ "peak_rss_mib": 666.0,
+ "rows": [
+  {
+   "clip": "brief1_approval.wav",
+   "runs": 5,
+   "dur_s": 5.878,
+   "median_s": 0.498,
+   "p95_s(max,n<=5)": 0.5082,
+   "rtf": 11.8,
+   "text": "The deployment finished, check the staging dashboard and approve the rollout if the error rate looks fine."
+  },
+  {
+   "clip": "brief2_slash.wav",
+   "runs": 5,
+   "dur_s": 4.136,
+   "median_s": 0.4508,
+   "p95_s(max,n<=5)": 0.4698,
+   "rtf": 9.18,
+   "text": "Start a fresh session for the pairing where can show me the session list."
+  },
+  {
+   "clip": "brief3_background.wav",
+   "runs": 5,
+   "dur_s": 4.167,
+   "median_s": 0.4382,
+   "p95_s(max,n<=5)": 0.4477,
+   "rtf": 9.51,
+   "text": "Summarize today's cron results and send me the table when it is ready"
+  },
+  {
+   "clip": "brief4_reminder.wav",
+   "runs": 5,
+   "dur_s": 5.394,
+   "median_s": 0.4749,
+   "p95_s(max,n<=5)": 0.4941,
+   "rtf": 11.36,
+   "text": "What is on my calendar tomorrow morning? Also cue a reminder for the dentist at nine."
+  },
+  {
+   "clip": "brief5_terminal.wav",
+   "runs": 5,
+   "dur_s": 7.058,
+   "median_s": 0.5075,
+   "p95_s(max,n<=5)": 0.5224,
+   "rtf": 13.91,
+   "text": "Wi-Fi keeps dropping on the second floor, open a terminal and run the diagnostic script from the tools folder."
+  },
+  {
+   "clip": "short_ping.wav",
+   "runs": 5,
+   "dur_s": 1.307,
+   "median_s": 0.3627,
+   "p95_s(max,n<=5)": 0.3693,
+   "rtf": 3.6,
+   "text": "So, prove the rollout."
+  },
+  {
+   "clip": "edge_silence.wav",
+   "runs": 5,
+   "dur_s": 3.0,
+   "median_s": 0.3353,
+   "p95_s(max,n<=5)": 0.3528,
+   "rtf": 8.95,
+   "text": ""
+  },
+  {
+   "clip": "edge_noise.wav",
+   "runs": 5,
+   "dur_s": 3.0,
+   "median_s": 0.3021,
+   "p95_s(max,n<=5)": 0.337,
+   "rtf": 9.93,
+   "text": ""
+  }
+ ],
+ "macro_wer": 0.1537
+}

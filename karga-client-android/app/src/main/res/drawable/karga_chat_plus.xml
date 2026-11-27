@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Karga plus glyph from Figma (F22.01 Icon / plus, New automation). White by default; the button tints it with textInverse. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="20dp"
+    android:height="20dp"
+    android:viewportWidth="20"
+    android:viewportHeight="20">
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M15.8333 9.27083C16.236 9.27083 16.5625 9.59729 16.5625 10C16.5625 10.4027 16.236 10.7292 15.8333 10.7292H4.16667C3.76396 10.7292 3.4375 10.4027 3.4375 10C3.4375 9.59729 3.76396 9.27083 4.16667 9.27083H15.8333Z" />
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M9.27083 15.8333V4.16667C9.27083 3.76396 9.59729 3.4375 10 3.4375C10.4027 3.4375 10.7292 3.76396 10.7292 4.16667V15.8333C10.7292 16.236 10.4027 16.5625 10 16.5625C9.59729 16.5625 9.27083 16.236 9.27083 15.8333Z" />
+</vector>

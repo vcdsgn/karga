@@ -1,0 +1,1159 @@
+package com.karga.android
+
+import android.Manifest
+import android.content.Context
+import com.karga.android.contract.GatewayFrame
+import com.karga.android.contract.generated.GatewayEvents
+import com.karga.android.contract.generated.SessionListParams
+import com.karga.android.net.AgentPrompt
+import com.karga.android.net.AndroidDeviceKey
+import com.karga.android.net.DataStoreWatermarks
+import com.karga.android.net.DeviceKeySigner
+import com.karga.android.net.GatewayClient
+import com.karga.android.net.OkHttpTransport
+import com.karga.android.net.TransportStatus
+import com.karga.android.net.ConnectionConfig
+import com.karga.android.net.ConnectionConfigStore
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.map
+import java.security.MessageDigest
+
+/**
+ * Application-scoped transport stack: config store → device key →
+ * transport → [GatewayClient]. Rebuilt when pairing saves a new config;
+ * consumers (ViewModel) observe [clients] and rebind. The foreground
+ * service (later phase) will hold the same instance.
+ */
+class ClientRuntime(
+    context: Context,
+    private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Default),
+) {
+    private val appContext = context.applicationContext
+
+    val configStore = ConnectionConfigStore(appContext)
+
+    /**
+     * A11: staged init with fallback chain — sealed (Keystore-AES) →
+     * unsealed plain file (platform KPG, then i2p ed25519). NEVER throws
+     * (A10); every failure is layer-tagged, logged (`KargaDeviceKey`)
+     * and surfaced via [deviceKeyDiagnostics].
+     *
+     * FX1-6 (AUD1 F8): the chain runs on Dispatchers.Default, not on the
+     * constructor's thread — cold start pays no Keystore cost before the
+     * first frame. Reads latch (the transport races init only when a
+     * connect fires within the first few hundred ms; the pairing/settings
+     * surfaces find it complete).
+     */
+    private val key: com.karga.android.net.AsyncDeviceKeySource =
+        com.karga.android.net.AsyncDeviceKeySource(
+            { com.karga.android.net.AndroidDeviceKey.init(appContext) },
+            scope,
+        )
+
+    private val keyOutcome: com.karga.android.net.DeviceKeyChain.Outcome
+        get() = key.awaitOutcome()
+
+    /** What the pairing screen shows: ok / degraded-unsealed warn / failure lines. */
+    val deviceKeyDiagnostics: com.karga.android.net.DeviceKeyDiagnostics
+        get() = if (keyOutcome.key != null) {
+            com.karga.android.net.DeviceKeyDiagnostics.from(keyOutcome)
+        } else {
+            com.karga.android.net.DeviceKeyDiagnostics.unavailable(keyOutcome)
+        }
+
+    /** Non-null when the device key failed to initialize (diagnostics + pairing screen). */
+    val deviceKeyUnavailable: Boolean get() = keyOutcome.key == null
+
+    /** Foreground knowledge for notification suppression + service control (A9). */
+    val foregroundTracker = com.karga.android.notify.ForegroundTracker()
+
+    /** Created by the Application after channels exist; nullable for tests/previews. */
+    var notificationCoordinator: com.karga.android.notify.NotificationCoordinator? = null
+        internal set
+
+    private val _clients = MutableStateFlow<GatewayClient?>(null)
+    val clients: StateFlow<GatewayClient?> = _clients.asStateFlow()
+
+    private var activeConfig: ConnectionConfig? = null
+
+    /**
+     * X1-B (HQ10-03): the app's only challenge mint point. The chat socket gets the
+     * unqueued lane; the connect-time REST (menu, stt-config, stop-notice) gets the
+     * leased one, so a connect stops paying a separate `GET /challenge` in front of
+     * every signed request and cannot stack a burst against the per-IP bucket that
+     * the handshake also spends from.
+     */
+    private val challenges = com.karga.android.net.ChallengeBroker(
+        scope = scope,
+        log = { android.util.Log.d(TAG, it) },
+    )
+
+    /** The sidecar's signed REST passthrough: /update, /restart, and the read-only memory status (Desktop command-center parity). */
+    private val hermesActionsHttp = com.karga.android.net.HermesActionsHttp(config = { activeConfig ?: ConnectionConfig() }, key = key)
+    val hermesActions: com.karga.android.domain.HermesActionsApi = hermesActionsHttp
+
+    /**
+     * N11.5 (6.x): agent media — the delivery engine over the M1/M2 client
+     * (claim + stream through the sidecar, docs/contracts/media.md). The
+     * byte cache is keyed (session, path) under cache/agent-media/.
+     */
+    val mediaDelivery: com.karga.android.domain.MediaDelivery by lazy {
+        val dir = java.io.File(appContext.cacheDir, "agent-media").apply { mkdirs() }
+        com.karga.android.domain.MediaDelivery(
+            gateway = com.karga.android.ui.media.SidecarMediaGateway(
+                com.karga.android.net.MediaClient(config = { activeConfig ?: ConnectionConfig() }, key = key),
+            ),
+            cacheFile = { key -> java.io.File(dir, key) },
+        ).also { attachMediaLog() }
+    }
+
+    /**
+     * N18-C: the media record — every claim/fetch/install outcome goes BOTH
+     * to logcat (tag KargaMedia) AND into the N14 in-app push log, one
+     * content-free line: time, kind, status (never a path). Same one-call,
+     * two-traces shape as logWake; a log failure never breaks the delivery.
+     */
+    private fun attachMediaLog() {
+        com.karga.android.domain.MediaLog.attach { kind, status, detail ->
+            android.util.Log.i(
+                com.karga.android.domain.MediaLog.TAG,
+                "$kind $status" + if (detail.isEmpty()) "" else " — $detail",
+            )
+            runCatching {
+                pushLog.append(
+                    com.karga.android.notify.PushLogEntry(
+                        System.currentTimeMillis(), kind, status, detail,
+                    ),
+                )
+            }.onFailure { android.util.Log.w(com.karga.android.domain.MediaLog.TAG, "media log write failed: ${it.message}") }
+        }
+    }
+
+    /** B0: STT endpoint+token delivery — `GET /v1/stt/config` from the sidecar itself. */
+    private val sttConfigHttp = com.karga.android.net.SttConfigHttp(
+        config = { activeConfig ?: ConnectionConfig() },
+        key = key,
+        fetchChallenge = challenges.rest,
+    )
+
+    /** F25.05: what the server reports about its speech. */
+    suspend fun dictationInfo(): com.karga.android.ui.karga.chat.DictationInfo? {
+        val current = configStore.stt.first()
+        return com.karga.android.stt.DictationInfoHttp({ current }).fetch()
+    }
+
+    /** F25.05 "Test speech": the server's speech engine answers now (`GET <dictation base>/health`). */
+    suspend fun testSpeech(): Boolean {
+        val current = configStore.stt.first()
+        val http = okhttp3.OkHttpClient.Builder().callTimeout(8, java.util.concurrent.TimeUnit.SECONDS).build()
+        return runCatching { com.karga.android.stt.SttHealthProbe({ current }, http).confirmReady() }.getOrDefault(false)
+    }
+
+    /** Work that must outlive a screen (file downloads). */
+    val backgroundScope: CoroutineScope get() = scope
+
+    /** Flow 27: every server this phone paired with; the current one is [configStore]'s config. */
+    val pairedServers = com.karga.android.net.PairedServersStore(appContext)
+
+    /** Flow 27: the phones on a server and "Unpair this phone", against any paired server. */
+    private val devicesHttp = com.karga.android.net.DevicesHttp(key = key, fetchChallenge = challenges.rest)
+
+    /** F27.02: the phones paired with [server], this phone first. */
+    /** The phones on [server], this phone first. */
+    suspend fun devicesOn(server: com.karga.android.net.PairedServer): List<com.karga.android.net.PairedDevice> =
+        devicesHttp.list(server.asConfig())
+
+    /** K68: the Hermes profile [server] names in its health route; null when it cannot be reached or does not say. */
+    suspend fun ownProfileOn(server: com.karga.android.net.PairedServer): String? = devicesHttp.ownProfile(server.asConfig())
+
+    /** F27.04: makes [server] the current one. The config change reconnects; its chats and settings come from it. */
+    suspend fun switchTo(server: com.karga.android.net.PairedServer) {
+        configStore.save(server.host, server.port, server.deviceName, profile = server.profile)
+    }
+
+    /**
+     * F27.03: revokes this phone's key on [server] and forgets it here. Unpairing the current server moves to the
+     * next paired one, or back to pairing when it was the last. False when the server did not confirm.
+     */
+    suspend fun unpairThisPhone(server: com.karga.android.net.PairedServer): Boolean {
+        if (!devicesHttp.unpairSelf(server.asConfig())) return false
+        pairedServers.forget(server)
+        val current = configStore.current()
+        if (current != null && current.host == server.host && current.port == server.port) {
+            val next = pairedServers.servers.first().firstOrNull()
+            if (next != null) {
+                switchTo(next)
+            } else {
+                _clients.value?.let { statusWatchers.release(it); it.stop() }
+                _clients.value = null
+                activeConfig = null
+                configStore.clear()
+            }
+        }
+        return true
+    }
+
+    /** K44: the server's notification choice and its test wake — `GET|POST /v1/notifications[/test]`. */
+    private val notificationsHttp = com.karga.android.net.NotificationsHttp(
+        config = { activeConfig ?: ConnectionConfig() },
+        key = key,
+        fetchChallenge = challenges.rest,
+    )
+
+    /** B1: Telegram's Stop-notice copy from the INSTALLED Hermes — `GET /v1/locale/stop-notice`
+     *  from the sidecar, like B0's stt-config, so the strings follow Hermes
+     *  updates. Bundled copy until the server answers; transport failures
+     *  keep the last good value. */
+    private val stopNoticeHttp = com.karga.android.net.StopNoticeHttp(
+        config = { activeConfig ?: ConnectionConfig() },
+        key = key,
+        fetchChallenge = challenges.rest,
+    )
+
+    /** C1: Telegram's command menu from the INSTALLED Hermes — `GET /v1/commands/menu`,
+     *  built by Hermes' own telegram_menu_commands in the sidecar. Handed to the
+     *  conversation ViewModel; a failed fetch leaves the catalog menu in place. */
+    val telegramMenu: com.karga.android.domain.TelegramMenuSource =
+        com.karga.android.net.CommandsMenuHttp(
+            config = { activeConfig ?: ConnectionConfig() },
+            key = key,
+            fetchChallenge = challenges.rest,
+        )
+
+    /**
+     * C3: the command menu, runtime-scoped — cached on disk, refreshed on config /
+     * online transitions / stale foreground, forced after /update, never silently
+     * empty. ViewModels only render its snapshot; no fetch lives in a session.
+     */
+    val commandMenu = com.karga.android.net.CommandMenuRepository(
+        scope = scope,
+        source = telegramMenu,
+        store = com.karga.android.net.FileCommandMenuStore.fromContext(appContext),
+        log = { android.util.Log.i(TAG, it) },
+    ).also { repo ->
+        // a stale (> 5 min) or missing snapshot refreshes when V comes back
+        foregroundTracker.onForegroundGained { repo.noteForeground() }
+        // every client-online transition (applyConfig, reconnect) is a fetch moment
+        scope.launch {
+            _clients.collect { if (it != null) repo.noteOnline() }
+        }
+    }
+
+    /**
+     * E1 — the cron channel (the canonical `Bot Chat` session): adopt-or-create on
+     * every Online transport, kept resumed beside the chat V is viewing, deliveries
+     * routed to store/unread/banner/notification. D2 and the ViewModel consume it.
+     * The poster resolves through the coordinator the Application installs right
+     * after construction (nullable = still-unset is fine: deliveries before then
+     * re-route on the next bind).
+     */
+    val cronChannel: com.karga.android.net.CronChannelController =
+        com.karga.android.net.CronChannelController(
+            scope = scope,
+            gateway = { _clients.value?.let { client -> com.karga.android.net.GatewayCronGateway(client) } },
+            history = com.karga.android.net.DataStoreChatHistoryStore.fromContext(appContext),
+            profile = { gatewayProfile.value },
+            poster = { notice -> notificationCoordinator?.postCronDelivery(notice) },
+            appInForeground = { foregroundTracker.isForeground },
+            log = { android.util.Log.i(TAG, it) },
+        ).also { controller ->
+            // E2: the foreground transition re-checks the stored transcript immediately —
+            // CLI-fallback deliveries that landed while V was away surface on return.
+            foregroundTracker.onForegroundGained { controller.onAppForegrounded() }
+            scope.launch {
+                // E1 one-time migration: purge the local history cache (kept: pairing,
+                // device key, STT config, settings) BEFORE anything reads it back.
+                runCatching {
+                    com.karga.android.net.HistoryCleanup.runOnce(
+                        history = com.karga.android.net.DataStoreChatHistoryStore.fromContext(appContext),
+                        sessionStore = com.karga.android.net.DataStoreSessionStore.fromContext(appContext),
+                        // V1: the sent-image folder dies with the history rows it belongs to
+                        images = com.karga.android.net.FileSentImageStore.fromContext(appContext),
+                        log = { android.util.Log.i(TAG, it) },
+                    )
+                }
+                controller.attach(_clients)
+            }
+        }
+
+    /** The Stop-notice strings the conversation renders (BUNDLED until the server answers). */
+    val stopNotices = kotlinx.coroutines.flow.MutableStateFlow(com.karga.android.domain.StopNotice.Strings.BUNDLED)
+
+    /** The base64 ed25519 public key pasted into `karga pair <name>`. */
+    val devicePublicKey: String get() = key.publicKeyBase64
+
+    /** The signer itself — QR pairing signs locally (A13). */
+    val deviceSigner: DeviceKeySigner get() = key
+
+    /** Short sha256 fingerprint of the raw pubkey, grouped for eyeball comparison. */
+    val deviceFingerprint: String
+        get() {
+            val pub = key.publicKeyBase64
+            if (pub.isBlank()) return "UNAVAILABLE"
+            return MessageDigest.getInstance("SHA-256")
+                .digest(java.util.Base64.getDecoder().decode(pub))
+                .take(8)
+                .joinToString("") { "%02X".format(it) }
+                .chunked(4)
+                .joinToString(" ")
+        }
+
+    /** Signs a pairing nonce exactly like the handshake domain: "karga-hs1" || nonce. */
+    fun signPairingNonce(nonce: String): String =
+        java.util.Base64.getEncoder().encodeToString(
+            key.sign(("karga-hs1" + nonce.trim()).encodeToByteArray()),
+        )
+
+    /** Gateway profile for session.create (identity ask): the profile
+     *  carries soul/memories/skills. Live from the config store so pairing
+     *  can retarget it without a restart. */
+    val gatewayProfile: kotlinx.coroutines.flow.StateFlow<String> =
+        kotlinx.coroutines.flow.MutableStateFlow(
+            com.karga.android.net.ConnectionConfig.DEFAULT_GATEWAY_PROFILE,
+        ).also { latest ->
+            scope.launch { configStore.profile.collect { latest.value = it } }
+        }
+
+    val voice: com.karga.android.stt.SttController by lazy {
+        val latestStt = kotlinx.coroutines.flow.MutableStateFlow(com.karga.android.net.SttSettings())
+        scope.launch { configStore.stt.collect { latestStt.value = it } }
+        // R5a: capture failures (read errors, handler catches) reach the
+        // controller as errors → visible Failed state, never a crash
+        val micCapture = com.karga.android.audio.AudioRecordCapture(appContext, scope)
+        com.karga.android.stt.SttController(
+            capture = micCapture,
+            // A6b: per-utterance engine selection — HttpSttEngine against
+            // the B9 contract when configured. B0: unconfigured is an error
+            // state, never a silent stub; readiness drives mic availability.
+            engine = com.karga.android.stt.SettingsBackedEngine { latestStt.value },
+            scope = scope,
+            hasMicrophonePermission = {
+                appContext.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == android.content.pm.PackageManager.PERMISSION_GRANTED
+            },
+            engineReadiness = latestStt.map { it.isEnabled },
+            captureErrors = micCapture.errors,
+        )
+    }
+
+    /** The Karga chat host (todo #82): the real speech controller and the stored speech settings. */
+    internal val karga: com.karga.android.ui.karga.chat.KargaLiveChat by lazy {
+        val latestStt = kotlinx.coroutines.flow.MutableStateFlow(com.karga.android.net.SttSettings())
+        scope.launch { configStore.stt.collect { latestStt.value = it } }
+        com.karga.android.ui.karga.chat.KargaLiveChat(
+            scope = scope,
+            voice = voice,
+            settings = { latestStt.value },
+            port = com.karga.android.ui.karga.chat.GatewayChatPort(
+                clients = _clients,
+                sessions = com.karga.android.net.DataStoreSessionStore.fromContext(appContext),
+                readMemory = { hermesActionsHttp.readMemory() },
+                pins = com.karga.android.net.ChatPinsHttp(config = { activeConfig ?: ConnectionConfig() }, key = key),
+                scope = scope,
+            ),
+        )
+    }
+
+    /** The demo (K58): the same chat screens over a ready-made conversation, with no server. Built the first time it is entered. */
+    internal val demo: com.karga.android.ui.karga.demo.DemoChat by lazy {
+        com.karga.android.ui.karga.demo.DemoChat(scope = scope, voice = voice, cacheDir = appContext.cacheDir)
+    }
+
+    // ── N14 (R4c): push-wake — delivery mode, register, the hold machine ──
+
+    /** The wake/hold machine (R4c §1) — pure; the matrix is JVM-proven (PushWakeMachineTest). */
+    private val wakeMachine = com.karga.android.notify.PushWakeMachine()
+
+    /** N14.1 (R4f §5): the content-free push log — last 50 wake events, survives process death. */
+    val pushLog: com.karga.android.notify.PushLogStore =
+        com.karga.android.notify.FilePushLogStore(java.io.File(appContext.filesDir, "push-log.tsv"))
+
+    /** N14.2: per-session high-water marks — what a wake's `session.list` compares against. */
+    private val wakeMarks: com.karga.android.notify.WakeMarksStore =
+        com.karga.android.notify.SharedPrefsWakeMarksStore(appContext)
+
+    /** N14.2: the most recent wake's trigger — the generic notice logs its reason with it. */
+    private var lastWakeTrigger: com.karga.android.notify.WakeTrigger? = null
+
+    /** N14.2: how the last digest ended — the §5b generic notice's push-log entry says why. */
+    private var lastDigestNote: String = "digest not run"
+
+    /** N14: signed `/v1/push/register|unregister` over the `?for=push` nonce pool (contract §2). */
+    private val pushHttp = com.karga.android.net.PushRegisterHttp(
+        config = { activeConfig ?: ConnectionConfig() },
+        key = key,
+    )
+
+    /** N14: token bootstrap → register on every Online until a 200 → Settings mode + fallback scheduling. */
+    val pushController = com.karga.android.net.PushController(
+        scope = scope,
+        store = com.karga.android.net.SharedPrefsPushTokenStore(appContext),
+        bootstrap = com.karga.android.notify.AndroidFirebaseBootstrap(),
+        http = { if (activeConfig?.isConfigured == true) pushHttp else null },
+        fallbackScheduler = { schedule ->
+            if (schedule) com.karga.android.net.FallbackSync.schedule(appContext)
+            else com.karga.android.net.FallbackSync.cancel(appContext)
+        },
+        log = { android.util.Log.i(TAG, it) },
+        // K44: a Time-based server's own interval, or no periodic check.
+        periodicScheduler = { minutes ->
+            if (minutes == null) com.karga.android.net.FallbackSync.cancel(appContext)
+            else com.karga.android.net.FallbackSync.schedule(appContext, minutes)
+        },
+    )
+
+    /** What the Settings "Delivery" row shows: Push / Fallback + reason — visible, never silent. */
+    val delivery: kotlinx.coroutines.flow.StateFlow<com.karga.android.net.DeliveryMode>
+        get() = pushController.mode
+
+    /** K44: the paired server's notification choice as last answered; null until it answers. */
+    val serverNotifications: kotlinx.coroutines.flow.StateFlow<com.karga.android.net.ServerNotifications?>
+        get() = pushController.server
+
+    /** K44: how many test wakes (F30.16) this process has received. */
+    private val _testNotifications = MutableStateFlow(0L)
+    val testNotifications: StateFlow<Long> = _testNotifications.asStateFlow()
+
+    /** K44 (F30.16): the server's test wake reached this phone. */
+    fun onTestNotification() {
+        _testNotifications.value = _testNotifications.value + 1L
+    }
+
+    /** K44 (F30.15): asks the server for one test wake. Its "accepted" is Google taking it, never this phone's receipt. */
+    suspend fun sendTestNotification(): com.karga.android.net.NotificationsHttp.TestResult = try {
+        notificationsHttp.sendTest()
+    } catch (e: Exception) {
+        com.karga.android.net.NotificationsHttp.TestResult.Refused(0, e.message ?: "")
+    }
+
+    /** K44 (F30.14): the phone asks its server to register it again. */
+    fun registerThisPhoneAgain() = pushController.registerAgain()
+
+    /** R4c §5/§7: teardown countdown (grace end / ceiling / must-post) while a hold runs. */
+    private var holdCheckJob: Job? = null
+
+    // ── PF3-2 (docs/briefs/PF3-2-quiet-tick.md): the quiet tick ──
+
+    /** True while a quiet-eligible wake's connect/digest is in flight — syncConnectRest's stt leg defers to the settle. */
+    @Volatile private var quietWakeInFlight = false
+
+    /** True when the quiet wake's own Online transition fired (only then may the settle fetch stt — today fetches ride Online transitions only). */
+    @Volatile private var quietWakeOnlineSeen = false
+
+    /**
+     * PF3-2: the quiet window for stt-config on clean fallback ticks — the
+     * stop-notice TTL pattern ([com.karga.android.net.FetchTtl]). Foreground
+     * and doorbell connects NEVER consult it (stt-config runs on every Online
+     * there, exactly as before); a clean tick inside the window pays nothing,
+     * an expired one re-pays, and any definitive fetch (either path) re-arms it.
+     */
+    private val sttQuietTtl = com.karga.android.net.FetchTtl(
+        ttlMs = com.karga.android.notify.QuietTickPolicy.STT_QUIET_TTL_MS,
+    )
+
+    /** PF3-2: how a wake's digest ended — drives the quiet settle ([settleQuietStt]). */
+    private enum class QuietDigestOutcome { CLEAN, FOREIGN, NOTIFIED, FAILED }
+
+    /** PF3-2: the digest's answer to the quiet lane — the outcome plus the shared cron row from its ONE listing. */
+    private data class WakeDigestRun(
+        val outcome: QuietDigestOutcome,
+        val cronRow: com.karga.android.net.CronWatchRow?,
+    )
+
+    init {
+        // K44: the server's last answer is read first (in the Online collector
+        // below); its choice decides what starts here. N14's build-time
+        // Firebase init, token fetch and fallback schedule apply only while
+        // no server has answered.
+        // The hold machine's feeds: turns (message.start..terminal), prompts,
+        // and Online transitions (register per contract §2.2 (a)).
+        scope.launch {
+            _clients.flatMapLatest { it?.events ?: emptyFlow() }.collect { frame ->
+                val sid = frame.frame.params.sessionId
+                when (frame.frame.params.type) {
+                    GatewayEvents.MESSAGE_START -> wakeMachine.onTurnStart(sid)
+                    GatewayEvents.MESSAGE_COMPLETE -> {
+                        wakeMachine.onTurnTerminal(sid)
+                        wakeMachine.onNotified() // §5b: the replay produced a notification
+                    }
+                    GatewayEvents.ERROR -> wakeMachine.onTurnTerminal(sid)
+                    else -> Unit
+                }
+                onHoldStateChanged()
+            }
+        }
+        scope.launch {
+            _clients.flatMapLatest { it?.prompts ?: emptyFlow() }.collect { prompt ->
+                when (prompt) {
+                    is AgentPrompt.Active -> {
+                        wakeMachine.onPromptOpened()
+                        wakeMachine.onNotified()
+                    }
+                    is AgentPrompt.Cancelled -> wakeMachine.onPromptClosed()
+                }
+                onHoldStateChanged()
+            }
+        }
+        scope.launch {
+            pushController.bootstrap(appContext, configStore.notifications.first())
+            _clients.flatMapLatest { it?.status ?: emptyFlow() }.collect { status ->
+                if (status is TransportStatus.Online) pushController.onGatewayOnline()
+            }
+        }
+        // K44 (F30.14): a read that raced the first registration can say "not registered"; read again once accepted.
+        scope.launch { pushController.registered.collect { if (pushController.server.value != null) fetchNotifications() } }
+        // unpair → best-effort unregister (contract §2.3)
+        scope.launch {
+            configStore.config.collect { if (it == null) pushController.onUnpaired() }
+        }
+        // R4c §1 row 1: foreground always has its socket; a parked client returns now.
+        foregroundTracker.onForegroundGained {
+            wakeMachine.onForegroundGained()
+            holdCheckJob?.cancel()
+            if (_clients.value == null) {
+                scope.launch {
+                    val config = activeConfig ?: configStore.current() ?: return@launch
+                    applyConfig(config)
+                }
+            }
+        }
+    }
+
+    /** Applies a saved config (idempotent for the same values); starts the client.
+     *  N16 P4 (R4e C4): [force] bypasses the same-config early return — the
+     *  HALTED chip's Retry rebuilds the client for real. */
+    fun applyConfig(config: ConnectionConfig, force: Boolean = false) {
+        if (!config.isConfigured) return
+        if (!force && config == activeConfig && _clients.value != null) return
+        // PF3-4: the replaced client's status collectors end with it — a
+        // stopped StateFlow never completes a collector on its own.
+        _clients.value?.let { statusWatchers.release(it) }
+        _clients.value?.stop()
+        // FX1-8: a fresh timing per client build — transport phases
+        // (challenge/upgrade) and client phases (ready/online) feed one line.
+        connectTiming = com.karga.android.net.ConnectTiming()
+        connectAwaitingPaint = false
+        connectPainted = false
+        val transport = OkHttpTransport(config, key, challenges.handshake, onPhase = connectTiming::mark)
+        val client = GatewayClient(
+            transport = transport,
+            watermarks = DataStoreWatermarks.fromContext(appContext),
+            config = config,
+            scope = scope,
+            // N8: quiet background — network-aware reconnect (P3) and
+            // foreground-aware heartbeat/backoff (P1), both fed by the
+            // existing ForegroundTracker (no second lifecycle observer).
+            network = networkMonitor,
+            isForeground = { foregroundTracker.isForeground },
+            onForegroundGained = foregroundTracker::onForegroundGained,
+            onPhase = connectTiming::mark,
+        )
+        activeConfig = config
+        // C3: the runtime now has a config — the menu route is fetchable
+        commandMenu.noteConfigured()
+        client.start()
+        _clients.value = client
+        syncConnectRest(client)
+        // FX1-8 + X1-D: arm the VxConnect line. It logs a line at every milestone
+        // that adds something — online, cache paint, seed paint — and one when a
+        // connect dies before painting (HQ10-08: an unpainted connect was silent).
+        connectTiming.anchor("tap", tapElapsedMs())
+        statusWatchers.watch(client) { status ->
+            when {
+                status is com.karga.android.net.TransportStatus.Online -> {
+                    logConnect("online")
+                    com.karga.android.net.FallbackHalt.mark(appContext, halted = false)
+                }
+                status is com.karga.android.net.TransportStatus.Connecting -> {
+                    endConnectLine("retry") // a previous attempt ended without painting
+                    connectTiming.reset()
+                    connectTiming.anchor("tap", tapElapsedMs())
+                }
+                status is com.karga.android.net.TransportStatus.Halted -> {
+                    endConnectLine("halted")
+                    com.karga.android.net.FallbackHalt.mark(appContext, halted = true)
+                }
+                status is com.karga.android.net.TransportStatus.Stopped -> endConnectLine("stopped")
+            }
+        }
+    }
+
+    /** N16 P4 (R4e C4): HALT revival — rebuild the client from the active
+     *  config, bypassing the same-config early return. HALT is terminal and
+     *  kick-blind by design; only this explicit retry starts it again. */
+    fun retryConnection() {
+        val config = activeConfig ?: return
+        applyConfig(config, force = true)
+    }
+
+    /**
+     * N16 P3 (R4e C2): the client starts the moment a usable config exists
+     * — no UI, no composition. N14 (R4c §1) gates it: a backgrounded idle
+     * process parks instead — the foreground transition or a wake starts
+     * the client when delivery actually needs the socket.
+     */
+    fun startWhenConfigured() {
+        // Flow 27: every configured server joins the paired list, including the one paired before the list existed.
+        scope.launch {
+            kotlinx.coroutines.flow.combine(configStore.config, configStore.profile) { c, p -> c?.let { it to p } }
+                .collect { pair ->
+                    val (c, p) = pair ?: return@collect
+                    pairedServers.remember(com.karga.android.net.PairedServer(c.host, c.port, c.deviceName, p))
+                }
+        }
+        scope.launch {
+            launchClientWhenConfigured(configStore.config, ::applyConfig) {
+                foregroundTracker.isForeground ||
+                    wakeMachine.evaluate() != com.karga.android.notify.HoldDecision.Release
+            }
+        }
+    }
+
+    /**
+     * FX1-4 (AUD1 F5): stop-notice strings TTL — locale text cannot change
+     * between reconnects; one fetch per window heals locale updates without
+     * re-paying challenge+GET on every Online (41 sessions/day in the journal).
+     */
+    private val stopNoticeTtl = com.karga.android.net.FetchTtl(ttlMs = 5 * 60_000L)
+
+    /**
+     * PF1-3b: the stop-notice validator — held IN MEMORY beside the body it
+     * validates (`stopNotices`), per PROTOCOL.md's "store the body together
+     * with its ETag". A disk ETag without the disk strings it names would be
+     * a validator for a representation we do not hold: after process death
+     * the first fetch goes out bare (a 200, exactly today) and re-pairs body
+     * and tag. A 404 clears it; a 200 replaces it.
+     */
+    @Volatile private var stopNoticeEtag: String? = null
+
+    /**
+     * FX1-4 (AUD1 F5): the connect-time REST pulls (stt-config, stop-notice,
+     * command menu) run CONCURRENTLY off the UI path, each self-gated:
+     * stt-config on every Online (a token rotation heals at the next
+     * reconnect — B0), stop-notice and menu TTL-gated. The old shape paid
+     * 3 challenge+GET round trips per connect, serialized behind per-client
+     * collectors; the challenge burst is shared with the WS handshake.
+     *
+     * PF3-2: on a quiet-eligible wake (fallback tick / service restart) the
+     * stt-config leg is DEFERRED past the digest — a clean tick inside the
+     * quiet window pays nothing for it, everything else pays as today via
+     * [settleQuietStt]. Stop-notice and menu keep their own FX1-4/PF1-3
+     * gates at Online on every wake.
+     */
+    private fun syncConnectRest(client: GatewayClient) {
+        statusWatchers.watch(client) { status ->
+            if (status is com.karga.android.net.TransportStatus.Online) {
+                    val quiet = quietWakeInFlight // PF3-2
+                    if (quiet) quietWakeOnlineSeen = true
+                    // X1-B: pay for this burst from the connect's own challenge moment —
+                    // the nonces these three are about to spend are minted here, once,
+                    // off the critical path, instead of one GET /challenge per request.
+                    activeConfig?.let { cfg ->
+                        val due = (if (quiet) 0 else 2) + // stt-config and notifications: deferred on a quiet wake, else every Online
+                            (if (stopNoticeTtl.shouldFetch()) 1 else 0) +
+                            (if (commandMenu.onlineDue()) 1 else 0)
+                        challenges.prefetch(cfg.challengeUrl, due)
+                    }
+                    if (!quiet) {
+                        scope.launch { fetchSttConfig() }
+                        scope.launch { fetchNotifications() }
+                    }
+                    scope.launch {
+                        if (!stopNoticeTtl.shouldFetch()) return@launch
+                        try {
+                            when (
+                                val fetched = stopNoticeHttp.fetchValidated(stopNoticeEtag)
+                            ) {
+                                is com.karga.android.net.StopNoticeFetch.NotModified -> {
+                                    // PF1-3b: the held strings are current — keep them
+                                    // (no re-parse, no state churn); the window is served.
+                                    stopNoticeTtl.markFetched()
+                                    android.util.Log.i(TAG, "stop-notice not modified (304) — keeping current strings")
+                                }
+                                is com.karga.android.net.StopNoticeFetch.Fresh -> {
+                                    if (fetched.strings != null) {
+                                        stopNotices.value = fetched.strings
+                                        stopNoticeEtag = fetched.etag
+                                        stopNoticeTtl.markFetched()
+                                        android.util.Log.i(TAG, "stop-notice strings stored from server")
+                                    } else {
+                                        // 404: the validator no longer names anything
+                                        stopNoticeEtag = null
+                                    }
+                                }
+                            }
+                        } catch (e: Exception) {
+                            android.util.Log.w(TAG, "stop-notice fetch failed: ${e.message}")
+                        }
+                    }
+                    scope.launch { commandMenu.noteOnline() }
+            }
+        }
+    }
+
+    /**
+     * B0's stt-config fetch-and-store, shared by the unconditional Online leg
+     * and the PF3-2 quiet settle. A definitive server answer (config, or STT
+     * off) closes the quiet window; a transport failure never does —
+     * [com.karga.android.net.FetchTtl]'s own rule, so the next chance retries.
+     */
+    private suspend fun fetchSttConfig() {
+        try {
+            val fetched = sttConfigHttp.fetch()
+            if (fetched != null) {
+                configStore.saveServerStt(fetched.baseUrl, fetched.token)
+                sttQuietTtl.markFetched()
+                android.util.Log.i(TAG, "stt config stored from server")
+            } else {
+                configStore.clearServerStt()
+                sttQuietTtl.markFetched() // STT-off is a definitive answer, not a failure
+                android.util.Log.i(TAG, "stt disabled server-side; cleared stored config")
+            }
+        } catch (e: Exception) {
+            android.util.Log.w(TAG, "stt config fetch failed: ${e.message}")
+        }
+    }
+
+    /**
+     * F25.02 "Check again": asks the server for its dictation config now, instead of on the next connect.
+     * True when this phone can dictate afterwards.
+     */
+    suspend fun recheckDictation(): Boolean {
+        fetchSttConfig()
+        return configStore.stt.first().isEnabled
+    }
+
+    /**
+     * K44: the server's notification choice, read on every Online. A server
+     * without the route (404) keeps the delivery it had; a failed read keeps
+     * the last answer. Only the mode and the Instant status reach the log.
+     */
+    private suspend fun fetchNotifications() {
+        try {
+            val answer = notificationsHttp.fetch() ?: return
+            configStore.saveServerNotifications(answer)
+            pushController.onServerNotifications(answer)
+            android.util.Log.i(
+                TAG,
+                "notifications from server: ${answer.mode}" + (answer.instant?.let { " · ${it.status}" } ?: ""),
+            )
+        } catch (e: Exception) {
+            android.util.Log.w(TAG, "notifications fetch failed: ${e.message}")
+        }
+    }
+
+    /**
+     * PF3-2 — the quiet wake's stt settle, after its digest ran: a clean tick
+     * serves the window from the last fetch; a wake that found something (or
+     * a failed digest, whose Online-time fetch would have run today) pays the
+     * fetch regardless, through the broker's lease lane (the quiet connect
+     * prefetched no stt nonce — a lease miss mints its own, spaced).
+     */
+    private fun settleQuietStt(outcome: QuietDigestOutcome) {
+        val foundSomething = outcome == QuietDigestOutcome.NOTIFIED || outcome == QuietDigestOutcome.FAILED
+        if (!com.karga.android.notify.QuietTickPolicy.sttSettleFetchDue(quietWakeOnlineSeen, foundSomething, sttQuietTtl)) {
+            if (quietWakeOnlineSeen) {
+                android.util.Log.i(TAG, "PF3-2 quiet tick: stt-config served from the last fetch (window ${com.karga.android.notify.QuietTickPolicy.STT_QUIET_TTL_MS / 60_000} min)")
+            }
+            return
+        }
+        scope.launch { fetchSttConfig() }
+    }
+
+    /**
+     * N14 (R4c §1): called from MainActivity.onStop at the backgrounding edge —
+     * evaluates the background hold and PARKS the client when nothing is
+     * running (row 2: no socket, no FGS, no timers). Returns whether the FGS
+     * should start (rows 3/4: a live turn, or a wake's fetch window).
+     */
+    fun shouldHoldForeground(): Boolean {
+        wakeMachine.onBackgrounded()
+        return when (val decision = wakeMachine.evaluate()) {
+            is com.karga.android.notify.HoldDecision.Hold -> {
+                scheduleHoldCheck()
+                true
+            }
+            com.karga.android.notify.HoldDecision.Release -> {
+                parkClient()
+                false
+            }
+        }
+    }
+
+    /**
+     * N14 (R4c §5): the wake path entry — the FCM doorbell, the D fallback's
+     * 15-min tick, or a sticky service restart. N14.1 (R4f M1): foreground is
+     * the LIFECYCLE FACT (the started-activity tracker) passed at the moment
+     * of the wake — never machine state — so a process born without a started
+     * activity (push cold start, fallback worker, service restart) WAKES.
+     * Then: FGS start (the high-priority-FCM / WorkManager background-start
+     * exemptions), connect (the client's own connect sequence — epoch check,
+     * `session.events.since` replay per stored watermarks, outbox flush), kick
+     * the cron watch, arm the teardown countdowns. Every wake-path exit
+     * writes a content-free push-log entry (N14.1: never silent again).
+     */
+    fun onPushWake(trigger: com.karga.android.notify.WakeTrigger) {
+        // The server refused this phone and the connection halted: the periodic fallback must not reconnect
+        // it every 15 min (each attempt wakes the radio). Opening the app still connects.
+        if (com.karga.android.net.FallbackPolicy.skipsWake(trigger, com.karga.android.net.FallbackHalt.isHalted(appContext))) {
+            logWake(trigger, "ignored", "halted: open Karga to reconnect")
+            return
+        }
+        lastWakeTrigger = trigger
+        val opened: com.karga.android.notify.WakeOutcome.Opened
+        when (val outcome = wakeMachine.onWake(trigger, foregroundTracker.isForeground)) {
+            is com.karga.android.notify.WakeOutcome.Opened -> {
+                android.util.Log.i(TAG, "N14 wake (${trigger.name.lowercase()}): ${outcome.reason}")
+                opened = outcome
+            }
+            is com.karga.android.notify.WakeOutcome.Ignored -> {
+                logWake(trigger, "ignored", outcome.reason)
+                return
+            }
+        }
+        runCatching { com.karga.android.service.ConnectionForegroundService.start(appContext) }
+            .onFailure {
+                android.util.Log.w(TAG, "N14 FGS start rejected: ${it.message}")
+                logWake(trigger, "fgs-rejected", it.javaClass.simpleName)
+            }
+        // PF3-2: fallback-class wakes take the quiet lane — a nothing-new tick
+        // serves stt-config from its window and stands the cron watch down on
+        // the digest's own listing; doorbell wakes always pay today's full path.
+        val quiet = com.karga.android.notify.QuietTickPolicy.eligible(trigger)
+        scope.launch {
+            var run = WakeDigestRun(QuietDigestOutcome.FAILED, null)
+            if (quiet) {
+                quietWakeInFlight = true
+                quietWakeOnlineSeen = false
+                cronChannel.beginQuietWake() // the Online kick is held until the digest decides
+            }
+            try {
+                ensureClientForWake(trigger)
+                run = runWakeDigest(trigger)
+                if (!quiet) cronChannel.onWake()
+            } finally {
+                if (quiet) {
+                    quietWakeInFlight = false // a racing reconnect's Online kicks normally from here on
+                    cronChannel.endQuietWake(run.cronRow)
+                    settleQuietStt(run.outcome)
+                }
+                scheduleHoldCheck()
+            }
+        }
+    }
+
+    /** `FirebaseMessagingService.onNewToken` → store + register (contract §2.2 (b)). */
+    fun onPushToken(token: String) {
+        pushController.onToken(token)
+    }
+
+    /** N14: the FGS started while nothing holds — a sticky system restart: fetch once, then park. */
+    fun onServiceStarted() {
+        if (foregroundTracker.isForeground) return
+        if (wakeMachine.evaluate() == com.karga.android.notify.HoldDecision.Release) {
+            android.util.Log.i(TAG, "N14: service started with no hold — treating as a wake")
+            onPushWake(com.karga.android.notify.WakeTrigger.SERVICE_RESTART)
+        }
+    }
+
+    /** A live/Online or Connecting client serves the wake; anything else rebuilds for an immediate attempt. */
+    private suspend fun ensureClientForWake(trigger: com.karga.android.notify.WakeTrigger) {
+        val client = _clients.value
+        if (client != null) {
+            when (client.status.value) {
+                is TransportStatus.Online, is TransportStatus.Connecting -> return
+                else -> Unit // WaitingToRetry / Halted / Stopped / Idle: rebuild now
+            }
+        }
+        val config = activeConfig ?: configStore.current() ?: run {
+            logWake(trigger, "no-config", "no paired config to connect with")
+            return
+        }
+        applyConfig(config, force = client != null)
+    }
+
+    /** N14.2: a wake-message notification tap lands here (MainActivity routes the
+     *  extra) — the conversation opens that chat on the cron lane's open rails. */
+    fun requestOpenWakeSession(storedId: String) = cronChannel.requestOpen(storedId)
+
+    /**
+     * N14.2: on a wake, find what is NEW — `session.list` vs the stored
+     * high-water marks; for every chat that grew (or was never seen with
+     * messages), fetch the tail (`session.resume`) and post a per-chat
+     * message notification: chat title + the latest assistant reply, tap
+     * opens that chat. N14.3 (V's 8 Oct decision): only `source=karga`
+     * chats notify — foreign growth advances its mark silently. Marks are
+     * adopted either way, so the next wake never re-notifies. Nothing new /
+     * fetch failure → the §5b generic notice stays armed, and its push-log
+     * entry says why. The cron/Bot Chat lane is excluded here — its
+     * deliveries post on its own channel, as ever.
+     *
+     * PF3-2: the listing is taken with `include_hidden` — canonical chats are
+     * ALWAYS hidden, so this one listing also feeds the cron watch's quiet
+     * stand-down ([WakeDigestRun.cronRow]) instead of a second exact-title
+     * lookup per wake; the cron row itself is excluded from news by title
+     * (the bind may still be racing on a cold-process wake), and its mark
+     * advances silently like any other row's.
+     */
+    private suspend fun runWakeDigest(trigger: com.karga.android.notify.WakeTrigger): WakeDigestRun {
+        val client = _clients.value ?: return WakeDigestRun(QuietDigestOutcome.FAILED, null)
+        val online = withTimeoutOrNull(15_000) {
+            client.status.first { it is TransportStatus.Online }
+        }
+        if (online == null) {
+            lastDigestNote = "not online within 15 s"
+            logWake(trigger, "digest-failed", lastDigestNote)
+            return WakeDigestRun(QuietDigestOutcome.FAILED, null)
+        }
+        val rows = runCatching {
+            client.sessionList(SessionListParams(includeHidden = true)).sessions
+        }.getOrNull()
+        if (rows == null) {
+            lastDigestNote = "session.list failed"
+            logWake(trigger, "digest-failed", lastDigestNote)
+            return WakeDigestRun(QuietDigestOutcome.FAILED, null)
+        }
+        val cronRow = com.karga.android.net.CronChannelPolicy.cronRowOf(rows)
+        val cronStored = cronChannel.cronStoredId.value
+        val cronTitleIds = rows.filter { it.title == com.karga.android.net.CRON_CHANNEL_TITLE }.map { it.id }.toSet()
+        val digest = com.karga.android.notify.WakeDigest.changed(wakeMarks.snapshot(), rows)
+        // E1: the cron lane owns its own notifications (PF3-2: by title too — the
+        // bind may still be racing on a cold-process wake, cronStored alone is not enough)
+        val news = digest.news.filterNot { it.storedId == cronStored || it.storedId in cronTitleIds }
+        if (news.isEmpty() && digest.skipped.isEmpty()) {
+            wakeMarks.setAll(rows.associate { it.id to it.messageCount }) // baseline / no-growth adopt
+            lastDigestNote = if (rows.isEmpty()) "session.list returned nothing" else "no chat grew since the last wake"
+            logWake(trigger, "nothing-new", lastDigestNote)
+            return WakeDigestRun(QuietDigestOutcome.CLEAN, cronRow)
+        }
+        if (news.isEmpty()) {
+            // N14.3: the growth was ALL non-karga — silent by design (V already
+            // heard on Telegram/CLI); the §5b window is served so no generic noise.
+            wakeMarks.setAll(rows.associate { it.id to it.messageCount }) // foreign marks advance too — no later burst
+            wakeMachine.onNotified()
+            lastDigestNote = digest.skipped.joinToString(", ") { "${it.storedId} (${it.reason})" }
+            logWake(trigger, "skipped-foreign", lastDigestNote)
+            return WakeDigestRun(QuietDigestOutcome.FOREIGN, cronRow)
+        }
+        val notified = mutableListOf<String>()
+        val skipped = digest.skipped.toMutableList()
+        for (n in news) {
+            if (notificationCoordinator?.hasPostedMessageFor(n.storedId) == true) {
+                wakeMachine.onNotified() // the socket replay already notified this chat — no double
+                notified += n.storedId
+                continue
+            }
+            val tail = runCatching {
+                client.sessionResume(
+                    com.karga.android.contract.generated.SessionResumeParams(
+                        sessionId = n.storedId,
+                        source = "karga",
+                    ),
+                ).messages
+            }.getOrNull()
+            val reply = tail?.let { com.karga.android.notify.WakeDigest.replyOf(it) }
+            if (reply.isNullOrBlank()) {
+                skipped += com.karga.android.notify.WakeSkip(n.storedId, "no assistant reply text")
+                continue
+            }
+            notificationCoordinator?.postWakeMessage(n.storedId, n.displayTitle, reply)
+            wakeMachine.onNotified() // §5b: the window is served with real content
+            notified += n.storedId
+        }
+        wakeMarks.setAll(rows.associate { it.id to it.messageCount }) // AFTER posting: a mid-wake death re-notifies, never loses
+        // N14.3: the push log lists EXACTLY the notified ids, and the skipped ids with reasons.
+        val skipLine = if (skipped.isEmpty()) "" else " — skipped: " + skipped.joinToString(", ") { "${it.storedId} (${it.reason})" }
+        lastDigestNote = if (notified.isNotEmpty()) {
+            "notified ${notified.size} chat(s): ${notified.joinToString(",")}$skipLine"
+        } else {
+            "growth found but nothing deliverable$skipLine"
+        }
+        logWake(trigger, if (notified.isNotEmpty()) "notified" else "nothing-new", lastDigestNote)
+        return WakeDigestRun(QuietDigestOutcome.NOTIFIED, cronRow) // found-something class: the quiet settle pays the full fetch
+    }
+
+    /** N14.1 (R4f §5 + PM 8 Oct): every wake decision BOTH logs (Log.i, tag
+     *  ClientRuntime) AND writes the content-free push log — one call, two
+     *  traces; a log failure never breaks the wake. The push-log entry and the
+     *  logcat line carry the same trigger/outcome/reason triple. */
+    private fun logWake(trigger: com.karga.android.notify.WakeTrigger, outcome: String, reason: String) {
+        android.util.Log.i(TAG, "N14.1 wake ${trigger.name.lowercase()}: $outcome — $reason")
+        runCatching {
+            pushLog.append(
+                com.karga.android.notify.PushLogEntry(System.currentTimeMillis(), trigger.name, outcome, reason),
+            )
+        }.onFailure { android.util.Log.w(TAG, "N14.1 push log write failed: ${it.message}") }
+    }
+
+    /** Re-evaluate after a machine mutation; events only flow while holding, so Release here parks (defensive). */
+    private fun onHoldStateChanged() {
+        if (foregroundTracker.isForeground) return
+        when (wakeMachine.evaluate()) {
+            is com.karga.android.notify.HoldDecision.Hold -> scheduleHoldCheck()
+            com.karga.android.notify.HoldDecision.Release -> releaseHold()
+        }
+    }
+
+    private fun releaseHold() {
+        runCatching { com.karga.android.service.ConnectionForegroundService.stop(appContext) }
+        parkClient()
+    }
+
+    private fun scheduleHoldCheck() {
+        holdCheckJob?.cancel()
+        val deadline = wakeMachine.nextDeadline() ?: return
+        holdCheckJob = scope.launch {
+            delay((deadline - System.currentTimeMillis()).coerceAtLeast(0))
+            onHoldDeadline()
+        }
+    }
+
+    private fun onHoldDeadline() {
+        if (foregroundTracker.isForeground) return
+        if (wakeMachine.mustPostDue()) {
+            // R4c §5b: a wake may never end notification-less — the generic
+            // content-free notice stands in when no event produced one.
+            com.karga.android.notify.WakeNotifier.postGeneric(appContext)
+            wakeMachine.onGenericPosted()
+            android.util.Log.i(TAG, "N14 wake: generic notice posted (no event produced a notification)")
+            logWake(lastWakeTrigger ?: com.karga.android.notify.WakeTrigger.DOORBELL, "generic", lastDigestNote)
+        }
+        when (wakeMachine.evaluate()) {
+            is com.karga.android.notify.HoldDecision.Hold -> scheduleHoldCheck()
+            com.karga.android.notify.HoldDecision.Release -> releaseHold()
+        }
+    }
+
+    /** FX1-5 (AUD1 F9): when the client was last parked — a foreground return
+     *  after a park reconnects immediately (fresh client, attempt 0: no
+     *  backoff floor), and the timestamp names how old the cached paint is. */
+    @Volatile var lastParkedAtMs: Long = 0L
+        private set
+
+    /**
+     * FX1-8 (AUD1 instrumentation) + X1-D (HQ10-08): per-connect phase timing.
+     * One `VxConnect` logcat line per milestone — `tap → connect → challenge →
+     * upgrade(socket) → ready → online → paint-cache → paint-seed`, each with its
+     * ms offset from the tap. A connect that dies before anything is on screen
+     * still gets its line, flagged `unpainted=true`: HQ10 could not measure what
+     * never logged. No timers: lines fire on the status/paint events themselves.
+     */
+    private var connectTiming = com.karga.android.net.ConnectTiming()
+
+    /** True from the moment a connect could still paint until it paints or dies. */
+    @Volatile private var connectAwaitingPaint = false
+    @Volatile private var connectPainted = false
+
+    /** When the app last came to the foreground — X1-D's stand-in for the tap. */
+    @Volatile private var lastForegroundAtMs = 0L
+
+    init {
+        foregroundTracker.onForegroundGained { lastForegroundAtMs = android.os.SystemClock.uptimeMillis() }
+    }
+
+    /**
+     * X1-D: how long ago V opened the app, as far as the app can tell — the more
+     * recent of process start and the last foreground transition. On a cold start
+     * they are the same event; on a warm one the foreground wins, which is what
+     * makes `tap` mean the same thing in both.
+     */
+    private fun tapElapsedMs(): Long {
+        val sinceProcess = android.os.SystemClock.uptimeMillis() - android.os.Process.getStartUptimeMillis()
+        val sinceForeground =
+            if (lastForegroundAtMs > 0L) android.os.SystemClock.uptimeMillis() - lastForegroundAtMs else Long.MAX_VALUE
+        return minOf(sinceProcess, sinceForeground)
+    }
+
+    /**
+     * The VM's paint hook (X1-D): `paint-cache` is the saved copy on screen — the
+     * first thing V reads; `paint-seed` is the server's transcript landing.
+     */
+    fun markPaint(phase: String) {
+        connectTiming.mark(phase)
+        connectPainted = true
+        connectAwaitingPaint = false
+        logConnect(phase)
+    }
+
+    /** X1-D: log the connect line when it has something new to say. */
+    private fun logConnect(reason: String) {
+        if (reason == "online") connectAwaitingPaint = true
+        val line = connectTiming.nextLine() ?: return
+        android.util.Log.i(TAG_CONNECT, "[$reason] $line")
+    }
+
+    /** X1-D: a connect ended. If nothing ever painted, say so in the line. */
+    private fun endConnectLine(reason: String) {
+        if (!connectAwaitingPaint) return
+        connectAwaitingPaint = false
+        val line = connectTiming.line()
+        if (line.isBlank()) return
+        android.util.Log.i(TAG_CONNECT, "[$reason] $line" + if (connectPainted) "" else " unpainted=true")
+        connectPainted = false
+    }
+
+    /**
+     * PF3-4 (docs/research/PF3-battery-connection.md): the runtime's two
+     * per-client status collectors (VxConnect line below + the connect-REST
+     * driver in syncConnectRest) are tracked here and released at the two
+     * lifecycle edges — parkClient() and applyConfig's replace — so a parked
+     * or replaced client can never stay reachable through a live collector.
+     */
+    private val statusWatchers = com.karga.android.net.PerClientStatusWatchers(scope)
+
+    /** R4c §1 row 2: background idle — the client stops (terminal), no socket, no timers. */
+    private fun parkClient() {
+        if (foregroundTracker.isForeground) return
+        _clients.value?.let { client ->
+            lastParkedAtMs = System.currentTimeMillis()
+            _clients.value = null
+            statusWatchers.release(client) // PF3-4: no collector outlives its client
+            client.stop()
+            android.util.Log.i(TAG, "N14: background idle — client parked (no socket, no FGS, no timers)")
+        }
+        wakeMachine.onClientParked()
+        holdCheckJob?.cancel()
+    }
+
+    /**
+     * N8 P3: default-network + VPN watcher for the reconnect loop; null when
+     * the platform refuses registration (→ pre-N8 behaviour). Lazy: no
+     * callbacks before the first pairing.
+     */
+    private val networkMonitor: com.karga.android.net.NetworkMonitor? by lazy {
+        com.karga.android.net.AndroidNetworkMonitor.create(appContext)
+    }
+
+    private companion object {
+        const val TAG = "ClientRuntime"
+
+        /** X1-D (HQ10-08): the connect-timing tag the PM greps — `adb logcat -s VxConnect:*`. */
+        const val TAG_CONNECT = "VxConnect"
+    }
+}
+
+/**
+ * N16 P3 (R4e C2): pure collector — the client starts as soon as the store
+ * yields a usable config, with no UI and no composition involved. Kept
+ * top-level so the no-UI start is JVM-provable; the app calls it from
+ * [ClientRuntime.startWhenConfigured]. N14 adds [wanted]: a gate the caller
+ * opens on foreground or wake (R4c §1 row 2 parks the idle background app).
+ */
+suspend fun launchClientWhenConfigured(
+    configs: kotlinx.coroutines.flow.Flow<ConnectionConfig?>,
+    apply: (ConnectionConfig) -> Unit,
+    wanted: () -> Boolean = { true },
+) {
+    configs.collect { c -> if (c != null && c.isConfigured && wanted()) apply(c) }
+}

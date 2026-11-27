@@ -1,0 +1,1 @@
+{"name":"terminal","tool_id":"t2","args":{"command":"adb devices"},"duration_s":0.1,"result":{"error":true,"exit_code":127,"output":"bash: adb: command not found"}}

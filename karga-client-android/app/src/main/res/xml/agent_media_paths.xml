@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- N11.5: the agent-media byte cache (cache/agent-media/) — claimed files
+     handed to the system viewer or the APK installer. -->
+<paths>
+    <cache-path name="agent_media" path="agent-media/" />
+    <!-- todo #128: camera captures for a prompt attachment, in cache/captures/ -->
+    <cache-path name="captures" path="captures/" />
+</paths>

@@ -1,0 +1,33 @@
+//! Shared bridge runtime and modular Karga operator interface.
+//! Legacy wire names and executable behavior deliberately remain compatible.
+mod api;
+mod auth;
+mod branch_retries;
+mod chat_pins;
+mod cli;
+mod compress;
+mod config;
+mod fcm;
+mod identity;
+mod install;
+mod media;
+mod metrics;
+mod notifications;
+mod observer;
+mod pairing;
+mod pairqr;
+mod profile_guard;
+mod proxy;
+mod ratelimit;
+mod runtime;
+mod tailnet;
+mod update;
+
+pub mod devices;
+pub mod dictation;
+pub mod hermes;
+pub mod operator;
+pub mod settings;
+pub mod setup;
+pub mod tui;
+pub use runtime::run_legacy;

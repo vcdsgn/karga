@@ -1,0 +1,1163 @@
+package com.karga.android.net
+
+import com.karga.android.contract.Gateway
+import com.karga.android.contract.GatewayFrame
+import com.karga.android.contract.GatewayJson
+import com.karga.android.contract.GatewayWire
+import com.karga.android.contract.resultAs
+import com.karga.android.contract.generated.ApprovalChoice
+import com.karga.android.contract.generated.ApprovalResult
+import com.karga.android.contract.generated.FileAttachResult
+import com.karga.android.domain.FileAttachPolicy
+import com.karga.android.contract.generated.ClarifyResult
+import com.karga.android.contract.generated.ClientCapabilitiesResult
+import com.karga.android.contract.generated.ConfigGetParams
+import com.karga.android.contract.generated.ConfigGetResult
+import com.karga.android.contract.generated.GatewayEventParams
+import com.karga.android.contract.generated.GatewayEvents
+import com.karga.android.contract.generated.GatewayReadyPayload
+import com.karga.android.contract.generated.PingResult
+import com.karga.android.contract.generated.AttachedImageResult
+import com.karga.android.contract.generated.PromptSubmitResult
+import com.karga.android.contract.generated.RequestCancelPayload
+import com.karga.android.contract.generated.RpcEvent
+import com.karga.android.contract.generated.RpcRequest
+import com.karga.android.contract.generated.SessionCreateParams
+import com.karga.android.contract.generated.SessionCreateResult
+import com.karga.android.contract.generated.SessionEventsSinceResult
+import com.karga.android.contract.generated.SessionInterruptResult
+import com.karga.android.contract.generated.SessionListParams
+import com.karga.android.contract.generated.SessionListResult
+import com.karga.android.contract.generated.SessionMostRecentResult
+import com.karga.android.contract.generated.SessionResumeParams
+import com.karga.android.contract.generated.SessionResumeResult
+import com.karga.android.contract.generated.ValueResult
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.selects.select
+import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.atomic.AtomicLong
+
+/** Connection lifecycle surfaced to the app (drives the status chip). */
+sealed interface TransportStatus {
+    data object Idle : TransportStatus
+    data object Connecting : TransportStatus
+    data class Online(val epoch: String) : TransportStatus
+    data class WaitingToRetry(val attempt: Int, val delayMs: Long, val detail: String) : TransportStatus
+
+    /** Non-retryable (pairing/dashboard auth/device key) — the UI surfaces it. */
+    data class Halted(val detail: String) : TransportStatus
+    data object Stopped : TransportStatus
+}
+
+/** Emitted on [GatewayClient.resync] after every `gateway.ready`. */
+sealed interface ResyncSignal {
+    /** First-ever connect (no stored epoch) — nothing to replay. */
+    data object Fresh : ResyncSignal
+
+    /** Backend restarted (epoch changed): watermarks reset; the session layer re-syncs from scratch. */
+    data class Full(val newEpoch: String, val oldEpoch: String?) : ResyncSignal
+
+    /** Missed frames restored for one session via `session.events.since`. */
+    data class Replayed(val sessionId: String, val count: Int, val truncated: Boolean) : ResyncSignal
+}
+
+/** The call wasn't sent — socket down and queueing not requested. */
+class NotConnectedException(what: String) : IllegalStateException("not connected: $what")
+
+/** Outbound offline queue full ([ConnectionConfig.outboxCapacity]). */
+class OutboxOverflowException(capacity: Int) : IllegalStateException("offline outbox full ($capacity)")
+
+/**
+ * A request the server did not answer within [ConnectionConfig.rpcTimeoutMs]. An ordinary failure, deliberately not a
+ * `CancellationException`: `withTimeout`'s own exception is one, and every caller rethrows those as cancellation, so a
+ * session.resume Hermes was slow to answer ended the chat's load in silence and left its skeleton up for good
+ * (S9, 2026-11-27).
+ */
+class RpcTimeoutException(timeoutMs: Long) : IllegalStateException("no answer within $timeoutMs ms")
+
+/** The connection dropped while a call was in flight. */
+class ConnectionLostException(detail: String) : IllegalStateException("connection lost: $detail")
+
+/** The client was stopped while a call was in flight or parked. */
+class ClientStoppedException : IllegalStateException("gateway client stopped")
+
+/**
+ * The A3 transport orchestrator: everything between a raw [GatewayTransport]
+ * and the app.
+ *
+ * - **Correlation** — client calls get numeric ids; response frames complete
+ *   parked [kotlinx.coroutines.CompletableDeferred]s. Typed helpers per v1
+ *   method below; [request] is the generic escape hatch.
+ * - **Events** — one [SharedFlow] (session-partitionable via [eventsFor]);
+ *   per-session `seq` watermarks persist through [WatermarkStore] at
+ *   [WatermarkPolicy]'s write-through rate.
+ * - **Server requests** — decoded to [AgentPrompt], answered with plain
+ *   JSON-RPC response frames (`respond*`); `request.cancel` withdrawals
+ *   arrive as [AgentPrompt.Cancelled] and clear [openPrompts].
+ * - **Resilience** — jittered capped exponential backoff ([BackoffPolicy]),
+ *   close-code classification ([CloseCodes], sidecar B4 contract),
+ *   `session.events.since` replay on same-epoch reconnect, full re-sync
+ *   signal on epoch change, offline outbox flushed FIFO on reconnect.
+ *   N8: the loop parks while no usable network exists ([NetworkMonitor])
+ *   and the backoff ladder resets after a healthy session.
+ * - **Heartbeat** — app-level `gateway.ping`, 15 s foreground / 60 s
+ *   background (PROTOCOL.md; N8: it feeds the dashboard's scale-to-zero
+ *   marker; WS-layer pings are hop-local and never cross the sidecar).
+ *   ≥ [ConnectionConfig.maxMissedPings] unanswered pings force a reconnect.
+ *
+ * Protocol: docs/PROTOCOL.md. JVM-testable: no Android imports; transport,
+ * watermarks, backoff, time, network, foreground and scope are all injected.
+ */
+class GatewayClient(
+    private val transport: GatewayTransport,
+    private val watermarks: WatermarkStore = InMemoryWatermarks(),
+    private val config: ConnectionConfig = ConnectionConfig(),
+    scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Default),
+    private val backoff: BackoffPolicy = BackoffPolicy(),
+    private val now: () -> Long = System::currentTimeMillis,
+    /** N8 P3: network awareness; null (registration refused) = today's always-try behaviour. */
+    private val network: NetworkMonitor? = null,
+    /** N8 P1: foreground state — heartbeat cadence + backoff cap. */
+    private val isForeground: () -> Boolean = { true },
+    /** N8: registration hook for the bg→fg signal (the runtime wires [com.karga.android.notify.ForegroundTracker]). */
+    private val onForegroundGained: ((() -> Unit) -> Unit)? = null,
+    /** FX1-8 (AUD1 instrumentation): connect-phase marks (connect/ready/online)
+     *  feed [ConnectTiming] — one `VxConnect` logcat line per connect. */
+    private val onPhase: (String) -> Unit = {},
+) {
+
+    private val ownJobs = SupervisorJob(scope.coroutineContext[Job])
+    private val ownScope = CoroutineScope(scope.coroutineContext + ownJobs)
+
+    init {
+        // N8: the single bg→fg signal — one immediate reconnect attempt and
+        // one immediate ping. No second lifecycle observer: the runtime hands
+        // over the existing ForegroundTracker's hook.
+        onForegroundGained?.invoke { foregroundKick.value += 1 }
+    }
+
+    /**
+     * N8: foreground-return signal — interrupts pauses, backoff waits and
+     * the heartbeat interval. N16 P1: a state BUMP, not a replay-0 event:
+     * a kick that lands while nobody is watching (attempt in flight,
+     * between waits) survives until the next wait instead of being dropped.
+     */
+    private val foregroundKick = MutableStateFlow(0)
+
+    // ── public state surfaces ───────────────────────────────────────────
+
+    private val _status = MutableStateFlow<TransportStatus>(TransportStatus.Idle)
+    val status: StateFlow<TransportStatus> = _status.asStateFlow()
+
+    /** Every routed event except `gateway.ready` / `request.cancel` (consumed internally). */
+    private val _events = MutableSharedFlow<GatewayFrame.Event>(
+        extraBufferCapacity = EVENT_BUFFER,
+        onBufferOverflow = BufferOverflow.DROP_OLDEST,
+    )
+    val events: SharedFlow<GatewayFrame.Event> = _events.asSharedFlow()
+
+    /** One session's events (PROTOCOL.md Gotchas: filter client-side by session_id). */
+    fun eventsFor(sessionId: String) = events.filter { it.frame.params.sessionId == sessionId }
+
+    private val _prompts = MutableSharedFlow<AgentPrompt>(extraBufferCapacity = PROMPT_BUFFER)
+    val prompts: SharedFlow<AgentPrompt> = _prompts.asSharedFlow()
+
+    private val _resync = MutableSharedFlow<ResyncSignal>(extraBufferCapacity = RESYNC_BUFFER)
+    val resync: SharedFlow<ResyncSignal> = _resync.asSharedFlow()
+
+    /** Frames that failed protocol decode (QA signal; normally zero). */
+    val malformedFrames = AtomicLong(0)
+
+    /**
+     * PF2-4 (docs/research/PF2-app-performance.md): event-bus emissions that
+     * had no collector and therefore can never be delivered (replay = 0, so a
+     * value emitted while nobody subscribes is gone the moment the buffer
+     * moves on) — QA signal, normally zero, counted like [malformedFrames].
+     *
+     * Scope note: TRUE per-subscriber DROP_OLDEST displacement (a slow
+     * collector >1024 frames behind while the buffer keeps moving) is not
+     * observable through kotlinx.coroutines' public API — `tryEmit` always
+     * succeeds under DROP_OLDEST and per-subscriber lag is not exposed. This
+     * counter covers the provable half: the zero-subscriber instant during
+     * e.g. a replay burst racing the session layer's subscribe. The check
+     * and the emit are not atomic, so a subscribe racing an emission can
+     * over-count by one — acceptable for a QA signal, never under-counts
+     * delivery that actually happened *without* a collector present at the
+     * decision point.
+     */
+    val droppedEvents = AtomicLong(0)
+
+    /** The single emission path for the live event bus (PF2-4 counting). */
+    private fun emitEvent(frame: GatewayFrame.Event) {
+        if (_events.subscriptionCount.value == 0) droppedEvents.incrementAndGet()
+        _events.tryEmit(frame)
+    }
+
+    /**
+     * X1-A: what the last reconnect replay reported per session, kept for the
+     * session layer's seed decision ([CacheFirstSeed]) — the ring's own verdict on
+     * whether it could cover the gap. Cleared per attempt in [beginAttempt].
+     */
+    private val replayVerdicts = ConcurrentHashMap<String, ReplayVerdict>()
+
+    /** X1-A: the last replay verdict for [sessionId] this attempt; null = no replay ran for it. */
+    fun replayVerdict(sessionId: String): ReplayVerdict? = replayVerdicts[sessionId]
+
+    /**
+     * X1-A: the highest event seq stamped for [sessionId] in this attempt (null =
+     * nothing seen). Stamped on receipt, so it runs AHEAD of what the session layer
+     * has applied — a mismatch is the conservative answer, never a lost row.
+     */
+    fun seqFor(sessionId: String): Long? = seqCache[sessionId]
+
+    /** X1-A: the seq a reconnect replay will start from for [sessionId]. */
+    suspend fun storedSeqFor(sessionId: String): Long? = watermarks.snapshot().seqs[sessionId]
+
+    /**
+     * X1-A + X1-B: wait for the reconnect catch-up (the per-session replay) to
+     * settle, without sending anything and without waiting for the rest of phase 2.
+     * The seed decision needs the replay verdict — that verdict is its proof — and
+     * this is the earliest moment the verdict exists (HQ10-04: the old wait was for
+     * capabilities + the serial replay + the outbox flush).
+     */
+    suspend fun awaitCatchUp() {
+        if (!gateOpen) catchUpSignal?.await()
+    }
+
+    /** Currently open, unanswered server requests (restored on replay). */
+    fun openPrompts(): List<AgentPrompt.Active> = openPromptMap.values.toList()
+
+    // ── internals ───────────────────────────────────────────────────────
+
+    private class PendingCall(val deferred: CompletableDeferred<GatewayFrame.Response>) {
+        @Volatile var parked: Boolean = false
+    }
+
+    private val pending = ConcurrentHashMap<Long, PendingCall>()
+    private val outbox = Outbox(config.outboxCapacity)
+    private val openPromptMap = ConcurrentHashMap<String, AgentPrompt.Active>()
+    private val nextId = AtomicLong(0)
+    private val seqCache = ConcurrentHashMap<String, Long>()
+    private val lastPersistAt = ConcurrentHashMap<String, Long>()
+
+    private sealed interface EndCause {
+        data class Closed(val code: Int?, val reason: String?) : EndCause
+        data class Failed(val cause: Throwable) : EndCause
+
+        fun describe(): String = when (this) {
+            is Closed -> "closed ${code ?: '?'}${reason?.let { " " + it } ?: ""}"
+            is Failed -> cause.message ?: cause::class.simpleName ?: "failure"
+        }
+    }
+
+    /** Per-connect-attempt rendezvous, swapped by [beginAttempt] before transport.connect(). */
+    @Volatile private var connectedSignal: CompletableDeferred<Unit>? = null
+    @Volatile private var readySignal: CompletableDeferred<GatewayReadyPayload>? = null
+    @Volatile private var endSignal: CompletableDeferred<EndCause>? = null
+    @Volatile private var socketUp: Boolean = false
+
+    /**
+     * FX1-2 (AUD1 F1): the settle gate. Online is declared on `gateway.ready`
+     * — the transport truth — but consumers keep strict phase-2 ordering
+     * (capabilities → replay → outbox flush): event/prompt frames that
+     * arrive before phase 2 settles are buffered in [gateBuffer], and
+     * public [rpc] calls queue behind [settleSignal] so a fresh bind can
+     * never interleave with replay. Opened (drained) when phase 2 settles,
+     * and on every path that ends an attempt so no waiter is stranded.
+     */
+    @Volatile private var settleSignal: CompletableDeferred<Unit>? = null
+
+    /**
+     * X1-B: settled when the reconnect replay is done — the moment a resume can be
+     * decided, which is strictly earlier than the settle gate (capabilities and the
+     * outbox may still be in flight). Completed on every path that ends an attempt
+     * so no waiter is stranded.
+     */
+    @Volatile private var catchUpSignal: CompletableDeferred<Unit>? = null
+    @Volatile private var gateOpen: Boolean = false
+    private val gateBuffer = ConcurrentLinkedQueue<String>()
+
+    private var pumpJob: Job? = null
+    private var loopJob: Job? = null
+    private var heartbeatJob: Job? = null
+
+    // ── lifecycle ───────────────────────────────────────────────────────
+
+    /** Starts pump + connection loop (idempotent). */
+    fun start() {
+        if (loopJob?.isActive == true) return
+        _status.value = TransportStatus.Connecting
+        pumpJob = ownScope.launch { transport.events.collect(::onTransportEvent) }
+        loopJob = ownScope.launch { connectionLoop() }
+    }
+
+    /**
+     * Stops everything (terminal for this instance). In-flight and parked
+     * calls fail with [ClientStoppedException].
+     */
+    fun stop() {
+        transport.disconnect()
+        openGate()
+        ownJobs.cancel()
+        heartbeatJob = null
+        pumpJob = null
+        loopJob = null
+        pending.values.forEach { it.deferred.completeExceptionally(ClientStoppedException()) }
+        pending.clear()
+        _status.value = TransportStatus.Stopped
+    }
+
+    // ── connection loop ─────────────────────────────────────────────────
+
+    private suspend fun connectionLoop() {
+        var attempt = 0
+        var authRejects = 0
+        while (ownScope.isActive) {
+            attempt = awaitUsableNetwork(attempt) // N8 P3
+            _status.value = TransportStatus.Connecting
+            onPhase("connect") // FX1-8: attempt start — the timing baseline
+            val ready = CompletableDeferred<GatewayReadyPayload>()
+            val connected = CompletableDeferred<Unit>()
+            val end = CompletableDeferred<EndCause>()
+            beginAttempt(ready, connected, end)
+
+            transport.connect()
+
+            // Phase 1: socket up + `gateway.ready`, bounded by readyTimeout.
+            val readyPayload = when (val outcome = awaitConnectOutcome(ready, end)) {
+                is ConnectOutcome.Ended -> {
+                    openGate()
+                    var verdict = verdictOf(outcome.cause)
+                    // A just-paired key can be refused for a moment (sidecar
+                    // allowlist lag, 47 ms after /pair in the field) — the
+                    // very first 401s are retried before we call it a hard halt.
+                    if (verdict.action == CloseCodes.Action.HALT && CloseCodes.isAuthReject(outcome.cause.failureOrNull(), httpCodeOf0(outcome.cause)) &&
+                        ++authRejects <= MAX_AUTH_RETRIES
+                    ) {
+                        verdict = CloseCodes.Verdict(CloseCodes.Action.RETRY_BACKOFF, "${verdict.detail} — retrying ($authRejects/$MAX_AUTH_RETRIES)")
+                    }
+                    if (verdict.action == CloseCodes.Action.HALT) {
+                        _status.value = TransportStatus.Halted(verdict.detail)
+                        return
+                    }
+                    attempt = retryAfter(++attempt, verdict)
+                    continue
+                }
+                ConnectOutcome.TimedOut -> {
+                    openGate()
+                    transport.disconnect()
+                    attempt = retryAfter(++attempt, timeoutVerdict())
+                    continue
+                }
+                is ConnectOutcome.Ready -> outcome.payload
+            }
+
+            authRejects = 0
+            // Phase 2 + 3: capabilities → resync → flush → Online → run until end.
+            val onlineStart = now() // N8 P5: how long this session stays Online
+            val verdict = runOnlineAttempt(readyPayload, end)
+            when {
+                verdict == null || verdict.action == CloseCodes.Action.HALT -> {
+                    _status.value = TransportStatus.Halted(verdict?.detail ?: "halted")
+                    return
+                }
+                verdict.action == CloseCodes.Action.RETRY_NOW -> attempt = 0
+                else -> {
+                    // N8 P5: a session that stayed Online ≥ 60 s proved the
+                    // path works — its failure starts the ladder over instead
+                    // of climbing it (a flapping drop still counts).
+                    if (now() - onlineStart >= HEALTHY_SESSION_MS) attempt = 0
+                    attempt = retryAfter(++attempt, verdict)
+                }
+            }
+        }
+    }
+
+    /**
+     * One online attempt. Returns the disconnect verdict (null = halted).
+     * FX1-2: Online + heartbeat start on `gateway.ready`; phase 2
+     * (capabilities → resync/replay → flush) then settles the gate —
+     * events/prompts drain and queued public RPCs proceed in strict order.
+     */
+    private suspend fun runOnlineAttempt(
+        readyPayload: GatewayReadyPayload,
+        end: CompletableDeferred<EndCause>,
+    ): CloseCodes.Verdict? {
+        _status.value = TransportStatus.Online(readyPayload.replayEpoch)
+        onPhase("ready") // FX1-8: gateway.ready received (Online + heartbeat start)
+        startHeartbeat()
+        try {
+            // X1-B (HQ10-04): capabilities and the reconnect catch-up are independent
+            // trips — capabilities answers nothing the replay needs — so both go on
+            // the wire together. The gate still opens for their conjunction, so the
+            // FX1-2 ordering (replay frames before live ones) is untouched.
+            coroutineScope {
+                val capabilities = async {
+                    val capsId = nextRpcId()
+                    performRpc(capsId, Gateway.capabilities(capsId))
+                }
+                val catchUp = async { runCatchUp(readyPayload) }
+                catchUp.await()
+                settleCatchUp() // X1-B: a resume may be decided now; the gate still waits for both
+                capabilities.await()
+            }
+            flushOutbox()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            stopHeartbeat()
+            openGate() // never leave queued rpc waiters stranded on a dead attempt
+            transport.disconnect() // clean slate for the next attempt
+            return CloseCodes.Verdict(CloseCodes.Action.RETRY_BACKOFF, e.message ?: "setup failed")
+        }
+
+        openGate()
+        onPhase("online") // FX1-8: capabilities + resync/replay + outbox settled
+
+        val cause = end.await()
+        stopHeartbeat()
+        failUnparked { ConnectionLostException(cause.describe()) }
+        return verdictOf(cause)
+    }
+
+    /** X1-B: the catch-up leg of phase 2 — what the app must know before it can ask for a session. */
+    private suspend fun runCatchUp(readyPayload: GatewayReadyPayload) {
+        val storedEpoch = watermarks.snapshot().epoch
+        when (ResyncPolicy.decide(storedEpoch, readyPayload.replayEpoch)) {
+            ResyncPolicy.Plan.FRESH -> {
+                watermarks.setEpoch(readyPayload.replayEpoch)
+                _resync.emit(ResyncSignal.Fresh)
+            }
+            ResyncPolicy.Plan.REPLAY -> replayWatermarkedSessions()
+            ResyncPolicy.Plan.FULL -> {
+                watermarks.clear(readyPayload.replayEpoch)
+                _resync.emit(ResyncSignal.Full(readyPayload.replayEpoch, storedEpoch))
+            }
+        }
+    }
+
+    /** X1-B: release the waiters whose only dependency was the replay verdict. */
+    private fun settleCatchUp() {
+        catchUpSignal?.complete(Unit)
+    }
+
+    private fun beginAttempt(
+        ready: CompletableDeferred<GatewayReadyPayload>,
+        connected: CompletableDeferred<Unit>,
+        end: CompletableDeferred<EndCause>,
+    ) {
+        readySignal = ready
+        connectedSignal = connected
+        endSignal = end
+        socketUp = false
+        settleSignal = CompletableDeferred()
+        catchUpSignal = CompletableDeferred()
+        gateOpen = false
+        gateBuffer.clear()
+        replayVerdicts.clear()
+    }
+
+    /** FX1-2: settle the current attempt and drain gated frames in order. */
+    private fun openGate() {
+        gateOpen = true
+        settleSignal?.complete(Unit)
+        catchUpSignal?.complete(Unit) // a dead attempt releases catch-up waiters too
+        while (true) {
+            val text = gateBuffer.poll() ?: break
+            onFrame(text)
+        }
+    }
+
+    private sealed interface ConnectOutcome {
+        data class Ready(val payload: GatewayReadyPayload) : ConnectOutcome
+        data class Ended(val cause: EndCause) : ConnectOutcome
+        data object TimedOut : ConnectOutcome
+    }
+
+    private suspend fun awaitConnectOutcome(
+        ready: CompletableDeferred<GatewayReadyPayload>,
+        end: CompletableDeferred<EndCause>,
+    ): ConnectOutcome = withTimeoutOrNull(config.readyTimeoutMs) {
+        select {
+            ready.onAwait { ConnectOutcome.Ready(it) }
+            end.onAwait { ConnectOutcome.Ended(it) }
+        }
+    } ?: ConnectOutcome.TimedOut
+
+    /** Applies the verdict's delay; returns the (unchanged) attempt number. */
+    private suspend fun retryAfter(attempt: Int, verdict: CloseCodes.Verdict): Int {
+        val delayMs = when (verdict.action) {
+            CloseCodes.Action.RETRY_NOW -> 0L
+            // N8 P3: the background ceiling is higher — a reachable but
+            // failing sidecar must not cost 120 wakeups/hour overnight.
+            else -> backoff.next(attempt, backoffCapMs())
+        }
+        // N16 P2 (R4e C1): when the monitor knows the route is gone, the
+        // wait's reason IS the route fact — "tailscale appears off" /
+        // "waiting for network" — not the transport's generic verdict. The
+        // write precedes the backoff suspension, so it is observable.
+        val detail = network?.state?.value?.takeIf { !networkUsable(it) }?.let(::parkDetail) ?: verdict.detail
+        _status.value = TransportStatus.WaitingToRetry(attempt, delayMs, detail)
+        if (delayMs > 0) waitUnlessForegroundKick(delayMs)
+        return attempt
+    }
+
+    /** N8 P3: the wait ends early when V returns to the app. N16 P1: the
+     *  kick is a state bump — a kick that landed earlier in this wait
+     *  window still interrupts it. */
+    private suspend fun waitUnlessForegroundKick(ms: Long) {
+        val seen = foregroundKick.value
+        withTimeoutOrNull(ms) { foregroundKick.first { it > seen } }
+    }
+
+    /** N8 P3: foreground caps at the policy's own ceiling; background raises it to [ConnectionConfig.backgroundBackoffCapMs]. */
+    private fun backoffCapMs(): Long =
+        if (isForeground()) backoff.maxMs
+        else maxOf(backoff.maxMs, config.backgroundBackoffCapMs)
+
+    /**
+     * N8 P3: parks the loop while no usable network exists (no default
+     * network, or the host is tailnet-only and the VPN is down). Exits on
+     * (a) the network turning usable — which also resets the backoff
+     * ladder, (b) a foreground kick — one attempt now, monitor
+     * notwithstanding, or (c) the 15-minute safety valve — one attempt
+     * anyway, so a stale callback can never wedge the client. A null
+     * [NetworkMonitor] (registration refused) = today's always-try loop.
+     *
+     * N16 P1 (R4e C1/C3): a FOREGROUND app never parks silently — it gets
+     * one attempt NOW with the exact reason on the status; the attempt's
+     * failure walks the (foreground-capped) backoff ladder and re-enters
+     * here. The valve stays the background bound.
+     */
+    private suspend fun awaitUsableNetwork(attempt: Int): Int {
+        val monitor = network ?: return attempt
+        monitor.refresh() // N8.1: the callback trail can be stale — re-read live state before parking
+        val state = monitor.state.value
+        if (networkUsable(state)) return attempt
+        _status.value = TransportStatus.WaitingToRetry(attempt, 0, parkDetail(state))
+        if (isForeground()) return attempt // N16 P1: attempt once now; the park reason stays visible until it lands
+        return when (waitForNetworkOrKick(monitor)) {
+            // The network just came back — the immediate resume pairs with
+            // a fresh backoff ladder (R3a P3).
+            PauseExit.NETWORK -> 0
+            // Foreground kick or safety valve: attempt now, ladder as-is.
+            else -> attempt
+        }
+    }
+
+    /** N16 (R4e C1): the park detail names the exact fact — a present network
+     *  with no VPN on a tailnet-only host is "Tailscale appears off", not
+     *  generic "waiting for network". */
+    private fun parkDetail(state: NetworkState): String =
+        if (state.hasNetwork && !state.hasVpn && requiresTailnetVpn(config.host)) TAILSCALE_APPEARS_OFF else WAITING_FOR_NETWORK
+
+    /** One parked wait: first of network-usable / foreground kick / the 15-minute valve. */
+    private suspend fun waitForNetworkOrKick(monitor: NetworkMonitor): PauseExit = coroutineScope {
+        val usable = CompletableDeferred<Unit>()
+        val kicked = CompletableDeferred<Unit>()
+        val kickSeen = foregroundKick.value
+        val watchers = listOf(
+            launch { monitor.state.first { networkUsable(it) }; usable.complete(Unit) },
+            launch { foregroundKick.first { it > kickSeen }; kicked.complete(Unit) },
+        )
+        try {
+            withTimeoutOrNull(PAUSE_SAFETY_MS) {
+                select {
+                    usable.onAwait { PauseExit.NETWORK }
+                    kicked.onAwait { PauseExit.KICK }
+                }
+            } ?: PauseExit.SAFETY
+        } finally {
+            watchers.forEach { it.cancel() }
+        }
+    }
+
+    private enum class PauseExit { NETWORK, KICK, SAFETY }
+
+    private fun networkUsable(state: NetworkState): Boolean =
+        state.hasNetwork && (state.hasVpn || !requiresTailnetVpn(config.host))
+
+    private fun verdictOf(cause: EndCause): CloseCodes.Verdict = when (cause) {
+        is EndCause.Closed -> CloseCodes.onClosed(cause.code ?: -1, cause.reason ?: "")
+        is EndCause.Failed -> CloseCodes.onFailure(cause.cause, httpCodeOf(cause.cause))
+    }
+
+    private fun timeoutVerdict(): CloseCodes.Verdict =
+        CloseCodes.Verdict(CloseCodes.Action.RETRY_BACKOFF, "gateway.ready timeout")
+
+    private fun EndCause.failureOrNull(): Throwable? = (this as? EndCause.Failed)?.cause
+
+    private fun httpCodeOf0(cause: EndCause): Int? = cause.failureOrNull()?.let(::httpCodeOf)
+
+    private fun httpCodeOf(t: Throwable): Int? = (t as? OkHttpTransport.UpgradeFailedException)?.httpCode
+
+    // ── frame pump ──────────────────────────────────────────────────────
+
+    private fun onTransportEvent(event: TransportEvent) {
+        when (event) {
+            TransportEvent.Connected -> {
+                socketUp = true
+                connectedSignal?.complete(Unit)
+            }
+            is TransportEvent.Frame -> onFrame(event.text)
+            is TransportEvent.Disconnected -> {
+                socketUp = false
+                endSignal?.complete(EndCause.Closed(event.code, event.reason))
+            }
+            is TransportEvent.Failure -> {
+                socketUp = false
+                endSignal?.complete(EndCause.Failed(event.cause))
+            }
+        }
+    }
+
+    private fun onFrame(text: String) {
+        val frame = try {
+            GatewayWire.decode(text)
+        } catch (e: Exception) {
+            malformedFrames.incrementAndGet()
+            return
+        }
+        // FX1-2: responses and gateway.ready must always flow (phase 2 and
+        // the ready handshake live on them); events and server requests
+        // wait for the settle gate so consumer ordering is unchanged.
+        if (!gateOpen && frame !is GatewayFrame.Response &&
+            !(frame is GatewayFrame.Event && frame.frame.params.type == GatewayEvents.GATEWAY_READY)
+        ) {
+            gateBuffer.add(text)
+            return
+        }
+        try {
+            when (frame) {
+                is GatewayFrame.Response -> onResponseFrame(frame)
+                is GatewayFrame.Event -> onEventFrame(frame)
+                is GatewayFrame.ServerRequest -> onServerRequest(frame)
+            }
+        } catch (e: Exception) {
+            malformedFrames.incrementAndGet()
+        }
+    }
+
+    private fun onResponseFrame(frame: GatewayFrame.Response) {
+        // JSON-RPC 2.0 §5: a response carries exactly one of result/error. An
+        // id-only frame is invalid input — visible in the QA counter, never
+        // completed into a pending call (A8 / A7-F1).
+        if (frame.frame.result == null && frame.frame.error == null) {
+            malformedFrames.incrementAndGet()
+            return
+        }
+        // srq-string ids would answer *our answers* — the protocol sends none.
+        val id = GatewayWire.numericId(frame) ?: return
+        pending[id]?.deferred?.complete(frame)
+    }
+
+    private fun onEventFrame(frame: GatewayFrame.Event) {
+        when (frame.frame.params.type) {
+            GatewayEvents.GATEWAY_READY -> {
+                val payload = runCatching { Gateway.decodeGatewayReady(frame) }.getOrNull() ?: return
+                readySignal?.complete(payload)
+            }
+            GatewayEvents.REQUEST_CANCEL -> {
+                val payload = runCatching { Gateway.decodeRequestCancel(frame) }.getOrNull() ?: return
+                withdrawPrompt(payload)
+            }
+            else -> {
+                trackWatermark(frame)
+                emitEvent(frame)
+            }
+        }
+    }
+
+    private fun withdrawPrompt(payload: RequestCancelPayload) {
+        val sessionId = openPromptMap.remove(payload.id)?.sessionId
+        _prompts.tryEmit(
+            AgentPrompt.Cancelled(
+                srqId = payload.id,
+                sessionId = sessionId,
+                method = payload.method,
+                reason = payload.reason,
+            ),
+        )
+    }
+
+    private fun onServerRequest(frame: GatewayFrame.ServerRequest) {
+        // srq params are always objects on the wire; anything else counts as malformed.
+        val params = frame.frame.params as? JsonObject ?: throw IllegalArgumentException("srq params not an object")
+        val prompt = AgentPrompt.decode(frame.frame.id, frame.frame.method, params)
+        openPromptMap[frame.frame.id] = prompt
+        _prompts.tryEmit(prompt)
+    }
+
+    private fun trackWatermark(frame: GatewayFrame.Event) {
+        val sid = frame.frame.params.sessionId ?: return
+        val seq = frame.frame.params.seq ?: return
+        val latest = seqCache[sid] ?: Long.MIN_VALUE
+        if (seq > latest) seqCache[sid] = seq
+        val elapsed = now() - (lastPersistAt[sid] ?: 0L)
+        if (WatermarkPolicy.shouldPersist(frame.frame.params.type, elapsed)) {
+            lastPersistAt[sid] = now()
+            ownScope.launch { watermarks.setSeq(sid, seqCache[sid] ?: seq) }
+        }
+    }
+
+    // ── RPC core ────────────────────────────────────────────────────────
+
+    private fun nextRpcId(): Long = nextId.incrementAndGet()
+
+    /**
+     * Send one call and await its correlated response frame.
+     *
+     * @param queueIfOffline park the frame in the outbox when the socket is
+     *   down; the caller suspends until a reconnect flushes it and the ack
+     *   arrives. Parked calls carry no timeout of their own — connection
+     *   liveness governs, and caller cancellation withdraws the frame.
+     */
+    private suspend fun rpc(
+        id: Long,
+        wire: String,
+        queueIfOffline: Boolean = false,
+        /**
+         * X1-B (HQ10-04 i): put this call on the wire now instead of queueing behind
+         * the phase-2 settle gate. Only safe for calls whose REPLY is a correlated
+         * response — the gate re-orders non-response frames, so an early call cannot
+         * interleave with replay; it just stops costing a round trip BEHIND phase 2.
+         */
+        sendEarly: Boolean = false,
+        expectedAttempt: CompletableDeferred<GatewayReadyPayload>? = null,
+    ): GatewayFrame.Response {
+        // FX1-2: queue behind phase-2 settle — replay must finish before a
+        // fresh bind's RPCs land, exactly as when Online gated phase 2.
+        if (!sendEarly) settleSignal?.await()
+        if (expectedAttempt != null && (readySignal !== expectedAttempt || !socketUp)) {
+            throw NotConnectedException("gateway connection changed")
+        }
+        if (queueIfOffline && !socketUp) return parkAndAwait(id, wire)
+        val call = PendingCall(CompletableDeferred())
+        pending[id] = call
+        try {
+            if (!transport.send(wire)) {
+                if (queueIfOffline) return parkAndAwait(id, wire)
+                throw NotConnectedException("send refused, id=$id")
+            }
+            return awaitAnswer(call)
+        } finally {
+            pending.remove(id)
+        }
+    }
+
+    private suspend fun parkAndAwait(id: Long, wire: String): GatewayFrame.Response {
+        val call = PendingCall(CompletableDeferred())
+        call.parked = true
+        pending[id] = call // register BEFORE parking: a flush must find us
+        try {
+            if (!outbox.add(id, wire)) throw OutboxOverflowException(config.outboxCapacity)
+            return call.deferred.await()
+        } catch (e: CancellationException) {
+            outbox.remove(id)
+            throw e
+        } finally {
+            pending.remove(id)
+        }
+    }
+
+    /** Loop-internal call: never queues, bounded by the ready timeout. */
+    /** The answer to [call], or [RpcTimeoutException] once [ConnectionConfig.rpcTimeoutMs] passes without one. */
+    private suspend fun awaitAnswer(call: PendingCall): GatewayFrame.Response = try {
+        withTimeout(config.rpcTimeoutMs) { call.deferred.await() }
+    } catch (timeout: kotlinx.coroutines.TimeoutCancellationException) {
+        currentCoroutineContext().ensureActive() // the caller itself was cancelled: that stays a cancellation
+        throw RpcTimeoutException(config.rpcTimeoutMs)
+    }
+
+    private suspend fun performRpc(id: Long, wire: String): GatewayFrame.Response {
+        val call = PendingCall(CompletableDeferred())
+        pending[id] = call
+        try {
+            if (!transport.send(wire)) throw NotConnectedException("send refused, id=$id")
+            return awaitAnswer(call)
+        } finally {
+            pending.remove(id)
+        }
+    }
+
+    private fun failUnparked(build: () -> Exception) {
+        pending.values.forEach { call ->
+            if (!call.parked) call.deferred.completeExceptionally(build())
+        }
+        // Parked calls survive disconnects by design — they await the flush.
+    }
+
+    // ── typed request helpers (v1 subset) ───────────────────────────────
+
+    suspend fun ping(): PingResult {
+        val id = nextRpcId()
+        return Gateway.decodePing(rpc(id, Gateway.ping(id)))
+    }
+
+    suspend fun capabilities(): ClientCapabilitiesResult {
+        val id = nextRpcId()
+        return Gateway.decodeCapabilities(rpc(id, Gateway.capabilities(id)))
+    }
+
+    suspend fun sessionCreate(params: SessionCreateParams): SessionCreateResult {
+        val id = nextRpcId()
+        return Gateway.decodeSessionCreate(rpc(id, Gateway.sessionCreate(id, params)))
+    }
+
+    suspend fun sessionResume(params: SessionResumeParams): SessionResumeResult {
+        val id = nextRpcId()
+        // X1-B: the seed request is the one call whose answer V is waiting for, and a
+        // response frame cannot overtake a replayed one — so it goes out as soon as
+        // the socket is up rather than behind capabilities' round trip.
+        return Gateway.decodeSessionResume(rpc(id, Gateway.sessionResume(id, params), sendEarly = true))
+    }
+
+    suspend fun sessionMostRecent(): SessionMostRecentResult {
+        val id = nextRpcId()
+        return Gateway.decodeSessionMostRecent(rpc(id, Gateway.sessionMostRecent(id)))
+    }
+
+    suspend fun sessionList(): SessionListResult {
+        val id = nextRpcId()
+        return Gateway.decodeSessionList(rpc(id, Gateway.sessionList(id)))
+    }
+
+    /** E1: the title-registry lookup (`session.list {title, include_hidden}` — Desktop's canonical-chat resolve). */
+    suspend fun sessionList(params: SessionListParams): SessionListResult {
+        val id = nextRpcId()
+        return Gateway.decodeSessionList(rpc(id, Gateway.sessionList(id, params)))
+    }
+
+    /**
+     * D8: delete one stored session (`session.delete {session_id}`). R5c:
+     * `profile` selects the store (methods_session.py:1191) — the drawer's
+     * legacy rows ride it. Throws
+     * [com.karga.android.contract.RpcException] — code 4023 = the session is
+     * ACTIVE (skip + report), 4007 = not found.
+     */
+    suspend fun sessionDelete(sessionId: String, profile: String? = null): String {
+        val id = nextRpcId()
+        return Gateway.decodeSessionDelete(rpc(id, Gateway.sessionDelete(id, sessionId, profile))).deleted
+    }
+
+    /** D8 PM live check: the loaded chats — `session_key` matches list rows' stored ids. R5c: profile-scoped. */
+    suspend fun sessionActiveList(profile: String? = null): com.karga.android.contract.generated.SessionActiveListResult {
+        val id = nextRpcId()
+        return Gateway.decodeSessionActiveList(rpc(id, Gateway.sessionActiveList(id, profile)))
+    }
+
+    /** D8 PM live check: close an idle-loaded chat (by its ACTIVE-ROW id) before deleting it. */
+    suspend fun sessionClose(sessionId: String): Boolean {
+        val id = nextRpcId()
+        return Gateway.decodeSessionClose(rpc(id, Gateway.sessionClose(id, sessionId))).closed
+    }
+
+    suspend fun sessionInterrupt(sessionId: String): SessionInterruptResult {
+        val id = nextRpcId()
+        return Gateway.decodeSessionInterrupt(rpc(id, Gateway.sessionInterrupt(id, sessionId)))
+    }
+
+    /**
+     * A1 mid-turn steering: `session.steer` injects text into the live turn's
+     * next tool result without interrupting it (contract: SessionCorrection).
+     * `status "queued"` = accepted, `"rejected"` = the session is idle (send
+     * as a normal next prompt instead — methods_session.py: "'rejected' makes
+     * the client queue it as a normal next prompt").
+     */
+    suspend fun sessionSteer(sessionId: String, text: String): com.karga.android.contract.SessionSteerResult {
+        val params = kotlinx.serialization.json.buildJsonObject {
+            put("session_id", kotlinx.serialization.json.JsonPrimitive(sessionId))
+            put("text", kotlinx.serialization.json.JsonPrimitive(text))
+        }
+        return request("session.steer", params).resultAs(com.karga.android.contract.SessionSteerResult.serializer())
+    }
+
+    /** `/stop`'s second half (Desktop parity): kill every background process, answer the count. */
+    suspend fun processStop(): com.karga.android.contract.ProcessStopResult {
+        return request("process.stop", kotlinx.serialization.json.buildJsonObject { })
+            .resultAs(com.karga.android.contract.ProcessStopResult.serializer())
+    }
+
+    suspend fun configGet(key: String): ConfigGetResult {
+        val id = nextRpcId()
+        return Gateway.decodeConfigGet(
+            rpc(id, Gateway.configGet(id, key, ConfigGetParams(key = key))),
+        )
+    }
+
+    suspend fun eventsSince(sessionId: String, lastSeen: Long): SessionEventsSinceResult {
+        val id = nextRpcId()
+        return Gateway.decodeEventsSince(rpc(id, Gateway.eventsSince(id, sessionId, lastSeen)))
+    }
+
+    /**
+     * Submit a prompt. While offline the frame parks in the outbox (FIFO,
+     * in-order flush on reconnect) and the ack arrives after the reconnect —
+     * the natural "type in the tunnel" behavior for outbound prompts.
+     */
+    suspend fun promptSubmit(sessionId: String, text: String, queued: Boolean? = null): PromptSubmitResult {
+        val id = nextRpcId()
+        val wire = Gateway.promptSubmit(id, sessionId, text, queued)
+        return Gateway.decodePromptSubmit(rpc(id, wire, queueIfOffline = true))
+    }
+
+    /**
+     * Attach one image to the next prompt (`image.attach_bytes`). The bytes
+     * are base64-encoded here; the gateway sniffs the real type from the
+     * magic bytes. Not queued offline: an attach without a live socket must
+     * fail so the caller can surface it instead of sending text alone.
+     */
+    suspend fun imageAttachBytes(sessionId: String, bytes: ByteArray, filename: String? = null): AttachedImageResult {
+        val id = nextRpcId()
+        val b64 = java.util.Base64.getEncoder().encodeToString(bytes)
+        val wire = Gateway.imageAttachBytes(id, sessionId, b64, filename)
+        return Gateway.decodeImageAttach(rpc(id, wire))
+    }
+
+    /**
+     * N15: stage one non-image file for the next prompt (`file.attach` with
+     * the bytes as a data URL — the remote-upload path Hermes Desktop uses
+     * when the file is not gateway-visible). Returns the `@file:` ref that
+     * the caller places in the prompt text. Not queued offline, like image
+     * attaches: without a live socket it must fail visibly, not silently.
+     */
+    suspend fun fileAttach(sessionId: String, bytes: ByteArray, name: String, mime: String): FileAttachResult {
+        val id = nextRpcId()
+        val b64 = java.util.Base64.getEncoder().encodeToString(bytes)
+        val wire = Gateway.fileAttach(id, sessionId, FileAttachPolicy.dataUrl(mime, b64), name)
+        return Gateway.decodeFileAttach(rpc(id, wire))
+    }
+
+    /** Capture one socket attempt for an attach followed by a mutation; neither RPC can cross reconnects. */
+    internal fun boundRequests(): BoundRequests? {
+        val attempt = readySignal ?: return null
+        if (!socketUp || status.value !is TransportStatus.Online) return null
+        return BoundRequests(attempt) { method, params -> sendRequest(method, params, attempt) }
+    }
+
+    internal class BoundRequests(
+        val connection: Any,
+        val request: suspend (String, JsonObject) -> GatewayFrame.Response,
+    )
+
+    /** Generic escape hatch for methods without a typed helper yet. */
+    suspend fun request(method: String, params: JsonElement? = null): GatewayFrame.Response =
+        sendRequest(method, params)
+
+    private suspend fun sendRequest(
+        method: String,
+        params: JsonElement?,
+        expectedAttempt: CompletableDeferred<GatewayReadyPayload>? = null,
+    ): GatewayFrame.Response {
+        val id = nextRpcId()
+        val wire = GatewayJson.encodeToString(
+            RpcRequest.serializer(),
+            RpcRequest(jsonrpc = "2.0", id = id, method = method, params = params),
+        )
+        return rpc(id, wire, expectedAttempt = expectedAttempt)
+    }
+
+    // ── server-request answering (plain response frames) ────────────────
+
+    /** True when the answer frame went out on an open socket. */
+    private fun sendAnswer(prompt: AgentPrompt.Active, wire: String): Boolean {
+        // A request Hermes already withdrew (request.cancel: answered elsewhere, timed out) takes no answer. This used
+        // to throw on the main thread: V, 2026-11-26, a clarify that timed out at 22:23:59 was answered at 22:24:22
+        // and the app died. The card is told "not delivered" instead.
+        if (!openPromptMap.containsKey(prompt.srqId)) return false
+        val sent = transport.send(wire)
+        if (sent) openPromptMap.remove(prompt.srqId)
+        return sent
+    }
+
+    fun respondApproval(prompt: AgentPrompt.Approval, choice: ApprovalChoice, all: Boolean? = null): Boolean =
+        sendAnswer(
+            prompt,
+            GatewayWire.srqAnswer(
+                prompt.srqId,
+                ApprovalResult(choice = choice, all = all),
+                ApprovalResult.serializer(),
+            ),
+        )
+
+    /** Single-question clarify; empty string = cancel-all (a result without `answers`, per the contract). */
+    fun respondClarify(prompt: AgentPrompt.Clarify, answer: String): Boolean {
+        // Upstream's multi-question set: a lone value answers the first question
+        // (the single-question card is the one-entry list).
+        val result =
+            if (answer.isEmpty()) {
+                ClarifyResult(answers = null)
+            } else {
+                ClarifyResult(answers = mapOf((prompt.params.questions.firstOrNull()?.qid ?: "q") to answer))
+            }
+        return sendAnswer(prompt, GatewayWire.srqAnswer(prompt.srqId, result, ClarifyResult.serializer()))
+    }
+
+    /** Batch clarify: one answer per question id. */
+    fun respondClarifyBatch(prompt: AgentPrompt.Clarify, answers: Map<String, String>): Boolean =
+        sendAnswer(
+            prompt,
+            GatewayWire.srqAnswer(prompt.srqId, ClarifyResult(answers = answers), ClarifyResult.serializer()),
+        )
+
+    /** Masked inputs (sudo/secret/vault.*): `""` = declined. */
+    fun respondValue(prompt: AgentPrompt.Active, value: String): Boolean =
+        sendAnswer(prompt, GatewayWire.srqAnswer(prompt.srqId, ValueResult(value = value), ValueResult.serializer()))
+
+    /** Desktop-pane bridges and unknown methods — error result, never stall the agent. */
+    fun respondUnsupported(
+        prompt: AgentPrompt.Active,
+        message: String = "Karga has no desktop surface for this request",
+    ): Boolean = sendAnswer(prompt, GatewayWire.srqError(prompt.srqId, SRQ_UNSUPPORTED_CODE, message))
+
+    /** Answer with a raw result object (future methods). */
+    fun respondJson(prompt: AgentPrompt.Active, result: JsonObject): Boolean =
+        sendAnswer(prompt, GatewayWire.srqAnswerElement(prompt.srqId, result))
+
+    // ── reconnect replay ────────────────────────────────────────────────
+
+    private suspend fun replayWatermarkedSessions() {
+        val snapshot = watermarks.snapshot()
+        // X1-B (HQ10-04 ii): one trip per watermarked session, and they are
+        // independent — the serial `for` made a three-session reconnect pay three RTTs
+        // back to back (≈1 s of it on a 320 ms path). Fan out; the per-session order
+        // is inside each leg (the ring's own order), so strict ordering is unchanged.
+        coroutineScope {
+            snapshot.seqs.entries.sortedBy { it.key }.map { (sessionId, lastSeen) ->
+                async { replayOneSession(sessionId, lastSeen) }
+            }
+        }
+    }
+
+    private suspend fun replayOneSession(sessionId: String, lastSeen: Long) {
+        val id = nextRpcId()
+        val result = Gateway.decodeEventsSince(
+            performRpc(id, Gateway.eventsSince(id, sessionId, lastSeen)),
+        )
+        result.events.forEach { raw ->
+            val params = runCatching {
+                GatewayJson.decodeFromJsonElement(GatewayEventParams.serializer(), raw)
+            }.getOrNull() ?: return@forEach
+            emitEvent(GatewayFrame.Event(RpcEvent(jsonrpc = "2.0", method = "event", params = params)))
+        }
+        seqCache[sessionId] = maxOf(seqCache[sessionId] ?: Long.MIN_VALUE, result.latestSeq)
+        watermarks.setSeq(sessionId, result.latestSeq)
+        replayVerdicts[sessionId] =
+            ReplayVerdict(sessionId, count = result.count.toInt(), truncated = result.truncated, latestSeq = result.latestSeq)
+        result.openRequests.forEach { open ->
+            val prompt = AgentPrompt.decode(open.id, open.method, open.params)
+            openPromptMap[open.id] = prompt
+            _prompts.tryEmit(prompt)
+        }
+        _resync.emit(ResyncSignal.Replayed(sessionId, result.count.toInt(), result.truncated))
+    }
+
+    private fun flushOutbox() {
+        while (true) {
+            val entry = outbox.peekFirst() ?: break
+            if (pending[entry.id] == null) {
+                outbox.removeFirst() // caller cancelled while parked
+                continue
+            }
+            if (!transport.send(entry.wire)) break // socket died mid-flush; rest stays parked
+            outbox.removeFirst()
+        }
+    }
+
+    // ── heartbeat ───────────────────────────────────────────────────────
+
+    private fun startHeartbeat() {
+        if (config.heartbeatIntervalMs <= 0) return
+        heartbeatJob = ownScope.launch {
+            var missed = 0
+            while (isActive) {
+                // N8 P1: 15 s foreground / 60 s background; the wait ends
+                // early on a foreground return → one ping at once. N16 P1:
+                // per-iteration epoch — a kick that landed mid-attempt
+                // still produces the immediate ping.
+                val kickSeen = foregroundKick.value
+                withTimeoutOrNull(heartbeatIntervalMs()) { foregroundKick.first { it > kickSeen } }
+                try {
+                    val id = nextRpcId()
+                    withTimeout(config.pongTimeoutMs) { performRpc(id, Gateway.ping(id)) }
+                    missed = 0
+                } catch (e: kotlinx.coroutines.TimeoutCancellationException) {
+                    missed++ // a timed-out pong counts exactly like a failure
+                    if (missed >= config.maxMissedPings) {
+                        transport.disconnect() // → Disconnected → reconnect + replay
+                        return@launch
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    missed++
+                    if (missed >= config.maxMissedPings) {
+                        transport.disconnect() // → Disconnected → reconnect + replay
+                        return@launch
+                    }
+                }
+            }
+        }
+    }
+
+    private fun stopHeartbeat() {
+        heartbeatJob?.cancel()
+        heartbeatJob = null
+    }
+
+    /** N8 P1: foreground cadence; background coerced to ≥ foreground so a bogus bg value can never speed pings up. */
+    private fun heartbeatIntervalMs(): Long =
+        if (isForeground()) config.heartbeatIntervalMs
+        else maxOf(config.backgroundHeartbeatIntervalMs, config.heartbeatIntervalMs)
+
+    companion object {
+        /** Consecutive 401s tolerated (with backoff) before the client halts as "not paired". */
+        const val MAX_AUTH_RETRIES = 5
+        private const val EVENT_BUFFER = 1024
+        private const val PROMPT_BUFFER = 64
+        private const val RESYNC_BUFFER = 16
+
+        /** JSON-RPC error code for "method not supported by this client". */
+        const val SRQ_UNSUPPORTED_CODE = -32601
+
+        /** N8 P5: Online duration that resets the backoff ladder on drop. */
+        const val HEALTHY_SESSION_MS = 60_000L
+
+        /** N8 P3: parked-loop safety valve — one attempt anyway after this long. */
+        const val PAUSE_SAFETY_MS = 15 * 60_000L
+
+        /** N8 P3: [TransportStatus.WaitingToRetry.detail] while the loop is parked. */
+        const val WAITING_FOR_NETWORK = "waiting for network"
+
+        /** N16: park detail when the host is tailnet-only, a network exists,
+         *  but no VPN does — the fact R4e demanded on screen (C1). */
+        const val TAILSCALE_APPEARS_OFF = "tailscale appears off"
+    }
+}

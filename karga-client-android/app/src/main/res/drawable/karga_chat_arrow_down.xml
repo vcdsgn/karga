@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Karga Jump to latest arrow (F31.02), exported from Figma unchanged. White by default; screens tint it with a KargaTokenColors role. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="18dp"
+    android:height="18dp"
+    android:viewportWidth="18"
+    android:viewportHeight="18">
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M8.34375 14.25V3.75C8.34375 3.38756 8.63756 3.09375 9 3.09375C9.36244 3.09375 9.65625 3.38756 9.65625 3.75V14.25C9.65625 14.6124 9.36244 14.9062 9 14.9062C8.63756 14.9062 8.34375 14.6124 8.34375 14.25Z"/>
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M13.7856 8.53569C14.0419 8.2794 14.4581 8.2794 14.7144 8.53569C14.9706 8.79197 14.9706 9.20812 14.7144 9.4644L9.46435 14.7144C9.20807 14.9707 8.79192 14.9707 8.53564 14.7144L3.28564 9.4644C3.02936 9.20812 3.02936 8.79197 3.28564 8.53569C3.54192 8.2794 3.95807 8.2794 4.21435 8.53569L9 13.3213L13.7856 8.53569Z"/>
+</vector>

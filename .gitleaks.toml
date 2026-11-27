@@ -1,0 +1,34 @@
+# gitleaks configuration for Karga.
+#
+# Run before a release (the published tree, or a commit export of it):
+#   gitleaks dir . --redact
+# or, on an export of the commit to be published:
+#   git archive HEAD | tar -x -C /tmp/karga-tree && gitleaks dir /tmp/karga-tree --redact
+#
+# Everything allowed here is synthetic. Keep the allowances narrow: a path for the one
+# fixture file that is a throwaway key by design, and the exact text of three lines, so
+# that a real secret elsewhere in those files is still reported.
+
+title = "Karga"
+
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Synthetic values that the scanner reports and must not"
+regexTarget = "line"
+regexes = [
+  # karga-client-android/app/src/debug/java/com/karga/android/debug/KargaSecretScenes.kt:
+  # a stand-in value for the debug-only screens (the sheet masks it).
+  '''SECRET_SAMPLE_VALUE = "0123456789abcdef"''',
+  # karga-core/src/fcm.rs: a documentation comment that spells out the PEM header.
+  '''-----BEGIN PRIVATE KEY-----…-----END PRIVATE KEY-----''',
+  # karga-core/src/notifications.rs: a unit-test dummy whose key body is "abc".
+  '''"private_key": "-----BEGIN PRIVATE KEY-----\\nabc\\n-----END PRIVATE KEY-----''',
+]
+paths = [
+  # karga-core/tests/fixtures/fcm_test_key.pem: a throwaway RSA key generated for the
+  # push tests on 2026-10-08 (N12.1). Its public half does not match any real key. The
+  # tests sign against a local stand-in for Firebase; nothing is ever sent to Google.
+  '''karga-core/tests/fixtures/fcm_test_key\.pem''',
+]

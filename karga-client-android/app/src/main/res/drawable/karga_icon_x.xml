@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Karga clear icon, 18 dp (F02.02) from Figma (colour fixed by the design, not a theme token). -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="18dp"
+    android:height="18dp"
+    android:viewportWidth="18"
+    android:viewportHeight="18">
+    <path
+        android:fillColor="#FFFAFAFA"
+        android:pathData="M13.0356 4.03569C13.2919 3.7794 13.7081 3.7794 13.9644 4.03569C14.2206 4.29197 14.2206 4.70812 13.9644 4.9644L4.96435 13.9644C4.70807 14.2207 4.29192 14.2207 4.03564 13.9644C3.77936 13.7081 3.77936 13.292 4.03564 13.0357L13.0356 4.03569Z"/>
+    <path
+        android:fillColor="#FFFAFAFA"
+        android:pathData="M4.03564 4.03569C4.29192 3.7794 4.70807 3.7794 4.96435 4.03569L13.9644 13.0357C14.2206 13.292 14.2206 13.7081 13.9644 13.9644C13.7081 14.2207 13.2919 14.2207 13.0356 13.9644L4.03564 4.9644C3.77936 4.70812 3.77936 4.29197 4.03564 4.03569Z"/>
+</vector>

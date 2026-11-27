@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Karga refusal clock icon (F04.06–F04.09) from Figma; one glyph for all four refusals. Colour fixed by the design. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="26dp"
+    android:height="26dp"
+    android:viewportWidth="26"
+    android:viewportHeight="26">
+    <path
+        android:fillColor="#FFFF6369"
+        android:pathData="M22.8854 13C22.8854 7.54044 18.4596 3.11458 13 3.11458C7.54044 3.11458 3.11458 7.54044 3.11458 13C3.11458 18.4596 7.54044 22.8854 13 22.8854C18.4596 22.8854 22.8854 18.4596 22.8854 13ZM24.7812 13C24.7812 19.5066 19.5066 24.7812 13 24.7812C6.4934 24.7812 1.21875 19.5066 1.21875 13C1.21875 6.4934 6.4934 1.21875 13 1.21875C19.5066 1.21875 24.7812 6.4934 24.7812 13Z"/>
+    <path
+        android:fillColor="#FFFF6369"
+        android:pathData="M12.0521 6.5C12.0521 5.97648 12.4765 5.55208 13 5.55208C13.5235 5.55208 13.9479 5.97648 13.9479 6.5V12.4139L17.7576 14.3193C18.2255 14.5535 18.4148 15.1228 18.1807 15.5909C17.9465 16.0588 17.3772 16.2481 16.9091 16.0141L12.5758 13.8474C12.2549 13.6868 12.0521 13.3589 12.0521 13V6.5Z"/>
+</vector>

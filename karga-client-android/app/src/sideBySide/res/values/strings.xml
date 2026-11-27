@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- K62: the side-by-side debug build (-Pkarga.sideBySide=true). Added to the debug source set only on request,
+     it overrides app_name for the launcher and the recents screen, so the two apps are told apart at a glance. -->
+<resources>
+    <string name="app_name">Karga Dev</string>
+</resources>

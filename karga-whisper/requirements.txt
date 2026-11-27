@@ -1,0 +1,5 @@
+aiohttp>=3.9
+faster-whisper==1.2.1
+av==15.1.0  # >=16 removes `metadata_errors`, which faster-whisper 1.2.1 still calls
+# tests only (not needed at runtime):
+#   pytest, pytest-asyncio  (asyncio_mode = auto in pytest.ini)

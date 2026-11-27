@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Karga completed tool status (F11.05) from Figma. Colour fixed by the design (icon/secondary). -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="16dp"
+    android:height="16dp"
+    android:viewportWidth="16"
+    android:viewportHeight="16">
+    <path
+        android:fillColor="#FF8F8F8F"
+        android:pathData="M12.9206 3.58728C13.1484 3.35947 13.5183 3.35947 13.7461 3.58728C13.9739 3.81508 13.9739 4.18499 13.7461 4.4128L6.41276 11.7461C6.18495 11.9739 5.81504 11.9739 5.58724 11.7461L2.2539 8.4128C2.0261 8.18499 2.0261 7.81508 2.2539 7.58728C2.48171 7.35947 2.85162 7.35947 3.07942 7.58728L6 10.5078L12.9206 3.58728Z"/>
+</vector>

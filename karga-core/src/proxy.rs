@@ -1,0 +1,1662 @@
+//! HTTP + WebSocket proxy: the agnostic bridge.
+//!
+//! Routes:
+//!   GET  /health     → liveness, the server's Hermes profile and a metrics snapshot (no auth)
+//!   GET  /challenge  → issue a pairing nonce (rate-limited, capped store)
+//!   GET  /ws         → verify handshake headers, then splice client ↔ upstream
+//!
+//! Data path: text and binary frames are forwarded faithfully in both
+//! directions, and close frames are relayed with code and reason intact —
+//! the dashboard's 4401/4403 gates must reach the client (AUDIT F1).
+//! Ping/Pong stay hop-local: each WebSocket stack answers its own pings.
+//! The sidecar reads the phone's JSON-RPC for one purpose only: every
+//! frame reaches the server's configured Hermes profile and no other (K68,
+//! `profile_guard`); a frame naming another is refused and answered on the
+//! phone's leg. Hermes' frames are never read. One upstream connection per client
+//! connection; the upstream auth token rides the upgrade URL and is never
+//! logged (AUDIT F7.4).
+//!
+//! Close codes the sidecar itself originates (AUDIT F2). Never 44xx — that
+//! range belongs to the dashboard:
+//!   1011 "upstream unavailable"   connect-time upstream failure
+//!   1011 "upstream lost"          mid-session upstream failure
+//!   1001 "idle timeout"           idle_timeout_secs exceeded in a direction
+//!   1001 "connection ended"       the other direction finished (teardown)
+//!   1001 "sidecar shutting down"  SIGTERM/SIGINT drain
+
+use crate::auth::{verify, Challenges};
+use crate::config::{Config, DeviceStore};
+use crate::metrics::{fingerprint, Metrics};
+use crate::ratelimit::IpLimiter;
+use axum::extract::ws::{CloseFrame, Message, WebSocket};
+use axum::extract::{ConnectInfo, State, WebSocketUpgrade};
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
+use axum::routing::get;
+use axum::{Json, Router};
+use futures_util::{Sink, SinkExt, Stream, StreamExt};
+use std::borrow::Cow;
+use std::net::SocketAddr;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+use tokio::sync::{mpsc, watch};
+use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode as TsCloseCode;
+use tokio_tungstenite::tungstenite::protocol::CloseFrame as TsCloseFrame;
+use tokio_tungstenite::tungstenite::protocol::WebSocketConfig as TsWsConfig;
+use tokio_tungstenite::tungstenite::Error as TsError;
+use tokio_tungstenite::tungstenite::Message as TM;
+
+use crate::compress::{self, Leg};
+
+// ── Tunables ────────────────────────────────────────────────────────────────
+
+pub const CLOSE_UPSTREAM_UNAVAILABLE: u16 = 1011; // connect-time upstream failure
+pub const CLOSE_UPSTREAM_LOST: u16 = 1011; // mid-session upstream failure
+pub const CLOSE_IDLE: u16 = 1001; // idle_timeout_secs exceeded
+pub const CLOSE_GOING_AWAY: u16 = 1001; // the other direction ended
+pub const CLOSE_SHUTDOWN: u16 = 1001; // SIGTERM/SIGINT drain (AUDIT F9)
+
+/// Buffered-message ceiling for the client leg (AUDIT F3); tungstenite
+/// defaults to 64 MiB. 16 MiB leaves headroom for photo attaches.
+pub const MAX_MESSAGE_BYTES: usize = 16 << 20;
+
+/// Bound on close-frame sends and teardown epilogues (AUDIT F3): a wedged
+/// peer must not delay connection cleanup beyond one short grace.
+const SEND_GRACE: Duration = Duration::from_secs(2);
+
+/// Answers to refused frames (K68) waiting for the phone's leg; a phone that keeps sending them waits too.
+const ANSWERS_IN_FLIGHT: usize = 8;
+
+// Per-IP token buckets (AUDIT F4).
+const CHALLENGE_BURST: u32 = 10;
+const WS_BURST: u32 = 20;
+const REFILL_PER_SEC: u32 = 1;
+
+// ── Pure frame mapping + close-code table (AUDIT F1/F2, unit-tested) ───────
+
+/// Why a direction ended. Maps onto the sidecar close-code table.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EndReason {
+    /// No frames from this peer for `idle` (per-frame gap, AUDIT F6).
+    IdleTimeout,
+    /// Upstream stream ended or errored without a close frame.
+    UpstreamLost,
+    /// Client stream ended or errored without a close frame.
+    ClientGone,
+    /// The peer's close frame was forwarded verbatim; nothing more to send.
+    ForwardedClose,
+    /// The other direction finished first (teardown, AUDIT F3).
+    TornDown,
+    /// Process-wide SIGTERM/SIGINT drain (AUDIT F9).
+    Shutdown,
+}
+
+/// Forwarded-frame/payload-byte counts for one direction (AUDIT F8).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct DirStats {
+    pub frames: u64,
+    pub bytes: u64,
+}
+
+impl DirStats {
+    fn count_msg(&mut self, m: &Message) {
+        self.frames += 1;
+        self.bytes += match m {
+            Message::Text(t) => t.len() as u64,
+            Message::Binary(b) => b.len() as u64,
+            _ => 0,
+        };
+    }
+
+    fn count_tm(&mut self, m: &TM) {
+        self.frames += 1;
+        self.bytes += match m {
+            TM::Text(t) => t.len() as u64,
+            TM::Binary(b) => b.len() as u64,
+            _ => 0,
+        };
+    }
+}
+
+/// X1-C (HQ10 R2 Fix A): large upstream text frames ride the client leg gzipped,
+/// as a binary frame marked by gzip's own magic — see [`crate::compress`] for why
+/// not `permessage-deflate`. Only a win is applied: if gzip makes the frame
+/// bigger, it goes over exactly as it came.
+pub fn compress_for_client(m: TM, leg: Leg) -> TM {
+    if leg != Leg::Gzip1 {
+        return m;
+    }
+    let TM::Text(text) = &m else {
+        return m;
+    };
+    if text.len() < compress::MIN_BYTES {
+        return m;
+    }
+    match compress::gzip(text.as_bytes()) {
+        Ok(packed) if packed.len() < text.len() => TM::Binary(packed),
+        Ok(_) => m,
+        Err(e) => {
+            tracing::warn!(error = %e, "gzip failed; frame forwarded uncompressed");
+            m
+        }
+    }
+}
+
+/// The other direction: a gzipped binary frame from the app becomes the text
+/// frame the dashboard expects. A frame that will not inflate is forwarded
+/// verbatim rather than tearing down V's chat over one bad frame.
+pub fn expand_from_client(m: Message, leg: Leg) -> Message {
+    if leg != Leg::Gzip1 {
+        return m;
+    }
+    let Message::Binary(body) = &m else {
+        return m;
+    };
+    if !compress::is_gzip(body) {
+        return m;
+    }
+    match compress::gunzip(body, MAX_MESSAGE_BYTES) {
+        Ok(bytes) => match String::from_utf8(bytes) {
+            Ok(text) => Message::Text(text),
+            Err(_) => {
+                tracing::warn!("a gzipped client frame was not UTF-8; forwarded verbatim");
+                m
+            }
+        },
+        Err(e) => {
+            tracing::warn!(error = %e, "a gzipped client frame would not inflate; forwarded verbatim");
+            m
+        }
+    }
+}
+
+/// Upstream (tungstenite) → client (axum). `None` = drop: control frames
+/// stay hop-local because each WebSocket stack answers its own pings
+/// (AUDIT F1). Close frames are relayed with code and reason intact.
+pub fn upstream_to_client(m: TM) -> Option<Message> {
+    match m {
+        TM::Text(t) => Some(Message::Text(t)),
+        TM::Binary(b) => Some(Message::Binary(b)),
+        TM::Ping(_) | TM::Pong(_) => None,
+        TM::Close(c) => Some(Message::Close(c.map(|f| CloseFrame {
+            code: u16::from(f.code),
+            reason: f.reason,
+        }))),
+        TM::Frame(_) => None, // raw frames are never produced on reads
+    }
+}
+
+/// Client (axum) → upstream (tungstenite). Same rules as the other direction.
+pub fn client_to_upstream(m: Message) -> Option<TM> {
+    match m {
+        Message::Text(t) => Some(TM::Text(t)),
+        Message::Binary(b) => Some(TM::Binary(b)),
+        Message::Ping(_) | Message::Pong(_) => None,
+        Message::Close(c) => Some(TM::Close(c.map(|f| TsCloseFrame {
+            code: TsCloseCode::from(f.code),
+            reason: f.reason,
+        }))),
+    }
+}
+
+/// Close frame the sidecar sends *to the client* when the upstream→client
+/// direction ends (AUDIT F2). `None` when there is nothing usefully to send.
+pub fn client_close(reason: EndReason) -> Option<CloseFrame<'static>> {
+    let (code, why): (u16, &'static str) = match reason {
+        EndReason::UpstreamLost => (CLOSE_UPSTREAM_LOST, "upstream lost"),
+        EndReason::IdleTimeout => (CLOSE_IDLE, "idle timeout"),
+        EndReason::TornDown => (CLOSE_GOING_AWAY, "connection ended"),
+        EndReason::Shutdown => (CLOSE_SHUTDOWN, "sidecar shutting down"),
+        EndReason::ForwardedClose | EndReason::ClientGone => return None,
+    };
+    Some(CloseFrame {
+        code,
+        reason: Cow::Borrowed(why),
+    })
+}
+
+/// Close message the sidecar sends *to the upstream* when the client→upstream
+/// direction ends (AUDIT F2).
+pub fn upstream_close(reason: EndReason) -> Option<TM> {
+    let (code, why): (u16, &'static str) = match reason {
+        EndReason::ClientGone => (CLOSE_GOING_AWAY, "client gone"),
+        EndReason::IdleTimeout => (CLOSE_IDLE, "idle timeout"),
+        EndReason::TornDown => (CLOSE_GOING_AWAY, "connection ended"),
+        EndReason::Shutdown => (CLOSE_SHUTDOWN, "sidecar shutting down"),
+        EndReason::ForwardedClose | EndReason::UpstreamLost => return None,
+    };
+    Some(TM::Close(Some(TsCloseFrame {
+        code: TsCloseCode::from(code),
+        reason: Cow::Borrowed(why),
+    })))
+}
+
+/// Error *category* for an upstream connect failure (AUDIT F7.4/F8): never
+/// `Display` the error — some variants embed the full (token-carrying) URL.
+pub fn upstream_err_kind(e: &TsError) -> &'static str {
+    match e {
+        TsError::ConnectionClosed | TsError::AlreadyClosed => "closed",
+        TsError::Io(_) => "io",
+        TsError::Tls(_) => "tls",
+        TsError::Capacity(_) => "capacity",
+        TsError::Protocol(_) => "protocol",
+        TsError::WriteBufferFull(_) => "write-buffer-full",
+        TsError::Utf8 => "utf8",
+        TsError::AttackAttempt => "attack-attempt",
+        TsError::Url(_) => "url",
+        TsError::Http(_) => "http",
+        TsError::HttpFormat(_) => "http-format",
+    }
+}
+
+// ── Direction pumps (AUDIT §3: sequential read→send, no data channels) ─────
+
+/// Resolve when a teardown/shutdown watch flips. If the sender is gone the
+/// flag can never be raised — park forever instead of firing spuriously
+/// (tests drop unused senders; production keeps them alive through join).
+async fn flagged(rx: &mut watch::Receiver<bool>) {
+    if rx.changed().await.is_err() {
+        std::future::pending::<()>().await;
+    }
+}
+
+/// Upstream → client pump. Ordering is trivially preserved and backpressure
+/// propagates to TCP while the connection is healthy; teardown/shutdown
+/// bound every wait so a wedged peer can't stall cleanup (AUDIT F3).
+/// Generic over stream/sink so it is unit-testable without sockets (F10).
+#[allow(clippy::too_many_arguments)]
+async fn pump_up<S, K, E, KE>(
+    mut src: S,
+    mut dst: K,
+    mut teardown: watch::Receiver<bool>,
+    mut shutdown: watch::Receiver<bool>,
+    idle: Duration,
+    leg: Leg,
+    // K68: the answers to frames the other direction refused, interleaved with the upstream's own.
+    mut answers: mpsc::Receiver<TM>,
+) -> (EndReason, DirStats)
+where
+    S: Stream<Item = Result<TM, E>> + Unpin,
+    K: Sink<Message, Error = KE> + Unpin,
+{
+    let mut stats = DirStats::default();
+    let reason = loop {
+        let item = tokio::select! {
+            biased;
+            // First finisher tears down both directions (AUDIT F3).
+            _ = flagged(&mut teardown) => break EndReason::TornDown,
+            _ = flagged(&mut shutdown) => break EndReason::Shutdown,
+            Some(answer) = answers.recv() => Ok(Some(Ok(answer))),
+            item = tokio::time::timeout(idle, src.next()) => item,
+        };
+        match item {
+            Err(_) => break EndReason::IdleTimeout,
+            Ok(None) => break EndReason::UpstreamLost,
+            Ok(Some(Err(_))) => break EndReason::UpstreamLost,
+            Ok(Some(Ok(m))) => {
+                let is_close = matches!(m, TM::Close(_));
+                // X1-C: the wire-side transform happens before the mapping, so the
+                // byte counters below describe what the phone actually received.
+                let Some(msg) = upstream_to_client(compress_for_client(m, leg)) else {
+                    continue;
+                }; // hop-local ping/pong
+                stats.count_msg(&msg);
+                let mut aborted = None;
+                tokio::select! {
+                    r = dst.send(msg) => {
+                        if r.is_err() {
+                            break EndReason::ClientGone;
+                        }
+                    }
+                    _ = flagged(&mut teardown) => aborted = Some(EndReason::TornDown),
+                    _ = flagged(&mut shutdown) => aborted = Some(EndReason::Shutdown),
+                }
+                if let Some(r) = aborted {
+                    break r;
+                }
+                if is_close {
+                    break EndReason::ForwardedClose;
+                }
+            }
+        }
+    };
+    if let Some(frame) = client_close(reason) {
+        let _ = tokio::time::timeout(SEND_GRACE, dst.send(Message::Close(Some(frame)))).await;
+    }
+    (reason, stats)
+}
+
+/// What the phone's text frame becomes on its way to Hermes (K68, `profile_guard`): the same frame, the frame
+/// aimed at the server's profile, or nothing, with an answer for the phone instead.
+fn aim_at_profile(m: Message, profile: &str) -> Result<Message, TM> {
+    let Message::Text(text) = m else {
+        // Hermes reads text frames only (`receive_text`); anything else never reaches a handler.
+        return Ok(m);
+    };
+    match crate::profile_guard::check(&text, profile) {
+        crate::profile_guard::Verdict::Forward => Ok(Message::Text(text)),
+        crate::profile_guard::Verdict::Rewrite(aimed) => Ok(Message::Text(aimed)),
+        crate::profile_guard::Verdict::Answer(answer) => Err(TM::Text(answer)),
+    }
+}
+
+/// Client → upstream pump. Mirror of [`pump_up`], except that every frame is aimed at the server's profile
+/// first (K68) and a refused one is answered through `answers` instead of forwarded.
+#[allow(clippy::too_many_arguments)]
+async fn pump_down<S, K, E, KE>(
+    mut src: S,
+    mut dst: K,
+    mut teardown: watch::Receiver<bool>,
+    mut shutdown: watch::Receiver<bool>,
+    idle: Duration,
+    leg: Leg,
+    profile: &str,
+    answers: mpsc::Sender<TM>,
+) -> (EndReason, DirStats)
+where
+    S: Stream<Item = Result<Message, E>> + Unpin,
+    K: Sink<TM, Error = KE> + Unpin,
+{
+    let mut stats = DirStats::default();
+    let reason = loop {
+        let item = tokio::select! {
+            biased;
+            _ = flagged(&mut teardown) => break EndReason::TornDown,
+            _ = flagged(&mut shutdown) => break EndReason::Shutdown,
+            item = tokio::time::timeout(idle, src.next()) => item,
+        };
+        match item {
+            Err(_) => break EndReason::IdleTimeout,
+            Ok(None) => break EndReason::ClientGone,
+            Ok(Some(Err(_))) => break EndReason::ClientGone,
+            Ok(Some(Ok(m))) => {
+                let is_close = matches!(m, Message::Close(_));
+                let m = match aim_at_profile(expand_from_client(m, leg), profile) {
+                    Ok(m) => m,
+                    Err(answer) => {
+                        tracing::warn!("frame refused: it names a Hermes profile other than this server's");
+                        let mut aborted = None;
+                        tokio::select! {
+                            r = answers.send(answer) => {
+                                if r.is_err() {
+                                    break EndReason::ClientGone;
+                                }
+                            }
+                            _ = flagged(&mut teardown) => aborted = Some(EndReason::TornDown),
+                            _ = flagged(&mut shutdown) => aborted = Some(EndReason::Shutdown),
+                        }
+                        if let Some(r) = aborted {
+                            break r;
+                        }
+                        continue;
+                    }
+                };
+                let Some(tm) = client_to_upstream(m) else {
+                    continue;
+                }; // hop-local ping/pong
+                stats.count_tm(&tm);
+                let mut aborted = None;
+                tokio::select! {
+                    r = dst.send(tm) => {
+                        if r.is_err() {
+                            break EndReason::UpstreamLost;
+                        }
+                    }
+                    _ = flagged(&mut teardown) => aborted = Some(EndReason::TornDown),
+                    _ = flagged(&mut shutdown) => aborted = Some(EndReason::Shutdown),
+                }
+                if let Some(r) = aborted {
+                    break r;
+                }
+                if is_close {
+                    break EndReason::ForwardedClose;
+                }
+            }
+        }
+    };
+    if let Some(tm) = upstream_close(reason) {
+        let _ = tokio::time::timeout(SEND_GRACE, dst.send(tm)).await;
+    }
+    (reason, stats)
+}
+
+// ── App state, routes, handlers ─────────────────────────────────────────────
+
+pub struct AppState {
+    pub cfg: Config,
+    pub devices: DeviceStore,
+    pub challenges: Challenges,
+    pub metrics: std::sync::Arc<Metrics>,
+    pub limits: Limiters,
+    pub shutdown: Arc<watch::Sender<bool>>,
+    /// QR pairing sessions (B11); the poller feeds them from `pairing_file`.
+    pub pairing: crate::pairing::PairingSessions,
+    /// Where the daemon reads/writes pairing state + admits devices.
+    pub config_file: std::path::PathBuf,
+    /// Telegram command-menu cache (C1 `/v1/commands/menu`); dropped after
+    /// a successful `/update` passthrough.
+    pub menu: crate::api::MenuCache,
+    /// Session-scoped media claims (M1) — `media_id` → bound claim.
+    pub media: crate::media::MediaClaims,
+    /// Retained Branch fences (K37): the fence each `request_id` was sent with, so an exact retry
+    /// replays Hermes' receipt. Karga's own bookkeeping, kept beside the config file.
+    pub branch_retries: crate::branch_retries::RetainedFences,
+    /// Paired and last-seen dates per phone (F27.02), beside the config file.
+    pub activity: crate::devices::DeviceActivity,
+    /// Per-device media-claim limiter (M1).
+    pub media_claims: crate::ratelimit::DeviceLimiter,
+    /// M2: dedicated single-use nonce pool for `GET /challenge?for=media` —
+    /// media traffic can never consume chat-handshake nonces (and vice
+    /// versa: pools do not cross, 401 either way).
+    pub media_challenges: Challenges,
+    /// M2: per-device concurrent GET stream slots (contract §3).
+    pub media_streams: crate::media::StreamSlots,
+    /// N12: the push-wake hub (sender + registry). Shared by the register
+    /// routes and the observer (`crate::observer`).
+    pub push: crate::fcm::PushHub,
+    /// K50: the speech provider phone audio is forwarded to. None = dictation off.
+    pub dictation: Option<Arc<crate::dictation::route::Dictation>>,
+    /// N12: per-device register limiter (burst 2, refill 1/60 s —
+    /// push-wake contract §2.2).
+    pub push_register_device: crate::ratelimit::DeviceLimiter,
+    /// N12: dedicated single-use nonce pool for `GET /challenge?for=push`
+    /// (push-wake contract §2.1 — the M2 precedent; pools never cross).
+    pub push_challenges: Challenges,
+    /// N12: live `/ws` sessions per device fingerprint — the observer's
+    /// device-attached suppression input (R4c §2.1).
+    pub live: LiveDevices,
+}
+
+pub struct Limiters {
+    pub challenge: IpLimiter,
+    pub ws: IpLimiter,
+    /// /pair is rate-limited like /challenge (B11 contract).
+    pub pair: IpLimiter,
+    /// M2: dedicated budgets for the media routes — a media burst can never
+    /// drain the chat handshake's `/challenge` or `/ws` buckets.
+    pub media_challenge: IpLimiter,
+    pub media_request: IpLimiter,
+    /// N12 (push-wake contract §2.1/§2.2): push challenges + register,
+    /// per-IP burst 5 refill 1/10 s — isolated from every other bucket.
+    pub push_challenge: IpLimiter,
+    pub push_register: IpLimiter,
+}
+
+/// Test/daemon constructor with an injected session store + config path
+/// (in-proc tests must never touch the real config).
+// Used by e2e tests (tests/e2e/common.rs); the daemon builds its hub/live/
+// metrics explicitly so it can share them with the observer.
+#[allow(dead_code)]
+pub fn router_with(
+    cfg: Config,
+    devices: DeviceStore,
+    shutdown: Arc<watch::Sender<bool>>,
+    pairing: crate::pairing::PairingSessions,
+    config_file: std::path::PathBuf,
+) -> Router {
+    let metrics = std::sync::Arc::new(Metrics::default());
+    // The daemon's hub: production Google endpoints. Unreachable error —
+    // `config::load()` validation already refused an enabled non-dry-run
+    // config with a broken service account (contract §7).
+    let push = crate::fcm::PushHub::production(&cfg.push, metrics.clone())
+        .expect("push hub (config validation covers the service account)");
+    router_with_push(cfg, devices, shutdown, pairing, config_file, push, LiveDevices::default(), metrics)
+}
+
+/// [`router_with`] with injected push hub + live-device tracking — the N12
+/// lanes (daemon and e2e) share these instances with the observer so pushes,
+/// registration and suppression all see one state.
+#[allow(clippy::too_many_arguments)]
+pub fn router_with_push(
+    cfg: Config,
+    devices: DeviceStore,
+    shutdown: Arc<watch::Sender<bool>>,
+    pairing: crate::pairing::PairingSessions,
+    config_file: std::path::PathBuf,
+    push: crate::fcm::PushHub,
+    live: LiveDevices,
+    metrics: std::sync::Arc<Metrics>,
+) -> Router {
+    // the retained Branch fences live beside the config file; take the dir before it is moved below
+    let branch_retries = crate::branch_retries::RetainedFences::load(
+        config_file.parent().unwrap_or(std::path::Path::new(".")),
+    );
+    let activity = crate::devices::DeviceActivity::load(config_file.parent().unwrap_or(std::path::Path::new(".")));
+    let cfg_media = cfg.media.clone();
+    let media_claims = crate::ratelimit::DeviceLimiter::new(
+        cfg_media.claim_burst,
+        cfg_media.claim_refill_per_sec,
+    );
+    // A broken dictation setup turns dictation off; it never stops chat (the CF1 lesson).
+    let dictation = cfg.dictation.as_ref().and_then(|d| {
+        match crate::dictation::route::Dictation::load(d) {
+            Ok(loaded) => Some(Arc::new(loaded)),
+            Err(e) => {
+                tracing::error!("dictation is off: {e:#}. Run karga setup to repair it.");
+                None
+            }
+        }
+    });
+    let state = Arc::new(AppState {
+        dictation,
+        cfg,
+        devices,
+        challenges: Challenges::default(),
+        media_challenges: Challenges::default(),
+        metrics,
+        limits: Limiters {
+            challenge: IpLimiter::new(CHALLENGE_BURST, REFILL_PER_SEC),
+            ws: IpLimiter::new(WS_BURST, REFILL_PER_SEC),
+            pair: IpLimiter::new(CHALLENGE_BURST, REFILL_PER_SEC),
+            media_challenge: IpLimiter::new(
+                cfg_media.media_challenge_burst,
+                cfg_media.media_challenge_refill_per_sec,
+            ),
+            media_request: IpLimiter::new(
+                cfg_media.media_request_burst,
+                cfg_media.media_request_refill_per_sec,
+            ),
+            push_challenge: IpLimiter::new_slow(5, std::time::Duration::from_secs(10)),
+            push_register: IpLimiter::new_slow(5, std::time::Duration::from_secs(10)),
+        },
+        shutdown,
+        pairing,
+        config_file,
+        menu: crate::api::MenuCache::default(),
+        media: crate::media::MediaClaims::new(),
+        branch_retries,
+        activity,
+        media_claims,
+        media_streams: crate::media::StreamSlots::new(),
+        push,
+        push_challenges: Challenges::default(),
+        push_register_device: crate::ratelimit::DeviceLimiter::new_slow(
+            2,
+            std::time::Duration::from_secs(60),
+        ),
+        live,
+    });
+    Router::new()
+        .route("/health", get(health))
+        .route("/challenge", get(challenge))
+        .route("/ws", get(ws_upgrade))
+        .route("/v1/pair", axum::routing::post(pair_join_v1))
+        // Desktop command-center actions (update/restart): exact allowlist, see api.rs.
+        .route("/api/hermes/update/check", get(crate::api::handler))
+        .route(
+            "/api/hermes/update",
+            axum::routing::post(crate::api::handler),
+        )
+        .route(
+            "/api/gateway/restart",
+            axum::routing::post(crate::api::handler),
+        )
+        .route("/api/actions/:name/status", get(crate::api::handler))
+        // Memory status for the Memory tab (read only: GET only, see api.rs `allowed`)
+        .route("/api/memory", get(crate::api::handler))
+        // Dictation (K50): signed devices get the speech base URL and their token here,
+        // then send audio to karga-core, which forwards it to the configured provider.
+        .route("/v1/stt/config", get(crate::api::stt_config))
+        // Paired phones and "Unpair this phone" (F27.02, F27.03): `devices.rs`.
+        .route("/v1/devices", get(crate::devices::list))
+        .route("/v1/devices/self", axum::routing::delete(crate::devices::unpair_self))
+        .route("/dictation/v1/stt", axum::routing::post(crate::dictation::route::stt))
+        .route("/dictation/health", get(crate::dictation::route::health))
+        .route("/dictation/v1/cleanup", axum::routing::post(crate::dictation::route::cleanup))
+        .route("/dictation/v1/info", get(crate::dictation::route::info))
+        // Telegram's Stop-notice copy from the installed Hermes locale (B1) —
+        // `api::stop_notice` serves gateway.stop.stopped/.stopped_pending.
+        .route("/v1/locale/stop-notice", get(crate::api::stop_notice))
+        // Telegram's mid-turn busy-ack copy from the installed Hermes locale
+        // (N5c) — `api::busy_ack` serves gateway.busy.<pair>_head/_tail.
+        .route("/v1/locale/busy-ack", get(crate::api::busy_ack))
+        // Telegram's command menu, built by Hermes' own builder (C1) —
+        // `api::commands_menu` one-shots `telegram_menu_commands`.
+        .route("/v1/commands/menu", get(crate::api::commands_menu))
+        .route(
+            "/v1/chats/pins",
+            get(crate::chat_pins::handler).post(crate::chat_pins::handler),
+        )
+        // Session-scoped media relay (M1, docs/contracts/media.md) — claim
+        // then streamed fetch; `media.rs` owns both handlers.
+        .route("/v1/media/claim", axum::routing::post(crate::media::claim))
+        .route(
+            "/v1/media/:id",
+            get(crate::media::fetch).head(crate::media::fetch),
+        )
+        // Notification mode for signed devices (K44) — `notifications.rs`
+        // owns both: the per-server mode with the project's PUBLIC client
+        // settings, and the "send a test notification" action.
+        .route("/v1/notifications", get(crate::notifications::get))
+        .route(
+            "/v1/notifications/test",
+            axum::routing::post(crate::notifications::test),
+        )
+        // Push-wake registration (N12, docs/contracts/push-wake.md §2) —
+        // `fcm.rs` owns both handlers + the ?for=push challenge pool above.
+        .route(
+            "/v1/push/register",
+            axum::routing::post(crate::fcm::register),
+        )
+        .route(
+            "/v1/push/unregister",
+            axum::routing::post(crate::fcm::unregister),
+        )
+        .with_state(state)
+}
+
+/// Liveness, and the Hermes profile this server serves (K68) so a phone can name it: the pairing
+/// contract carries none.
+async fn health(State(state): State<Arc<AppState>>) -> impl IntoResponse {
+    Json(serde_json::json!({
+        "ok": true,
+        "service": "karga-core",
+        "profile": state.cfg.profile,
+        "metrics": state.metrics.snapshot(),
+    }))
+}
+
+async fn challenge(
+    State(state): State<Arc<AppState>>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    uri: axum::http::Uri,
+) -> Response {
+    // M2: `?for=media` draws from a dedicated bucket AND a dedicated
+    // single-use nonce pool, consumed only by the media routes; anything
+    // else (absent or another value) keeps the chat handshake's budget —
+    // pools never cross (contract §1).
+    let query = uri.query().unwrap_or("");
+    let has = |key: &str| query.split('&').any(|kv| kv == key);
+    if has("for=push") {
+        // N12: the push pool (push-wake contract §2.1) — same construction,
+        // consumed only by /v1/push/register|unregister.
+        if !state.limits.push_challenge.check(addr.ip()) {
+            state.metrics.rate_limited_push_challenge();
+            return (
+                StatusCode::TOO_MANY_REQUESTS,
+                Json(serde_json::json!({ "error": "rate limited" })),
+            )
+                .into_response();
+        }
+        return match state.push_challenges.issue() {
+            Some(nonce) => {
+                state.metrics.push_challenge_issued();
+                Json(serde_json::json!({ "nonce": nonce })).into_response()
+            }
+            None => {
+                state.metrics.push_nonce_cap_rejection();
+                (
+                    StatusCode::TOO_MANY_REQUESTS,
+                    Json(serde_json::json!({ "error": "nonce capacity" })),
+                )
+                    .into_response()
+            }
+        };
+    }
+    let media = has("for=media");
+    if media {
+        if !state.limits.media_challenge.check(addr.ip()) {
+            state.metrics.rate_limited_media_challenge();
+            return (
+                StatusCode::TOO_MANY_REQUESTS,
+                Json(serde_json::json!({ "error": "rate limited" })),
+            )
+                .into_response();
+        }
+        return match state.media_challenges.issue() {
+            Some(nonce) => {
+                state.metrics.media_challenge_issued();
+                Json(serde_json::json!({ "nonce": nonce })).into_response()
+            }
+            None => {
+                state.metrics.media_nonce_cap_rejection();
+                (
+                    StatusCode::TOO_MANY_REQUESTS,
+                    Json(serde_json::json!({ "error": "nonce capacity" })),
+                )
+                    .into_response()
+            }
+        };
+    }
+    if !state.limits.challenge.check(addr.ip()) {
+        state.metrics.rate_limited_challenge();
+        return (
+            StatusCode::TOO_MANY_REQUESTS,
+            Json(serde_json::json!({ "error": "rate limited" })),
+        )
+            .into_response();
+    }
+    match state.challenges.issue() {
+        Some(nonce) => {
+            state.metrics.challenges_issued();
+            Json(serde_json::json!({ "nonce": nonce })).into_response()
+        }
+        None => {
+            state.metrics.nonce_cap_rejection();
+            (
+                StatusCode::TOO_MANY_REQUESTS,
+                Json(serde_json::json!({ "error": "nonce capacity" })),
+            )
+                .into_response()
+        }
+    }
+}
+
+async fn ws_upgrade(
+    State(state): State<Arc<AppState>>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    headers: axum::http::HeaderMap,
+    ws: WebSocketUpgrade,
+) -> Result<Response, StatusCode> {
+    if !state.limits.ws.check(addr.ip()) {
+        state.metrics.rate_limited_ws();
+        return Err(StatusCode::TOO_MANY_REQUESTS);
+    }
+    if *state.shutdown.borrow() {
+        return Err(StatusCode::SERVICE_UNAVAILABLE); // draining (AUDIT F9)
+    }
+
+    let hdr = |name: &str| {
+        headers
+            .get(name)
+            .and_then(|v| v.to_str().ok())
+            .map(|s| s.to_string())
+            .unwrap_or_default()
+    };
+
+    let device = hdr("x-karga-device");
+    let nonce = hdr("x-karga-nonce");
+    let sig = hdr("x-karga-sig");
+
+    let conn = state.metrics.next_conn_id();
+    let fp = device_fingerprint(&device);
+    let devices = state.devices.current();
+    // X1-C: the compressed leg is offered by the app and agreed here, once, for
+    // the whole session. No header (every app build before X1-C, and any app that
+    // does not know the capability) means the splice stays verbatim.
+    let leg = Leg::from_header(
+        headers
+            .get(compress::HEADER)
+            .and_then(|v| v.to_str().ok()),
+    );
+
+    let mut verdict = verify(&devices, &state.challenges, &device, &nonce, &sig);
+    if verdict == Err("device not paired") {
+        // The allowlist poll runs every few seconds; a device paired moments
+        // ago may be on disk but not yet in memory (field: rejected 44 ms
+        // after /pair, reloaded 418 ms later). Re-read before refusing.
+        if let Ok(keys) = crate::config::load_raw_devices(&state.config_file) {
+            if keys.len() != devices.len() || keys.iter().zip(devices.iter()).any(|(a, b)| a != b) {
+                tracing::info!(
+                    devices = keys.len(),
+                    "allowlist refreshed on unknown device"
+                );
+                state.devices.replace(keys);
+                verdict = verify(
+                    &state.devices.current(),
+                    &state.challenges,
+                    &device,
+                    &nonce,
+                    &sig,
+                );
+            }
+        }
+    }
+
+    match verdict {
+        Ok(()) => {
+            state.metrics.handshakes_accepted();
+            tracing::info!(conn, device = %fp, ip = %addr.ip(), leg = leg.label(), "session open");
+            state.activity.seen(&fp, crate::pairing::unix_now());
+            let upstream_url = state.cfg.upstream_url();
+            let idle = Duration::from_secs(state.cfg.idle_timeout_secs);
+            let st = state.clone();
+            Ok(ws
+                .max_message_size(MAX_MESSAGE_BYTES) // AUDIT F3
+                .on_upgrade(move |socket| proxy(socket, upstream_url, idle, conn, fp, leg, st)))
+        }
+        Err(reason) => {
+            state.metrics.handshakes_rejected();
+            tracing::warn!(conn, device = %fp, ip = %addr.ip(), reason, "handshake rejected");
+            Err(StatusCode::UNAUTHORIZED)
+        }
+    }
+}
+
+/// Log fingerprint of a device given its base64 header value — computed over
+/// the DECODED key bytes so it matches the `pair`/`list` fingerprints (it used
+/// to hash the base64 text, which made one phone look like two devices).
+/// N12: the push state file keys on this (push-wake contract §1).
+pub fn device_fingerprint(device_b64: &str) -> String {
+    use base64::engine::general_purpose::STANDARD as B64;
+    use base64::Engine;
+    match B64.decode(device_b64.trim()) {
+        Ok(bytes) => fingerprint(&bytes),
+        Err(_) => fingerprint(device_b64.as_bytes()),
+    }
+}
+
+// ── QR pairing join (Karga pairing contract v1) ───────────────────────────
+
+/// Tail of the Karga join route (`/v1/pair`), reached only after proof of possession:
+/// consume the one-shot session, check the name, admit the device, answer.
+async fn finish_join(
+    state: &AppState,
+    addr: SocketAddr,
+    name: &str,
+    pubkey: &str,
+    nonce: &str,
+) -> Response {
+    // One-shot session: wrong/absent nonce → 404; expired → 410.
+    let session = match state.pairing.take(&nonce) {
+        Ok(s) => s,
+        Err(crate::pairing::TakeError::NotFound) => {
+            state.metrics.pair_rejected();
+            return pair_error(StatusCode::NOT_FOUND, "no pairing session for this nonce");
+        }
+        Err(crate::pairing::TakeError::Expired) => {
+            state.metrics.pair_rejected();
+            state
+                .pairing
+                .write_result(&nonce, "rejected", None, Some("session expired"));
+            return pair_error(StatusCode::GONE, "pairing session expired");
+        }
+    };
+    if session.name != name {
+        state.metrics.pair_rejected();
+        return pair_error(
+            StatusCode::BAD_REQUEST,
+            "name does not match the pairing session",
+        );
+    }
+
+    match crate::cli::admit_device(&state.config_file, &name, &pubkey) {
+        Ok(fp) => {
+            state.metrics.pair_accepted();
+            // Make the new key live now, not at the next poll tick.
+            if let Ok(keys) = crate::config::load_raw_devices(&state.config_file) {
+                state.devices.replace(keys);
+            }
+            tracing::info!(device = %fp, name = %name, ip = %addr.ip(), "device paired via QR");
+            state.activity.paired(&fp, crate::pairing::unix_now());
+            state.pairing.write_result(&nonce, "ok", Some(&fp), None);
+            Json(serde_json::json!({ "ok": true, "fingerprint": fp })).into_response()
+        }
+        Err(e) => {
+            state.metrics.pair_rejected();
+            let msg = format!("{e:#}");
+            state
+                .pairing
+                .write_result(&nonce, "rejected", None, Some(&msg));
+            let code = if msg.contains("already paired") {
+                StatusCode::CONFLICT
+            } else {
+                StatusCode::INTERNAL_SERVER_ERROR
+            };
+            pair_error(code, &msg)
+        }
+    }
+}
+
+/// POST /v1/pair — Karga pairing contract v1 (docs/contracts/karga-pairing.md §4).
+/// Versioned body `{v:1, name, pubkey_b64, nonce_b64, sig_b64}`; the signature
+/// domain is `karga-pair-v1` and the nonce is 43-character base64url. The legacy
+/// `/pair` route is removed (KARGA-CUT2).
+async fn pair_join_v1(
+    State(state): State<Arc<AppState>>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    body: axum::body::Bytes,
+) -> Response {
+    if !state.limits.pair.check(addr.ip()) {
+        state.metrics.rate_limited_pair();
+        return pair_error(StatusCode::TOO_MANY_REQUESTS, "rate limited");
+    }
+    let payload: serde_json::Value = match serde_json::from_slice(&body) {
+        Ok(v) => v,
+        Err(_) => {
+            state.metrics.pair_rejected();
+            return pair_error(StatusCode::BAD_REQUEST, "body is not JSON");
+        }
+    };
+    // Contract §4 step 2: the version is checked before any other field.
+    if payload.get("v").and_then(|v| v.as_u64()) != Some(1) {
+        state.metrics.pair_rejected();
+        return pair_error(StatusCode::BAD_REQUEST, "unsupported contract version");
+    }
+    let field = |k: &str| {
+        payload
+            .get(k)
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string()
+    };
+    let (name, pubkey, nonce, sig) = (
+        field("name"),
+        field("pubkey_b64"),
+        field("nonce_b64"),
+        field("sig_b64"),
+    );
+    // Contract §4 step 3: shape before any cryptography.
+    if let Err(reason) = crate::pairing::validate_karga_join(&name, &pubkey, &nonce, &sig) {
+        state.metrics.pair_rejected();
+        return pair_error(StatusCode::BAD_REQUEST, &reason.to_string());
+    }
+    let vk = match crate::config::parse_key(&pubkey) {
+        Ok(vk) => vk,
+        Err(e) => {
+            state.metrics.pair_rejected();
+            return pair_error(StatusCode::BAD_REQUEST, &format!("bad pubkey: {e:#}"));
+        }
+    };
+    // Contract §4 step 4: proof of possession before the offered key is trusted.
+    if let Err(reason) = crate::auth::verify_karga_possession(&vk, &nonce, &sig) {
+        state.metrics.pair_rejected();
+        state
+            .pairing
+            .write_result(&nonce, "rejected", None, Some(reason));
+        return pair_error(StatusCode::UNAUTHORIZED, reason);
+    }
+    finish_join(&state, addr, &name, &pubkey, &nonce).await
+}
+
+
+fn pair_error(status: StatusCode, error: &str) -> Response {
+    (status, Json(serde_json::json!({ "error": error }))).into_response()
+}
+
+// ── N12: per-device live-session tracking (observer suppression) ─────────
+
+/// Live `/ws` client sessions per device fingerprint. The observer's
+/// suppression is exact, not heuristic (R4c §2.6): a trigger pushes only
+/// while the sidecar has ZERO live proxied connections for the device —
+/// while the phone is connected it received the same frame live.
+#[derive(Clone, Default)]
+pub struct LiveDevices {
+    inner: std::sync::Arc<std::sync::Mutex<std::collections::HashMap<String, u64>>>,
+}
+
+impl LiveDevices {
+    /// Live session count for a device fingerprint (0 = suppressed nothing —
+    /// pushes are allowed).
+    pub fn count(&self, fp: &str) -> u64 {
+        self.inner
+            .lock()
+            .expect("live devices lock")
+            .get(fp)
+            .copied()
+            .unwrap_or(0)
+    }
+
+    /// RAII guard: one live session while it lives.
+    fn guard(&self, fp: &str) -> LiveGuard {
+        let mut g = self.inner.lock().expect("live devices lock");
+        *g.entry(fp.to_string()).or_insert(0) += 1;
+        drop(g);
+        LiveGuard {
+            inner: self.inner.clone(),
+            fp: fp.to_string(),
+        }
+    }
+}
+
+struct LiveGuard {
+    inner: std::sync::Arc<std::sync::Mutex<std::collections::HashMap<String, u64>>>,
+    fp: String,
+}
+
+impl Drop for LiveGuard {
+    fn drop(&mut self) {
+        let mut g = self.inner.lock().expect("live devices lock");
+        match g.get_mut(&self.fp) {
+            Some(n) if *n <= 1 => {
+                g.remove(&self.fp);
+            }
+            Some(n) => *n -= 1,
+            None => {}
+        }
+    }
+}
+
+// ── Connection lifecycle ────────────────────────────────────────────────────
+
+/// RAII gauge: one active connection while this guard lives.
+struct ActiveGuard<'a>(&'a Metrics);
+
+impl<'a> ActiveGuard<'a> {
+    fn new(m: &'a Metrics) -> Self {
+        m.conn_opened();
+        Self(m)
+    }
+}
+
+impl Drop for ActiveGuard<'_> {
+    fn drop(&mut self) {
+        self.0.conn_closed();
+    }
+}
+
+async fn close_client_with(client: WebSocket, code: u16, reason: &'static str) {
+    let (mut cs, _) = client.split();
+    let frame = CloseFrame {
+        code,
+        reason: Cow::Borrowed(reason),
+    };
+    let _ = tokio::time::timeout(SEND_GRACE, cs.send(Message::Close(Some(frame)))).await;
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn proxy(
+    client: WebSocket,
+    upstream_url: String,
+    idle: Duration,
+    conn: u64,
+    device: String,
+    leg: Leg,
+    state: Arc<AppState>,
+) {
+    let _active = ActiveGuard::new(&state.metrics);
+    // N12: this device counts as live (observer suppression) for exactly as
+    // long as the proxied connection lives.
+    let _live = state.live.guard(&device);
+    let started = Instant::now();
+    let mut shutdown_rx = state.shutdown.subscribe();
+
+    // Raced with SIGTERM during the upgrade handshake — don't even dial.
+    if *shutdown_rx.borrow_and_update() {
+        close_client_with(client, CLOSE_SHUTDOWN, "sidecar shutting down").await;
+        tracing::info!(
+            conn,
+            device = %device,
+            to_client_reason = ?EndReason::Shutdown,
+            dur_ms = started.elapsed().as_millis() as u64,
+            "session ended"
+        );
+        return;
+    }
+
+    match tokio_tungstenite::connect_async_with_config(
+        upstream_url,
+        // F3-b (B6, docs/QA.md): cap the upstream leg's buffered messages at
+        // the same 16 MiB as the client leg — tungstenite defaults to 64 MiB,
+        // letting a fragmented oversized dashboard message through.
+        Some(TsWsConfig {
+            max_message_size: Some(MAX_MESSAGE_BYTES),
+            ..Default::default()
+        }),
+        true, // TCP_NODELAY on the loopback leg
+    )
+    .await
+    {
+        Ok((upstream, _resp)) => {
+            let (us, ur) = upstream.split();
+            let (cs, cr) = client.split();
+            let (td_tx, td_up) = watch::channel(false);
+            let td_down = td_tx.subscribe();
+            let shut_up = shutdown_rx.clone();
+            let shut_down = shutdown_rx;
+            let (answer_tx, answer_rx) = mpsc::channel(ANSWERS_IN_FLIGHT);
+            let profile = state.cfg.profile.as_str();
+
+            let up = async {
+                let r = pump_up(ur, cs, td_up, shut_up, idle, leg, answer_rx).await;
+                let _ = td_tx.send(true); // bound the other direction (AUDIT F3)
+                r
+            };
+            let down = async {
+                let r = pump_down(cr, us, td_down, shut_down, idle, leg, profile, answer_tx).await;
+                let _ = td_tx.send(true);
+                r
+            };
+            let ((to_client_reason, s_down), (to_upstream_reason, s_up)) = tokio::join!(up, down);
+
+            state.metrics.add_down(s_down.frames, s_down.bytes); // upstream→client
+            state.metrics.add_up(s_up.frames, s_up.bytes); // client→upstream
+            tracing::info!(
+                conn,
+                device = %device,
+                to_client_reason = ?to_client_reason,
+                to_upstream_reason = ?to_upstream_reason,
+                frames_up = s_up.frames,
+                bytes_up = s_up.bytes,
+                frames_down = s_down.frames,
+                bytes_down = s_down.bytes,
+                dur_ms = started.elapsed().as_millis() as u64,
+                "session ended"
+            );
+        }
+        Err(e) => {
+            state.metrics.upstream_connect_failure();
+            // AUDIT F7.4: category only — the error's Display may embed the
+            // token-carrying upgrade URL.
+            tracing::error!(
+                conn,
+                kind = upstream_err_kind(&e),
+                "upstream connect failed"
+            );
+            close_client_with(client, CLOSE_UPSTREAM_UNAVAILABLE, "upstream unavailable").await;
+        }
+    }
+}
+
+// ── Tests ───────────────────────────────────────────────────────────────────
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use futures_util::stream;
+    use std::convert::Infallible;
+    use std::io;
+    use std::pin::Pin;
+    use std::task::{Context, Poll};
+    use tokio::sync::mpsc;
+
+    fn watches() -> (
+        (watch::Sender<bool>, watch::Receiver<bool>),
+        (watch::Sender<bool>, watch::Receiver<bool>),
+    ) {
+        (watch::channel(false), watch::channel(false))
+    }
+
+    fn axum_frame(code: u16, reason: &str) -> Message {
+        Message::Close(Some(CloseFrame {
+            code,
+            reason: Cow::Owned(reason.to_string()),
+        }))
+    }
+
+    fn ts_frame(code: u16, reason: &str) -> TM {
+        TM::Close(Some(TsCloseFrame {
+            code: TsCloseCode::from(code),
+            reason: Cow::Owned(reason.to_string()),
+        }))
+    }
+
+    /// A transcript-shaped payload well past the compression floor.
+    fn big_text(len: usize) -> TM {
+        let mut s = String::from("{\"messages\":[");
+        while s.len() < len {
+            s.push_str("{\"role\":\"user\",\"text\":\"a real sentence from the chat\"},");
+        }
+        s.push_str("]}");
+        TM::Text(s)
+    }
+
+    fn text_of(m: &TM) -> String {
+        match m {
+            TM::Text(t) => t.to_string(),
+            other => panic!("expected a text frame, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_leg_that_never_negotiated_splices_every_frame_verbatim() {
+        // The old-app path: no capability header, so nothing may change — this is
+        // the "an old app build must still connect" guarantee at frame level.
+        let big = big_text(4000);
+        assert_eq!(text_of(&compress_for_client(big.clone(), Leg::Off)), text_of(&big));
+        let plain = TM::Text("hi".into());
+        assert_eq!(text_of(&compress_for_client(plain, Leg::Off)), "hi");
+        let packed = compress::gzip(b"{\"a\":1}").expect("gzip");
+        let m = expand_from_client(Message::Binary(packed.clone()), Leg::Off);
+        assert!(matches!(m, Message::Binary(b) if b == packed));
+    }
+
+    #[test]
+    fn a_negotiated_leg_carries_big_text_as_gzipped_binary_and_back() {
+        let big = big_text(50_000);
+        let original = text_of(&big);
+        let out = compress_for_client(big, Leg::Gzip1);
+        let packed = match &out {
+            TM::Binary(b) => b.clone(),
+            other => panic!("a 50 KB text frame must ride as binary, got {other:?}"),
+        };
+        assert!(compress::is_gzip(&packed));
+        assert!(
+            packed.len() * 4 < original.len(),
+            "compression must actually win: {} vs {}",
+            packed.len(),
+            original.len()
+        );
+        // …and the dashboard gets exactly the frame it sent.
+        match expand_from_client(Message::Binary(packed), Leg::Gzip1) {
+            Message::Text(t) => assert_eq!(t, original),
+            other => panic!("the upstream must see text, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn frames_below_the_floor_stay_text_on_a_compressed_leg() {
+        // A streaming chat is mostly small deltas; framing overhead would make
+        // these bigger, and CPU is not free on a phone either.
+        let small = TM::Text("{\"t\":\"delta\"}".into());
+        assert_eq!(text_of(&compress_for_client(small.clone(), Leg::Gzip1)), text_of(&small));
+        assert!(compress::MIN_BYTES >= 1024, "the floor must stay off the deltas");
+    }
+
+    #[test]
+    fn an_uncompressed_client_frame_is_not_mistaken_for_one() {
+        // Text and honest binary both pass a compressed leg untouched.
+        let text = Message::Text("{\"jsonrpc\":\"2.0\"}".into());
+        assert!(matches!(expand_from_client(text.clone(), Leg::Gzip1), Message::Text(_)));
+        let binary = Message::Binary(b"{\"binary\":true}".to_vec());
+        assert!(matches!(
+            expand_from_client(binary.clone(), Leg::Gzip1),
+            Message::Binary(_)
+        ));
+    }
+
+    #[test]
+    fn a_frame_that_will_not_inflate_is_forwarded_not_fatal() {
+        // One bad frame must not take V's chat down: it goes upstream as it came
+        // and the gateway's own protocol error path answers for it.
+        let junk = Message::Binary(vec![0x1f, 0x8b, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0xff, 0xfe]);
+        match expand_from_client(junk.clone(), Leg::Gzip1) {
+            Message::Binary(b) => assert_eq!(b, vec![0x1f, 0x8b, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0xff, 0xfe]),
+            other => panic!("a broken gzip frame must pass through as binary, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn an_inflating_bomb_is_refused_and_left_as_binary() {
+        // Past the message ceiling the sidecar never expands it — client or no
+        // client, the leg's memory bound holds (AUDIT F3).
+        let bomb = compress::gzip(&vec![0u8; MAX_MESSAGE_BYTES + (1 << 20)]).expect("gzip");
+        match expand_from_client(Message::Binary(bomb.clone()), Leg::Gzip1) {
+            Message::Binary(b) => assert_eq!(b, bomb, "over the ceiling: forward, do not inflate"),
+            other => panic!("a bomb must not be inflated, got {other:?}"),
+        }
+    }
+
+    /// No frame was refused: the answers channel stays empty.
+    fn no_answers() -> mpsc::Receiver<TM> {
+        mpsc::channel(1).1
+    }
+
+    /// Where refusals would go; these tests' frames are never refused.
+    fn answer_sink() -> mpsc::Sender<TM> {
+        mpsc::channel(1).0
+    }
+
+    fn drain<T>(rx: &mut mpsc::UnboundedReceiver<T>) -> Vec<T> {
+        std::iter::from_fn(|| rx.try_recv().ok()).collect()
+    }
+
+    /// Test-only adapter: a tokio unbounded sender as a `Sink`. (tokio's
+    /// mpsc Sink impls were removed in 1.x and futures' channel would be a
+    /// new dependency — 20 lines win, AUDIT B2 "no new deps".)
+    struct ChannelSink<T>(mpsc::UnboundedSender<T>);
+
+    impl<T> Sink<T> for ChannelSink<T> {
+        type Error = Infallible;
+        fn poll_ready(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Result<(), Infallible>> {
+            Poll::Ready(Ok(()))
+        }
+        fn start_send(self: Pin<&mut Self>, item: T) -> Result<(), Infallible> {
+            self.0.send(item).expect("test receiver stays alive");
+            Ok(())
+        }
+        fn poll_flush(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Result<(), Infallible>> {
+            Poll::Ready(Ok(()))
+        }
+        fn poll_close(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Result<(), Infallible>> {
+            Poll::Ready(Ok(()))
+        }
+    }
+
+    // ── F1: frame mapping ──────────────────────────────────────────────
+
+    #[test]
+    fn upstream_to_client_matrix() {
+        assert!(
+            matches!(upstream_to_client(TM::Text("hi".into())), Some(Message::Text(t)) if t == "hi")
+        );
+        assert!(
+            matches!(upstream_to_client(TM::Binary(vec![1, 2])), Some(Message::Binary(b)) if b == vec![1, 2])
+        );
+        assert!(upstream_to_client(TM::Ping(vec![])).is_none());
+        assert!(upstream_to_client(TM::Pong(vec![])).is_none());
+        // Close codes+reasons relayed verbatim — incl. the dashboard's gates.
+        match upstream_to_client(ts_frame(4401, "auth")) {
+            Some(Message::Close(Some(f))) => {
+                assert_eq!(f.code, 4401);
+                assert_eq!(&*f.reason, "auth");
+            }
+            other => panic!("expected close frame, got {other:?}"),
+        }
+        assert!(matches!(
+            upstream_to_client(TM::Close(None)),
+            Some(Message::Close(None))
+        ));
+    }
+
+    #[test]
+    fn client_to_upstream_matrix() {
+        assert!(
+            matches!(client_to_upstream(axum_frame_text("yo")), Some(TM::Text(t)) if t == "yo")
+        );
+        assert!(
+            matches!(client_to_upstream(Message::Binary(vec![3])), Some(TM::Binary(b)) if b == vec![3])
+        );
+        assert!(client_to_upstream(Message::Ping(vec![])).is_none());
+        assert!(client_to_upstream(Message::Pong(vec![])).is_none());
+        match client_to_upstream(axum_frame(1008, "policy")) {
+            Some(TM::Close(Some(f))) => {
+                assert_eq!(u16::from(f.code), 1008);
+                assert_eq!(&*f.reason, "policy");
+            }
+            other => panic!("expected close frame, got {other:?}"),
+        }
+        assert!(matches!(
+            client_to_upstream(Message::Close(None)),
+            Some(TM::Close(None))
+        ));
+    }
+
+    fn axum_frame_text(t: &str) -> Message {
+        Message::Text(t.to_string())
+    }
+
+    // ── F2: close-code table ───────────────────────────────────────────
+
+    #[test]
+    fn sidecar_never_uses_dashboard_close_range() {
+        for r in [
+            EndReason::IdleTimeout,
+            EndReason::UpstreamLost,
+            EndReason::ClientGone,
+            EndReason::ForwardedClose,
+            EndReason::TornDown,
+            EndReason::Shutdown,
+        ] {
+            if let Some(f) = client_close(r) {
+                assert!(
+                    !(4400..=4499).contains(&f.code),
+                    "{r:?} → client code {}",
+                    f.code
+                );
+            }
+            if let Some(TM::Close(Some(f))) = upstream_close(r) {
+                assert!(
+                    !(4400..=4499).contains(&u16::from(f.code)),
+                    "{r:?} → upstream code {}",
+                    f.code
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn close_code_table() {
+        let codes = |r| client_close(r).map(|f| (f.code, f.reason.to_string()));
+        assert_eq!(
+            codes(EndReason::UpstreamLost),
+            Some((1011, "upstream lost".into()))
+        );
+        assert_eq!(
+            codes(EndReason::IdleTimeout),
+            Some((1001, "idle timeout".into()))
+        );
+        assert_eq!(
+            codes(EndReason::TornDown),
+            Some((1001, "connection ended".into()))
+        );
+        assert_eq!(
+            codes(EndReason::Shutdown),
+            Some((1001, "sidecar shutting down".into()))
+        );
+        // Nothing usefully to send in these cases (already relayed / peer dead).
+        assert!(client_close(EndReason::ForwardedClose).is_none());
+        assert!(client_close(EndReason::ClientGone).is_none());
+        assert!(upstream_close(EndReason::ForwardedClose).is_none());
+        assert!(upstream_close(EndReason::UpstreamLost).is_none());
+    }
+
+    #[test]
+    fn max_message_bytes_is_16mib() {
+        assert_eq!(MAX_MESSAGE_BYTES, 16 * 1024 * 1024);
+    }
+
+    #[test]
+    fn upstream_error_kinds_are_safe_categories() {
+        assert_eq!(upstream_err_kind(&TsError::Utf8), "utf8");
+        assert_eq!(
+            upstream_err_kind(&TsError::Io(io::Error::new(
+                io::ErrorKind::BrokenPipe,
+                "boom"
+            ))),
+            "io"
+        );
+        assert_eq!(upstream_err_kind(&TsError::ConnectionClosed), "closed");
+    }
+
+    // ── F1/F3: pumps ───────────────────────────────────────────────────
+
+    #[tokio::test]
+    async fn pump_up_forwards_and_propagates_close() {
+        let ((_, td), (_, sd)) = watches();
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let src = stream::iter(vec![
+            Ok::<TM, io::Error>(TM::Text("hello".to_string())),
+            Ok(TM::Ping(vec![0u8; 8])),
+            Ok(TM::Binary(vec![9])),
+            Ok(ts_frame(4403, "chat disabled")),
+        ]);
+        let (reason, stats) = pump_up(src, ChannelSink(tx), td, sd, Duration::from_secs(60), Leg::Off, no_answers()).await;
+        assert_eq!(reason, EndReason::ForwardedClose);
+        assert_eq!(stats.frames, 3); // ping dropped
+        assert_eq!(stats.bytes, "hello".len() as u64 + 1);
+        let got = drain(&mut rx);
+        assert!(matches!(&got[0], Message::Text(t) if t == "hello"));
+        assert!(matches!(&got[1], Message::Binary(b) if b == &vec![9]));
+        match &got[2] {
+            Message::Close(Some(f)) => {
+                assert_eq!(f.code, 4403); // dashboard gate code relayed (F1)
+                assert_eq!(&*f.reason, "chat disabled");
+            }
+            o => panic!("expected 4403 close, got {o:?}"),
+        }
+        assert_eq!(got.len(), 3); // no extra sidecar close after a relayed one
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn pump_up_idle_timeout_closes_with_reason() {
+        let ((_, td), (_, sd)) = watches();
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let src = stream::pending::<Result<TM, io::Error>>();
+        let (reason, _) = pump_up(src, ChannelSink(tx), td, sd, Duration::from_secs(300), Leg::Off, no_answers()).await;
+        assert_eq!(reason, EndReason::IdleTimeout);
+        let got = drain(&mut rx);
+        match &got[..] {
+            [Message::Close(Some(f))] => {
+                assert_eq!(f.code, 1001);
+                assert_eq!(&*f.reason, "idle timeout");
+            }
+            o => panic!("expected one idle close, got {o:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn pump_teardown_breaks_blocked_read() {
+        let ((td_tx, td), (_, sd)) = watches();
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let src = stream::pending::<Result<TM, io::Error>>();
+        let handle = tokio::spawn(pump_up(
+            src,
+            ChannelSink(tx),
+            td,
+            sd,
+            Duration::from_secs(3600),
+            Leg::Off,
+            no_answers(),
+        ));
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        td_tx.send(true).expect("teardown send");
+        let (reason, _) = tokio::time::timeout(Duration::from_secs(1), handle)
+            .await
+            .expect("teardown must bound a blocked read")
+            .expect("task join");
+        assert_eq!(reason, EndReason::TornDown);
+        let got = drain(&mut rx);
+        match &got[..] {
+            [Message::Close(Some(f))] => assert_eq!(&*f.reason, "connection ended"),
+            o => panic!("expected teardown close, got {o:?}"),
+        }
+    }
+
+    /// A sink whose readiness never comes — like a wedged TCP peer.
+    struct StuckSink;
+
+    impl Sink<Message> for StuckSink {
+        type Error = io::Error;
+        fn poll_ready(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Result<(), io::Error>> {
+            Poll::Pending
+        }
+        fn start_send(self: Pin<&mut Self>, _: Message) -> Result<(), io::Error> {
+            Ok(())
+        }
+        fn poll_flush(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Result<(), io::Error>> {
+            Poll::Pending
+        }
+        fn poll_close(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Result<(), io::Error>> {
+            Poll::Pending
+        }
+    }
+
+    /// A sink that errors immediately — like a gone TCP peer.
+    struct FailSink;
+
+    impl Sink<Message> for FailSink {
+        type Error = io::Error;
+        fn poll_ready(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Result<(), io::Error>> {
+            Poll::Ready(Err(io::Error::new(io::ErrorKind::BrokenPipe, "gone")))
+        }
+        fn start_send(self: Pin<&mut Self>, _: Message) -> Result<(), io::Error> {
+            Ok(())
+        }
+        fn poll_flush(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Result<(), io::Error>> {
+            Poll::Ready(Err(io::Error::new(io::ErrorKind::BrokenPipe, "gone")))
+        }
+        fn poll_close(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Result<(), io::Error>> {
+            Poll::Ready(Err(io::Error::new(io::ErrorKind::BrokenPipe, "gone")))
+        }
+    }
+
+    #[tokio::test]
+    async fn pump_up_send_stall_is_bounded_by_teardown() {
+        let ((td_tx, td), (_, sd)) = watches();
+        let src = stream::iter(vec![Ok::<TM, io::Error>(TM::Text("x".to_string()))]);
+        let handle = tokio::spawn(pump_up(src, StuckSink, td, sd, Duration::from_secs(3600), Leg::Off, no_answers()));
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        td_tx.send(true).expect("teardown send");
+        // The epilogue close-send against a stuck sink takes the full SEND_GRACE —
+        // that's the bound working as designed; give it grace + slack.
+        let (reason, stats) = tokio::time::timeout(SEND_GRACE + Duration::from_secs(1), handle)
+            .await
+            .expect("teardown must bound a stuck send")
+            .expect("task join");
+        assert_eq!(reason, EndReason::TornDown);
+        assert_eq!(stats.frames, 1); // counted before the aborted send
+    }
+
+    #[tokio::test]
+    async fn pump_up_dead_peer_send_reports_client_gone() {
+        let ((_, td), (_, sd)) = watches();
+        let src = stream::iter(vec![Ok::<TM, io::Error>(TM::Text("x".to_string()))]);
+        let (reason, _) = pump_up(src, FailSink, td, sd, Duration::from_secs(60), Leg::Off, no_answers()).await;
+        assert_eq!(reason, EndReason::ClientGone);
+    }
+
+    #[tokio::test]
+    async fn pump_shutdown_signal_closes_with_shutdown_reason() {
+        let ((_, td), (sd_tx, sd)) = watches();
+        sd_tx.send(true).expect("shutdown send");
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let src = stream::pending::<Result<TM, io::Error>>();
+        let (reason, _) = pump_up(src, ChannelSink(tx), td, sd, Duration::from_secs(3600), Leg::Off, no_answers()).await;
+        assert_eq!(reason, EndReason::Shutdown);
+        let got = drain(&mut rx);
+        match &got[..] {
+            [Message::Close(Some(f))] => {
+                assert_eq!(f.code, 1001);
+                assert_eq!(&*f.reason, "sidecar shutting down");
+            }
+            o => panic!("expected shutdown close, got {o:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn pump_down_relays_close_and_drops_ping() {
+        let ((_, td), (_, sd)) = watches();
+        let (tx, mut rx) = mpsc::unbounded_channel::<TM>();
+        let src = stream::iter(vec![
+            Ok::<Message, io::Error>(Message::Text(r#"{"id":1,"method":"gateway.ping"}"#.to_string())),
+            Ok(Message::Ping(vec![])),
+            Ok(axum_frame(1000, "bye")),
+        ]);
+        let (reason, stats) =
+            pump_down(src, ChannelSink(tx), td, sd, Duration::from_secs(60), Leg::Off, "default", answer_sink()).await;
+        assert_eq!(reason, EndReason::ForwardedClose);
+        assert_eq!(stats.frames, 2); // ping dropped
+        let got = drain(&mut rx);
+        assert!(matches!(&got[0], TM::Text(t) if t == r#"{"id":1,"method":"gateway.ping"}"#));
+        match &got[1] {
+            TM::Close(Some(f)) => {
+                assert_eq!(u16::from(f.code), 1000);
+                assert_eq!(&*f.reason, "bye");
+            }
+            o => panic!("expected client close relayed, got {o:?}"),
+        }
+    }
+
+    // ── K68: every frame reaches the server's profile ───────────────────
+
+    #[tokio::test]
+    async fn pump_down_aims_a_phones_default_at_the_servers_profile() {
+        let ((_, td), (_, sd)) = watches();
+        let (tx, mut rx) = mpsc::unbounded_channel::<TM>();
+        let src = stream::iter(vec![Ok::<Message, io::Error>(Message::Text(
+            r#"{"id":3,"method":"session.create","params":{"profile":"default","source":"karga"}}"#.to_string(),
+        ))]);
+        let (reason, _) =
+            pump_down(src, ChannelSink(tx), td, sd, Duration::from_secs(60), Leg::Off, "karga-test", answer_sink()).await;
+        assert_eq!(reason, EndReason::ClientGone);
+        let got = drain(&mut rx);
+        let sent: serde_json::Value = serde_json::from_str(&text_of(&got[0])).expect("json");
+        assert_eq!(sent["params"]["profile"], "karga-test");
+        assert_eq!(sent["params"]["source"], "karga");
+    }
+
+    #[tokio::test]
+    async fn a_refused_frame_never_reaches_hermes_and_the_phone_gets_the_answer() {
+        let ((_, td), (_, sd)) = watches();
+        let (up_tx, mut up_rx) = mpsc::unbounded_channel::<TM>();
+        let (answer_tx, answer_rx) = mpsc::channel(ANSWERS_IN_FLIGHT);
+        let src = stream::iter(vec![
+            Ok::<Message, io::Error>(Message::Text(r#"{"id":4,"method":"profiles.create","params":{"name":"x"}}"#.to_string())),
+            Ok(Message::Text(r#"{"id":5,"method":"gateway.ping"}"#.to_string())),
+        ]);
+        let (reason, stats) =
+            pump_down(src, ChannelSink(up_tx), td, sd, Duration::from_secs(60), Leg::Off, "work", answer_tx).await;
+        assert_eq!(reason, EndReason::ClientGone);
+        assert_eq!(stats.frames, 1, "only the ping went upstream");
+        let upstream: Vec<TM> = drain(&mut up_rx).into_iter().filter(|m| matches!(m, TM::Text(_))).collect();
+        assert_eq!(upstream.len(), 1, "the refused frame never went upstream");
+        assert!(text_of(&upstream[0]).contains("gateway.ping"));
+        // …and the upstream→phone pump delivers the refusal to the phone.
+        let ((_, td), (_, sd)) = watches();
+        let (client_tx, mut client_rx) = mpsc::unbounded_channel::<Message>();
+        let hermes = stream::iter(Vec::<Result<TM, io::Error>>::new());
+        let (_, _) = pump_up(hermes, ChannelSink(client_tx), td, sd, Duration::from_secs(60), Leg::Off, answer_rx).await;
+        let delivered = drain(&mut client_rx);
+        let answer = delivered
+            .iter()
+            .find_map(|m| match m {
+                Message::Text(t) => serde_json::from_str::<serde_json::Value>(t).ok(),
+                _ => None,
+            })
+            .expect("the phone gets an answer");
+        assert_eq!(answer["id"], 4);
+        assert_eq!(answer["error"]["code"], 4001);
+        assert_eq!(answer["error"]["message"], "profile_mismatch");
+    }
+}

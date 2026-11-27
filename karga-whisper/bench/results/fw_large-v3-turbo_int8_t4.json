@@ -1,0 +1,85 @@
+{
+ "engine": "faster-whisper",
+ "version": "1.2.1/ct2-4.8.2",
+ "model": "large-v3-turbo",
+ "device": "cpu",
+ "compute": "int8",
+ "threads": 4,
+ "cold_load_s": 63.247,
+ "peak_rss_mib": 2193.2,
+ "rows": [
+  {
+   "clip": "brief1_approval.wav",
+   "runs": 5,
+   "dur_s": 5.878,
+   "median_s": 2.3059,
+   "p95_s(max,n<=5)": 2.3749,
+   "rtf": 2.55,
+   "text": "The deployment finished. Check the staging dashboard and approve the rollout if the error rate looks fine."
+  },
+  {
+   "clip": "brief2_slash.wav",
+   "runs": 5,
+   "dur_s": 4.136,
+   "median_s": 2.0391,
+   "p95_s(max,n<=5)": 2.0883,
+   "rtf": 2.03,
+   "text": "Start a fresh session for the pairing work and show me the session list."
+  },
+  {
+   "clip": "brief3_background.wav",
+   "runs": 5,
+   "dur_s": 4.167,
+   "median_s": 2.0855,
+   "p95_s(max,n<=5)": 2.1005,
+   "rtf": 2.0,
+   "text": "Summarize today's cron results and send me the table when it is ready."
+  },
+  {
+   "clip": "brief4_reminder.wav",
+   "runs": 5,
+   "dur_s": 5.394,
+   "median_s": 2.105,
+   "p95_s(max,n<=5)": 2.1743,
+   "rtf": 2.56,
+   "text": "What is on my calendar tomorrow morning? Also cue a reminder for the dentist at 9."
+  },
+  {
+   "clip": "brief5_terminal.wav",
+   "runs": 5,
+   "dur_s": 7.058,
+   "median_s": 2.1908,
+   "p95_s(max,n<=5)": 2.2463,
+   "rtf": 3.22,
+   "text": "Wi-Fi keeps dropping on the second floor. Open a terminal and run the diagnostic script from the tools folder."
+  },
+  {
+   "clip": "short_ping.wav",
+   "runs": 5,
+   "dur_s": 1.307,
+   "median_s": 1.9835,
+   "p95_s(max,n<=5)": 2.0174,
+   "rtf": 0.66,
+   "text": "Approve the rollout."
+  },
+  {
+   "clip": "edge_silence.wav",
+   "runs": 5,
+   "dur_s": 3.0,
+   "median_s": 1.9718,
+   "p95_s(max,n<=5)": 2.034,
+   "rtf": 1.52,
+   "text": "Thank you."
+  },
+  {
+   "clip": "edge_noise.wav",
+   "runs": 5,
+   "dur_s": 3.0,
+   "median_s": 2.005,
+   "p95_s(max,n<=5)": 2.03,
+   "rtf": 1.5,
+   "text": "Thank you."
+  }
+ ],
+ "macro_wer": 0.0292
+}

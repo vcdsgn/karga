@@ -1,0 +1,244 @@
+{
+ "_about": "Synthetic dashboard WS frames of one patch call, in the shape of a probe turn: types, names, args, context and order as captured, every value made up by tools/synth_fixtures.py.",
+ "frames": [
+  {
+   "t": 0.218,
+   "frame": {
+    "jsonrpc": "2.0",
+    "method": "event",
+    "params": {
+     "type": "message.start",
+     "session_id": "rt-probe",
+     "seq": 2,
+     "payload": {}
+    }
+   }
+  },
+  {
+   "t": 0.4,
+   "frame": {
+    "jsonrpc": "2.0",
+    "method": "event",
+    "params": {
+     "type": "thinking.delta",
+     "session_id": "rt-probe",
+     "payload": {
+      "text": "(text)"
+     },
+     "seq": 4
+    }
+   }
+  },
+  {
+   "t": 5.785,
+   "frame": {
+    "jsonrpc": "2.0",
+    "method": "event",
+    "params": {
+     "type": "thinking.delta",
+     "session_id": "rt-probe",
+     "payload": {
+      "text": "(text)"
+     },
+     "seq": 6
+    }
+   }
+  },
+  {
+   "t": 5.785,
+   "frame": {
+    "jsonrpc": "2.0",
+    "method": "event",
+    "params": {
+     "type": "tool.generating",
+     "session_id": "rt-probe",
+     "payload": {
+      "name": "patch"
+     },
+     "seq": 7
+    }
+   }
+  },
+  {
+   "t": 5.808,
+   "frame": {
+    "jsonrpc": "2.0",
+    "method": "event",
+    "params": {
+     "type": "thinking.delta",
+     "session_id": "rt-probe",
+     "payload": {
+      "text": "(text)"
+     },
+     "seq": 8
+    }
+   }
+  },
+  {
+   "t": 6.009,
+   "frame": {
+    "jsonrpc": "2.0",
+    "method": "event",
+    "params": {
+     "type": "tool.start",
+     "session_id": "rt-probe",
+     "payload": {
+      "tool_id": "call_345399af98d34889a4d8d52a",
+      "name": "patch",
+      "context": "/home/user/.hermes/cache/scratch/release-ledger.md",
+      "args": {
+       "new_string": "| row | status: landed 0a1b2c3 after the gate, 1474 tests, 0 failures, delivered to the phone |",
+       "old_string": "| row | status: queued for the tool-card check, waiting on the gate |",
+       "path": "/home/user/.hermes/cache/scratch/release-ledger.md"
+      }
+     },
+     "seq": 9
+    }
+   }
+  },
+  {
+   "t": 6.136,
+   "frame": {
+    "jsonrpc": "2.0",
+    "method": "event",
+    "params": {
+     "type": "tool.complete",
+     "session_id": "rt-probe",
+     "payload": {
+      "tool_id": "call_345399af98d34889a4d8d52a",
+      "name": "patch",
+      "args": {
+       "new_string": "| row | status: landed 0a1b2c3 after the gate, 1474 tests, 0 failures, delivered to the phone |",
+       "old_string": "| row | status: queued for the tool-card check, waiting on the gate |",
+       "path": "/home/user/.hermes/cache/scratch/release-ledger.md"
+      },
+      "inline_diff": "  ┊ review diff\n\u001b[38;2;126;184;246ma///home/user/.hermes/cache/scratch/release-ledger.md → b///home/user/.hermes/cache/scratch/release-ledger.md\u001b[0m\n\u001b[38;2;84;94;107m@@ -1,3 +1,3 @@\u001b[0m\n\u001b[38;2;84;94;107m # probe\u001b[0m\n\u001b[38;2;255;255;255;48;2;123;40;28m-| row | status: queued for the tool-card check, waiting on the gate |\u001b[0m\n\u001b[38;2;255;255;255;48;2;24;104;41m+| row | status: landed 0a1b2c3 after the gate, 1474 tests, 0 failures, delivered to the phone |\u001b[0m\n\u001b[38;2;84;94;107m | tail | unchanged |\u001b[0m",
+      "duration_s": 0.12712693214416504,
+      "result": {
+       "diff": "--- a///home/user/.hermes/cache/scratch/release-ledger.md\n+++ b///home/user/.hermes/cache/scratch/release-ledger.md\n@@ -1,3 +1,3 @@\n # probe\n-| row | status: queued for the tool-card check, waiting on the gate |\n+| row | status: landed 0a1b2c3 after the gate, 1474 tests, 0 failures, delivered to the phone |\n | tail | unchanged |\n",
+       "files_modified": [
+        "/home/user/.hermes/cache/scratch/release-ledger.md"
+       ],
+       "lint": {
+        "status": "skipped",
+        "message": "No linter for .md files"
+       },
+       "resolved_path": "/home/user/.hermes/cache/scratch/release-ledger.md",
+       "success": true
+      },
+      "context": "/home/user/.hermes/cache/scratch/release-ledger.md"
+     },
+     "seq": 10
+    }
+   }
+  },
+  {
+   "t": 6.174,
+   "frame": {
+    "jsonrpc": "2.0",
+    "method": "event",
+    "params": {
+     "type": "thinking.delta",
+     "session_id": "rt-probe",
+     "payload": {
+      "text": "(text)"
+     },
+     "seq": 11
+    }
+   }
+  },
+  {
+   "t": 10.456,
+   "frame": {
+    "jsonrpc": "2.0",
+    "method": "event",
+    "params": {
+     "type": "thinking.delta",
+     "session_id": "rt-probe",
+     "payload": {
+      "text": "(text)"
+     },
+     "seq": 13
+    }
+   }
+  },
+  {
+   "t": 10.456,
+   "frame": {
+    "jsonrpc": "2.0",
+    "method": "event",
+    "params": {
+     "type": "message.delta",
+     "session_id": "rt-probe",
+     "payload": {
+      "text": "(text)"
+     },
+     "seq": 14
+    }
+   }
+  },
+  {
+   "t": 10.456,
+   "frame": {
+    "jsonrpc": "2.0",
+    "method": "event",
+    "params": {
+     "type": "thinking.delta",
+     "session_id": "rt-probe",
+     "payload": {
+      "text": "(text)"
+     },
+     "seq": 15
+    }
+   }
+  },
+  {
+   "t": 10.456,
+   "frame": {
+    "jsonrpc": "2.0",
+    "method": "event",
+    "params": {
+     "type": "message.complete",
+     "session_id": "rt-probe",
+     "payload": {
+      "text": "(text)",
+      "usage": {
+       "model": "glm-5.3",
+       "input": 447,
+       "output": 163,
+       "reasoning": 70,
+       "prompt": 36671,
+       "completion": 163,
+       "total": 36834,
+       "calls": 2,
+       "context_used": 18489,
+       "context_max": 1000000,
+       "context_percent": 2,
+       "context_source": "provider_usage",
+       "context_estimated": false,
+       "compressions": 0,
+       "cache_hit_pct": 99,
+       "avg_latency_s": 4.9,
+       "avg_tps": 16.8,
+       "active_subagents": 0
+      },
+      "status": "complete",
+      "persisted_turn": {
+       "row_ids": [
+        149081,
+        149082,
+        149083,
+        149084
+       ],
+       "complete": true,
+       "user_row_id": 149081,
+       "final_assistant_row_id": 149084
+      },
+      "reasoning": "(reasoning)"
+     },
+     "seq": 16
+    }
+   }
+  }
+ ]
+}

@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources xmlns:tools="http://schemas.android.com/tools">
+    <!-- Dark (night) window: the canvas of the dark palette. The base values/themes.xml has the Light canvas. -->
+    <style name="Theme.Karga" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/karga_bg</item>
+        <item name="android:enforceStatusBarContrast">false</item>
+        <item name="android:enforceNavigationBarContrast">false</item>
+        <item name="android:windowLayoutInDisplayCutoutMode">shortEdges</item>
+    </style>
+
+    <!-- Dark starting window: the same ground and the same bars in the ink ground, with light icons. The base
+         values/themes.xml has the paper ground with dark icons. -->
+    <style name="Theme.Karga.Starting" parent="Theme.Karga">
+        <item name="android:windowBackground">@drawable/karga_launch_background</item>
+        <item name="android:statusBarColor">@color/karga_launch_top</item>
+        <item name="android:navigationBarColor">@color/karga_launch_bottom</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:windowLightNavigationBar" tools:targetApi="o_mr1">false</item>
+    </style>
+</resources>

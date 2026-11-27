@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Mirrors theme/Color.kt DarkColors.bg — keeps the pre-Compose window dark. -->
+    <color name="karga_bg">#171614</color>
+    <!-- Light canvas (Figma Color / Light, bg/canvas, todo #45). -->
+    <color name="karga_bg_light">#FFFFFF</color>
+    <!-- The F00.01 splash ground in Light (Figma 137:1174: paper #FFFFFF to #F0F0F0, top to bottom). The platform
+         splash on Android 12+ cannot draw the gradient and takes the mid tone. values-night/colors.xml has the ink
+         ground. -->
+    <color name="karga_launch_top">#FFFFFF</color>
+    <color name="karga_launch_mid">#F8F8F8</color>
+    <color name="karga_launch_bottom">#F0F0F0</color>
+    <!-- The Light app icon's tile (Figma Brand, `Logo / App icon` Mode=Light): the adaptive launcher icon's
+         background. Deliberately no night variant: the launcher is always the Light icon (V, 2026-11-24). -->
+    <color name="karga_launch_tile">#FFFFFF</color>
+</resources>

@@ -1,0 +1,10 @@
+{
+  "value": "glm-5.3 --provider zai --session --reasoning max",
+  "model_input": "glm-5.3",
+  "explicit_provider": "zai",
+  "scope": "session",
+  "is_session": true,
+  "is_global": false,
+  "reasoning_effort": "max",
+  "errors": []
+}

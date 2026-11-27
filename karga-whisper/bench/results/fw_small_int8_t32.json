@@ -1,0 +1,84 @@
+{
+ "engine": "faster-whisper",
+ "version": "1.2.1/ct2-4.8.2",
+ "model": "small",
+ "device": "cpu",
+ "compute": "int8",
+ "threads": 32,
+ "cold_load_s": 0.705,
+ "peak_rss_mib": 667.9,
+ "rows": [
+  {
+   "clip": "brief1_approval.wav",
+   "runs": 5,
+   "dur_s": 5.878,
+   "median_s": 0.5311,
+   "p95_s(max,n<=5)": 0.5565,
+   "rtf": 11.07,
+   "text": "The deployment finished, check the staging dashboard and approve the rollout if the error rate looks fine."
+  },
+  {
+   "clip": "brief2_slash.wav",
+   "runs": 5,
+   "dur_s": 4.136,
+   "median_s": 0.4673,
+   "p95_s(max,n<=5)": 0.4775,
+   "rtf": 8.85,
+   "text": "Start a fresh session for the pairing where can show me the session list."
+  },
+  {
+   "clip": "brief3_background.wav",
+   "runs": 5,
+   "dur_s": 4.167,
+   "median_s": 0.4785,
+   "p95_s(max,n<=5)": 0.4872,
+   "rtf": 8.71,
+   "text": "Summarize today's cron results and send me the table when it is ready"
+  },
+  {
+   "clip": "brief4_reminder.wav",
+   "runs": 5,
+   "dur_s": 5.394,
+   "median_s": 0.4995,
+   "p95_s(max,n<=5)": 0.521,
+   "rtf": 10.8,
+   "text": "What is on my calendar tomorrow morning? Also cue a reminder for the dentist at nine."
+  },
+  {
+   "clip": "brief5_terminal.wav",
+   "runs": 5,
+   "dur_s": 7.058,
+   "median_s": 0.5486,
+   "p95_s(max,n<=5)": 0.5707,
+   "rtf": 12.86,
+   "text": "Wi-Fi keeps dropping on the second floor, open a terminal and run the diagnostic script from the tools folder."
+  },
+  {
+   "clip": "short_ping.wav",
+   "runs": 5,
+   "dur_s": 1.307,
+   "median_s": 0.3651,
+   "p95_s(max,n<=5)": 0.3717,
+   "rtf": 3.58,
+   "text": "So, prove the rollout."
+  },
+  {
+   "clip": "edge_silence.wav",
+   "runs": 5,
+   "dur_s": 3.0,
+   "median_s": 0.3428,
+   "p95_s(max,n<=5)": 0.3684,
+   "rtf": 8.75,
+   "text": ""
+  },
+  {
+   "clip": "edge_noise.wav",
+   "runs": 5,
+   "dur_s": 3.0,
+   "median_s": 0.3278,
+   "p95_s(max,n<=5)": 0.3337,
+   "rtf": 9.15,
+   "text": ""
+  }
+ ]
+}

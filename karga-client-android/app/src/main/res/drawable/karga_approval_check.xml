@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Karga "always allowed" check (F11.04, F11.05) from Figma. Colour fixed by the design (success green). -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="18dp"
+    android:height="18dp"
+    android:viewportWidth="18"
+    android:viewportHeight="18">
+    <path
+        android:fillColor="#FF3DD68C"
+        android:pathData="M14.5356 4.03569C14.7919 3.7794 15.2081 3.77941 15.4644 4.03569C15.7206 4.29197 15.7206 4.70812 15.4644 4.9644L7.21435 13.2144C6.95807 13.4707 6.54192 13.4707 6.28564 13.2144L2.53564 9.4644C2.27936 9.20812 2.27936 8.79197 2.53564 8.53569C2.79192 8.2794 3.20807 8.2794 3.46435 8.53569L6.75 11.8213L14.5356 4.03569Z"/>
+</vector>

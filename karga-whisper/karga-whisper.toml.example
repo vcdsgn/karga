@@ -1,0 +1,12 @@
+# karga-whisper configuration. Copy to ~/.config/karga/karga-whisper.toml (mode 0600).
+# The token is a bearer secret; generate a long random value, never commit it.
+
+bind = "127.0.0.1:8905"   # loopback: phones reach karga-whisper through karga-core (K50)
+
+[whisper]
+enabled = true
+token = "replace-with-a-long-random-token"
+port = 8905
+model_dir = "models"
+language = "auto"       # auto (detected once per recording) or a Whisper code: en, tr, de, …
+partials = "tail"       # tail | windows

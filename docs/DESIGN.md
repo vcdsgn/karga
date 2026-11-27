@@ -1,0 +1,146 @@
+# Karga — design
+
+Visual system, flows, architecture and wire contracts. Product decisions live in [BRIEF.md](BRIEF.md); decision IDs (K01…) refer to it.
+
+## 1. Figma
+
+| File | What | Status |
+| --- | --- | --- |
+| Karga — Android client | `00 · Cover`, `01 · Foundations`, `02 · Components`, `03 · Flows` (F00–F35), Brand page | Approved (K22), implemented |
+| Karga — terminal | `02 · Server onboarding` (18 flow rows), `03 · TUI components` (`80:134`) | Approved (K17), implemented |
+
+The Figma files are private and are not linked from the public repository; this section records what was approved and built from them. Only frames V has explicitly approved are specifications. Content in mocks (server names, models, IPs, QR payloads) is placeholder.
+
+## 2. Rules for every Figma screen
+
+1. **Never make a screen a component.** Screens are plain frames composed of library instances.
+2. **Build bottom-up:** foundations → atoms → molecules → organisms → screens.
+3. **Reuse before creating.** If something is missing, add the smallest component that solves it to the library.
+4. **Fix the component, not the screen.** No detached instances and no per-screen restyling.
+5. **Only layout containers are hand-made:** fill-less auto-layout frames, no text.
+6. **Variants** only for states that change appearance; text properties for every user-facing string; booleans for optional parts. Every property is wired to a layer.
+7. **Colour from variables only**, never raw hex (exception: QR black/white).
+8. **Flow boards:** one flow per row, read left to right, screens named `Fxx.yy / screen-key`. Show each state once, in Dark; themes live in tokens, not in duplicated rows.
+9. **Done means:** no detached instances, no hand-styled text, no overflow or clipped text, each row visually checked.
+10. **Do not change V's terminal frame styling.**
+
+## 3. Android client
+
+**Direction (K21, K40):** ChatGPT-mobile restraint: one column, plain assistant text, grey user bubbles, one rounded composer. Glass blur only on floating chrome. Mono palette; lavender reserved for dictation, recording and focus. Roboto Flex for UI, Roboto Mono for code, Geist SemiBold −4% only in the wordmark. Theme: System / Light / Dark. No Material components.
+
+**Composer:** speech-first. With dictation set up, the idle composer shows the mic as the primary action. Without it, the composer is send-first, has no mic and shows no nags. Dictation never auto-sends, and the original transcript stays one tap away until sending.
+
+**Library:** foundations (primitive ramps, semantic `bg/*`, `text/*`, `icon/*`, `border/*` in Light/Dark, `space/*`, `radius/*`, 12 `Karga/*` text styles, `Glass/Bar`, `Elevation/*`), Brand, 72 icons, atoms, molecules and organisms. Screens are 412 × 915 frames.
+
+**Flows:**
+
+| # | Flow | # | Flow |
+| --- | --- | --- | --- |
+| 00 | Launch / splash | 15 | Background work |
+| 01 | Pair with a QR code | 16 | Notifications |
+| 02 | Pair with a link (paste) | 17 | Find and manage chats |
+| 03 | Pairing code expired | 18 | Model and reasoning |
+| 04 | Phone can't reach the server | 19 | Attach a photo or file |
+| 05 | Server without dictation | 20 | Slash commands and goals |
+| 06 | First message, typed | 21 | Context and compression |
+| 07 | Dictate a message | 22 | Automations (F22.01–F22.12, K41) |
+| 08 | Compare with the original | 23 | Skills, tools, MCP and memory |
+| 09 | When dictation has trouble | 24 | Settings |
+| 10 | See what the agent is doing | 25 | Turn on dictation later |
+| 11 | Approve a command | 26 | Connection lost and regained |
+| 12 | Answer a question | 27 | Servers and devices |
+| 13 | Provide a secret or password | 28 | Tables |
+| 14 | Steer, queue or stop | 29 | Charts |
+| 30 | Notification setup and status | 31 | Read a long reply (Jump to latest) |
+| 32 | Recover a dictation take | 33 | Full-screen composer |
+| 34 | Read code and links in a reply | 35 | Switch models |
+
+**Motion:** organic and quiet. Things that respond to a person (a press, the voice) use springs; things that wait (thinking, transcribing) breathe on slow sine curves, never linear blinks or spinners alone. Motion never delays input, never loops faster than once a second, and every loop stops when its state ends. Android's "remove animations" setting turns it all off. Values live in `KargaMotion` (code) and are the source of truth:
+
+| Moment | Motion |
+| --- | --- |
+| Press (buttons, icon buttons, rows) | scale to 0.96 on touch, spring back (damping 0.6, stiffness 800) |
+| Listening (F07.03) | live 32-bar waveform from the recorder's meter, each bar easing to its level (about 80 ms); a lavender halo behind Finish swells with the voice level and breathes on a 2.8 s sine when quiet |
+| Transcribing (F07.04) | the last recorded bars settle into a low travelling wave (1.6 s period); "Transcribing…" breathes between 55 % and 100 % opacity |
+| Composer mode change | idle ↔ recording ↔ transcribing crossfade with a slight rise (220 ms, emphasized easing) |
+| Working (F06.03, V 2026-11-26) | "Thinking" in `text/secondary` at the end of a running turn, with a soft `text/primary` band passing over the glyphs left to right every 1.8 s (the one gradient outside the brand, clipped to the text). It stays through every quiet stretch: before the first token, between tools, and 1.2 s after the text pauses; it steps aside while a tool row spins, while text or reasoning streams, and while an approval or question waits. Fades in and out over 220 ms |
+| Dictation chip (Refined / Not refined) | pops in: fade with scale 0.9 → 1 on a spring |
+| Reasoning row open/close, tool row done | size change on a spring; the tool's spinner crossfades to its check |
+| Sheets and scrim | the sheet rises from its own height on a spring (damping 0.85, stiffness 400); the scrim fades in over 220 ms |
+| Toasts | rise 12 dp and fade in, 220 ms |
+
+Copy reuses Hermes Desktop strings where they exist ("Approval needed", "Run", "Reject", "Allow this session", "Always allow…", "Skip", "Confirm and continue").
+
+**Brand (K46, K47):** the crow. Launcher and Play Store icons are always the Light app icon. Everything else follows the theme; the mark uses `text/primary` and `bg/canvas`. Sources are the Figma exports in `karga-client-android/brand/`; `tools/gen_karga_brand.py` generates every asset. Never redraw by hand.
+
+## 4. Server terminal (TUI)
+
+- **Type:** JetBrains Mono 15/20, one size; hierarchy from weight, colour and spacing. Styles `TUI/Regular`, `TUI/Bold`.
+- **Colour:** `text`, `secondary`, `terminal/accent` (lavender `#B4A7FF`), `terminal/success|danger|warning`, `background`, `border`.
+- **Glyphs:** single-cell only: `● ✕ ⚠ ■ □ · └ ❯ █ → ─ │ ╭ ╮ ╰ ╯ ▀ ▄ ▐ ▌`. Never `✓ ✗ ○ ⎿ ◉` in aligned content; `✔ ⏺ ✳` render double width.
+- **Screen:** 1000 × 720 frame, 36 padding, 16 gap. Order: `Header` → `Prompt title` (or `Welcome banner`) → `Content` → `Key hints`. Blocking errors, consent and summaries go in a `Panel` of the matching tone; choices follow the panel.
+- **Copy:** terse, one idea per line, sentence case; say what happened and what to do next. No reassurance filler. Key hints are lowercase `key to action` joined by ` · `.
+- **Modules:** Core (required), dictation (recommended), notifications (optional). Setup returns to the shell; pairing is `karga pair`.
+- **Modules behave alike:** Enter on a module opens its choices (Dictation: `dictation › source`; Notifications: the mode picker) and finishing returns to Modules with the row's tag naming the choice; Space turns a module off at once, or on through its choices. Dictation set up here is not asked again in the walk-through. `karga setup dictation` (and Change dictation) starts at `dictation › source`; `karga setup notifications` starts at the notification mode.
+- **Dictation screens (K51):** `dictation › source` (On this computer / Your own speech API) → `dictation › model` ("Which speech model?": one line saying this computer can run local speech, then one choice per model that fits with its role, speed and accuracy dots and either "installed" or its download size; the current model reads Keep, others Switch to (K52); models that do not fit are named with the reason. Below the minimum: the failing requirement lines, then Use a speech API instead / Skip dictation) or the existing `dictation › speech` fields. Local skips cleanup. Nothing is downloaded before Save and install. After install, setup asks whether Karga starts when the computer starts (systemd linger).
+
+## 5. Architecture
+
+```
+karga-client-android ──(tailnet, Ed25519-signed)──▶ karga-core :8904 ──▶ Hermes dashboard (karga-dashboard, loopback)
+                                              │                    └─ tui_gateway JSON-RPC (native gateway, attach-only)
+                                                     └──▶ speech: karga-whisper (loopback) or the user's OpenAI-compatible API
+```
+
+- **Hermes is the agent backend.** Karga reuses Hermes Desktop/serve protocols, methods and strings (upstream contract: `apps/shared/src/gateway-contract.openrpc.json` in the Hermes repo). Karga never adds a parallel agent API and never edits Hermes.
+- **karga-core** (`karga-core/`): pairing, device auth, a WebSocket proxy to the gateway that keeps every frame in the server's Hermes profile (K68), signed REST passthrough, media, notification modes, and the `karga` setup TUI. Config lives in `~/.config/karga/` (mode 600).
+- **karga-whisper** (`karga-whisper/`): `POST /v1/audio/transcriptions` (OpenAI-compatible, 16 kHz mono PCM16 WAV, bearer token), `POST /v1/stt` (streaming NDJSON partial/final), `GET /health`. Binds loopback; only karga-core talks to it.
+
+## 6. Wire contracts
+
+The executable specification is the fixture set in `testdata/contracts/` (regenerate with each folder's `make_fixtures.py`). Server and Android tests both read it.
+
+**Pairing v1 (K26, K31):**
+- QR / paste payload: `karga-pair://<host>:<port>/<device-name>/<nonce>?v=1`.
+  - Device name: 1–64 characters of `[A-Za-z0-9._-]`.
+  - Nonce: exactly 43 characters of unpadded base64url.
+  - `v=1` is required; userinfo is rejected.
+- Join with `POST /v1/pair`, body `{v, name, pubkey_b64, nonce_b64, sig_b64}`.
+  - `pubkey_b64` is the standard base64 of the 32-byte Ed25519 key.
+  - The signature is Ed25519 over `karga-pair-v1` followed by the exact `nonce_b64` text.
+  - The server checks possession before touching session state.
+- Codes are single-use, last five minutes, and the server alone decides expiry.
+
+**Chat v1 (K28, K29):**
+- **Handshake:**
+  1. `GET /challenge` returns a single-use nonce that expires after 60 s.
+  2. The client signs `karga-hs1` followed by the nonce text.
+  3. The client sends the request with headers `X-Karga-Device`, `X-Karga-Nonce` and `X-Karga-Sig`.
+  4. The server consumes the nonce only after the signature verifies.
+  5. Every failure returns 401 with no detail; rate limits return 429.
+- **Transport:** JSON-RPC 2.0 over `/ws`.
+  - Offering `X-Karga-Compress: gzip1` lets the server send large frames as binary gzip (magic `1f 8b`).
+- **Methods are Hermes's own:**
+  - Sessions: `session.create` (with `source: "karga"` and `idempotency_key`), `session.resume`, `session.list`, `session.history`, `session.events.since`, `session.title`, `session.mutate`.
+  - Turns and requests: `prompt.submit`, `session.interrupt`, `session.steer`, `approval.respond`.
+  - Unknown notifications are ignored.
+- **Profile (K68):** the server answers for one Hermes profile, the one `karga setup` saved (`profile` in `karga.toml`); its dashboard runs in it (`hermes --profile <name> dashboard`, plus `--isolated` for a named profile).
+  - A request's `params.profile` is set to that profile, whatever the phone sent; `profiles.describe|configure|get_asset|set_asset` get it as `name`.
+  - Refused with Hermes' own `4001 profile_mismatch`: every other `profiles.*` verb, any other parameter key naming a profile (at any depth), and a `cron.manage` delivery to another profile's Bot Chat.
+  - A text frame the server cannot read as JSON is answered with `-32700 parse error` and never forwarded.
+- **Replay:** the client keeps `latest_seq` and `epoch` per session.
+  - After a reconnect it calls `session.events.since`.
+  - On `truncated` or a new epoch, it drops its local view and refetches `session.history`.
+- **Sends:** `prompt.submit` has no idempotency key. A send that got no response is retried only after replay shows the user row is absent.
+
+**Dictation (K50):**
+- `GET /v1/stt/config` (signed like the chat handshake) returns `{base_url, token}`: `base_url` is `http://<core bind>/dictation`; `token` is `kd1.<device key>.<hmac>`, bound to the paired device's key, so unpairing revokes it. No `[dictation]` → 404 after auth.
+- `POST /dictation/v1/stt` with `Authorization: Bearer <token>`: raw PCM16 mono 16 kHz in, NDJSON `{"partial"}` / `{"final"}` / `{"error"}` out.
+  - **local:** streamed both ways to karga-whisper with core's own key; 503 + `Retry-After` passes through.
+  - **api:** core collects the take (15 min cap), sends one WAV to `<url>/audio/transcriptions`, and answers one `final` (or `error`) line.
+- `GET /dictation/health`: local asks karga-whisper; api answers from configuration and sends nothing (K24).
+- Config: `[dictation]` in `karga.toml` (`provider`, `url`, `model`, `key_file`, `secret_file`); keys live only in their mode-600 files. A broken section turns dictation off and never stops chat.
+
+**Legacy:** `vexline-hs1`, `X-Vexline-*` and `vexline-pair://` belong to the old app and are never accepted by a Karga client or server.
+
+**Notifications (K44):** the wake is content-free. The phone then fetches content from its paired server.

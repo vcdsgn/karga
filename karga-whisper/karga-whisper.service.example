@@ -1,0 +1,19 @@
+[Unit]
+Description=Karga Whisper — speech-to-text server
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+# Create the venv once:
+#   python3 -m venv karga-whisper/.venv
+#   karga-whisper/.venv/bin/pip install -r karga-whisper/requirements.txt
+ExecStart=%h/projects/karga-dev/karga-whisper/.venv/bin/python %h/projects/karga-dev/karga-whisper/server.py
+Environment=KARGA_WHISPER_CONFIG=%h/.config/karga/karga-whisper.toml
+Environment=PYTHONUNBUFFERED=1
+WorkingDirectory=%h/projects/karga-dev/karga-whisper
+Restart=always
+RestartSec=5
+# The model stays resident; size the host for the chosen model.
+
+[Install]
+WantedBy=default.target

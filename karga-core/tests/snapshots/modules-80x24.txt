@@ -1,0 +1,22 @@
+
+ PREVIEW · fixtures only · nothing saved or contacted
+ ✻ karga server setup
+
+ setup › modules
+
+ What should Karga set up?
+
+   ■ Core bridge            required
+     Connects your devices to Hermes.
+
+   ■ Dictation              recommended
+     Speech-to-text on this computer or with your own speech API.
+
+   □ Notifications          optional · off
+     Choose instant delivery or a background check interval.
+     Off runs no notification service. Replies still sync when you open Karga.
+
+ ❯ Continue setup
+
+
+ ↑/↓ to navigate · space to toggle · enter to select

@@ -1,0 +1,85 @@
+{
+ "engine": "faster-whisper",
+ "version": "1.2.1/ct2-4.8.2",
+ "model": "tiny",
+ "device": "cpu",
+ "compute": "int8",
+ "threads": 4,
+ "cold_load_s": 6.3,
+ "peak_rss_mib": 314.7,
+ "rows": [
+  {
+   "clip": "brief1_approval.wav",
+   "runs": 5,
+   "dur_s": 5.878,
+   "median_s": 0.1995,
+   "p95_s(max,n<=5)": 0.2314,
+   "rtf": 29.47,
+   "text": "The deployment finished, check the staging dashboard and approve the rollout if the error it looks fine."
+  },
+  {
+   "clip": "brief2_slash.wav",
+   "runs": 5,
+   "dur_s": 4.136,
+   "median_s": 0.1589,
+   "p95_s(max,n<=5)": 0.1902,
+   "rtf": 26.03,
+   "text": "start to fresh session for the pairing where can show me the session list."
+  },
+  {
+   "clip": "brief3_background.wav",
+   "runs": 5,
+   "dur_s": 4.167,
+   "median_s": 0.1335,
+   "p95_s(max,n<=5)": 0.1886,
+   "rtf": 31.22,
+   "text": "Some roads to this ground results and send me the people when it is ready."
+  },
+  {
+   "clip": "brief4_reminder.wav",
+   "runs": 5,
+   "dur_s": 5.394,
+   "median_s": 0.1984,
+   "p95_s(max,n<=5)": 0.202,
+   "rtf": 27.19,
+   "text": "What is on my calendar tomorrow morning? I'll also queue a reminder for the dentist at 9."
+  },
+  {
+   "clip": "brief5_terminal.wav",
+   "runs": 5,
+   "dur_s": 7.058,
+   "median_s": 0.2019,
+   "p95_s(max,n<=5)": 0.2119,
+   "rtf": 34.95,
+   "text": "The WiFi keeps dropping on the second floor, open a terminal and run the Diagnostics script from the two most full-leather."
+  },
+  {
+   "clip": "short_ping.wav",
+   "runs": 5,
+   "dur_s": 1.307,
+   "median_s": 0.139,
+   "p95_s(max,n<=5)": 0.3406,
+   "rtf": 9.4,
+   "text": "So, prove the roll a lot."
+  },
+  {
+   "clip": "edge_silence.wav",
+   "runs": 5,
+   "dur_s": 3.0,
+   "median_s": 0.1173,
+   "p95_s(max,n<=5)": 0.1203,
+   "rtf": 25.57,
+   "text": ""
+  },
+  {
+   "clip": "edge_noise.wav",
+   "runs": 5,
+   "dur_s": 3.0,
+   "median_s": 0.0918,
+   "p95_s(max,n<=5)": 0.0985,
+   "rtf": 32.67,
+   "text": ""
+  }
+ ],
+ "macro_wer": 0.4544
+}

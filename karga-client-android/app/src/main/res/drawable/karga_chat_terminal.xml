@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Karga terminal icon from Figma. White by default; screens tint it with a KargaTokenColors role. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="16dp"
+    android:height="16dp"
+    android:viewportWidth="16"
+    android:viewportHeight="16">
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M2.2539 2.92061C2.48171 2.6928 2.85162 2.6928 3.07942 2.92061L7.07942 6.92061C7.30723 7.14842 7.30723 7.51832 7.07942 7.74613L3.07942 11.7461C2.85162 11.9739 2.48171 11.9739 2.2539 11.7461C2.0261 11.5183 2.0261 11.1484 2.2539 10.9206L5.84114 7.33337L2.2539 3.74613C2.0261 3.51833 2.0261 3.14842 2.2539 2.92061Z"/>
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M13.3333 12.0833C13.6555 12.0833 13.9167 12.3445 13.9167 12.6667C13.9167 12.9888 13.6555 13.25 13.3333 13.25H8C7.67783 13.25 7.41667 12.9888 7.41667 12.6667C7.41667 12.3445 7.67783 12.0833 8 12.0833H13.3333Z"/>
+</vector>

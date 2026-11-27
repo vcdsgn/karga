@@ -1,0 +1,53 @@
+{
+ "engine": "omni",
+ "model": "sherpa-onnx-omnilingual-asr-1600-languages-300M-ctc-v2-int8-2026-02-05",
+ "mode": "auto",
+ "threads": 4,
+ "load_s": 0.7,
+ "peak_rss_mib": 1712,
+ "lang_misdetected": 0,
+ "langs": {
+  "en": {
+   "wer": 17.2,
+   "x_realtime": 24.0,
+   "samples": [
+    {
+     "ref": "However, due to the slow communication channels, styles in the west could lag behind by 25 to 30 year.",
+     "hyp": "however due to the slow communication channels styles in the west could lag behind by 25 to 30 years"
+    },
+    {
+     "ref": "All nouns, alongside the word Sie for you, always begin with a capital letter, even in the middle of a sentence.",
+     "hyp": "all nowns alongside the world say for you always begin with a capital letter even i n the middle of a sentence"
+    }
+   ]
+  },
+  "tr": {
+   "wer": 27.9,
+   "x_realtime": 22.2,
+   "samples": [
+    {
+     "ref": "Aynı ay, başka bir yolcu uçağı Meşhed'deki bir pisti aşarak bir duvara çarptı ve on yedi kişinin ölümüne neden oldu.",
+     "hyp": "aynı ay başka bir yolcu uçevü meşetteki bir pisti aşarak bir duvara çarptı ve 1 7di kişinin ölümüne neden oldu"
+    },
+    {
+     "ref": "Romantizm; Goethe, Fichte ve Schlegel gibi yazarlardan geçen geniş bir kültürel determinizm özelliği taşıyordu.",
+     "hyp": "romantizin göte fihte ve şilegel gibi yazarlardan geçen geniş bir kültürel determinizim özelliği taşıyordu"
+    }
+   ]
+  },
+  "de": {
+   "wer": 17.8,
+   "x_realtime": 20.4,
+   "samples": [
+    {
+     "ref": "Für die besten Aussichten auf Hongkong sollten Sie die Insel verlassen und zum gegenüberliegenden Ufer von Kowloon fahren.",
+     "hyp": "für die besten aussichten auf ronkonq sollten sie die insel verlassen und zun gegenüberliegenden ufer von kovlun fahren"
+    },
+    {
+     "ref": "Er griff auch alles an, was ins Wasser kam; selbst ein großer Dinosaurier wie der T. Rex war ihm nicht gewachsen.",
+     "hyp": "er griff auch alles an was ins wasser kam selbst ein großer dinosaurier wieder teawax war ihm nicht gewachsen"
+    }
+   ]
+  }
+ }
+}

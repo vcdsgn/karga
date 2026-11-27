@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Karga approval sheet row icon: reject with a reason (F11.02). White; tinted to icon/primary in code. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="22dp"
+    android:height="22dp"
+    android:viewportWidth="22"
+    android:viewportHeight="22">
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M15.9325 4.93251C16.2457 4.61927 16.7543 4.61927 17.0675 4.93251C17.3808 5.24574 17.3808 5.75436 17.0675 6.0676L6.06754 17.0676C5.75431 17.3808 5.24568 17.3808 4.93245 17.0676C4.61922 16.7544 4.61922 16.2457 4.93245 15.9325L15.9325 4.93251Z"/>
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M4.93245 4.93251C5.24568 4.61927 5.75431 4.61927 6.06754 4.93251L17.0675 15.9325C17.3808 16.2457 17.3808 16.7544 17.0675 17.0676C16.7543 17.3808 16.2457 17.3808 15.9325 17.0676L4.93245 6.0676C4.61922 5.75436 4.61922 5.24574 4.93245 4.93251Z"/>
+</vector>

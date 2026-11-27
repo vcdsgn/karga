@@ -1,0 +1,21 @@
+# Raw device captures (screenshots, unredacted dumpsys, UI dumps) never go in the repo:
+# they hold notification text, contacts and conversation content. Keep them in
+# ~/.local/share/karga/qa/<ticket>/ (chmod 700) and cite paths in report.md.
+docs/qa/**/*.png
+docs/qa/**/*.jpg
+docs/qa/**/*noredact*
+docs/qa/**/dumpsys-notification*
+docs/qa/**/*.xml
+docs/qa/**/*dropbox*
+karga-client-android/tools/__pycache__/
+docs/fleet/
+__pycache__/
+docs/preview/
+
+# Signing keys never belong in the repository. The build refuses to read signing values from inside the
+# checkout (karga-client-android/app/build.gradle.kts); these keep a stray copy from being committed under any name.
+*.jks
+*.keystore
+*.p12
+*.pk8
+*.pepk

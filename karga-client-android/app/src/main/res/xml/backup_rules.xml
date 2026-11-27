@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- A0: pre-Android-12 counterpart of data_extraction_rules.xml — exclude
+     everything from auto backup. Chat history and pairing keys stay on V's
+     devices only. -->
+<full-backup-content>
+    <exclude domain="root" path="." />
+</full-backup-content>

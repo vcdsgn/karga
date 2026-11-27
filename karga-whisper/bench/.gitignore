@@ -1,0 +1,7 @@
+.venv/
+whisper.cpp/
+models/
+__pycache__/
+*.gguf
+*.bin
+models-r2t2/

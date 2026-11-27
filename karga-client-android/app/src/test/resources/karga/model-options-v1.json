@@ -1,0 +1,863 @@
+{
+  "model": "glm-5.3",
+  "provider": "zai",
+  "providers": [
+    {
+      "authenticated": true,
+      "capabilities": {
+        "anthropic/claude-fable-5": {
+          "can_disable_reasoning": false,
+          "fast": false,
+          "reasoning": true
+        },
+        "anthropic/claude-fable-5.1": {
+          "can_disable_reasoning": false,
+          "fast": false,
+          "reasoning": true
+        },
+        "anthropic/claude-fable-5.2": {
+          "can_disable_reasoning": false,
+          "fast": false,
+          "reasoning": true
+        },
+        "anthropic/claude-haiku-4.5": {
+          "can_disable_reasoning": true,
+          "fast": false,
+          "reasoning": true
+        },
+        "anthropic/claude-haiku-5.5": {
+          "can_disable_reasoning": true,
+          "fast": false,
+          "reasoning": true
+        },
+        "anthropic/claude-opus-4.8": {
+          "can_disable_reasoning": true,
+          "fast": false,
+          "reasoning": true
+        },
+        "anthropic/claude-opus-5": {
+          "can_disable_reasoning": true,
+          "fast": false,
+          "reasoning": true
+        },
+        "anthropic/claude-opus-5.5": {
+          "can_disable_reasoning": false,
+          "fast": false,
+          "reasoning": true
+        },
+        "anthropic/claude-sonnet-5": {
+          "can_disable_reasoning": true,
+          "fast": false,
+          "reasoning": true
+        },
+        "anthropic/claude-sonnet-5.5": {
+          "can_disable_reasoning": false,
+          "fast": false,
+          "reasoning": true
+        },
+        "deepseek/deepseek-v4-flash-0731": {
+          "can_disable_reasoning": true,
+          "fast": false,
+          "reasoning": true
+        },
+        "deepseek/deepseek-v4-pro": {
+          "can_disable_reasoning": true,
+          "fast": false,
+          "reasoning": true
+        },
+        "deepseek/deepseek-v4-pro-0813": {
+          "can_disable_reasoning": true,
+          "fast": false,
+          "reasoning": true
+        },
+        "deepseek/deepseek-v4.1-flash": {
+          "can_disable_reasoning": true,
+          "fast": false,
+          "reasoning": true
+        },
+        "deepseek/deepseek-v4.1-flash-1017": {
+          "can_disable_reasoning": true,
+          "fast": false,
+          "reasoning": true
+        },
+        "deepseek/deepseek-v4.1-flash:US": {
+          "can_disable_reasoning": true,
+          "fast": false,
+          "reasoning": true
+        },
+        "google/gemini-3.1-pro-preview": {
+          "can_disable_reasoning": false,
+          "fast": false,
+          "reasoning": true
+        },
+        "google/gemini-3.7-flash": {
+          "can_disable_reasoning": false,
+          "fast": false,
+          "reasoning": true
+        },
+        "google/gemini-3.8-flash": {
+          "can_disable_reasoning": false,
+          "fast": false,
+          "reasoning": true
+        },
+        "google/gemini-4-argon": {
+          "can_disable_reasoning": false,
+          "fast": false,
+          "reasoning": true
+        },
+        "meituan/longcat-2.5:free": {
+          "can_disable_reasoning": true,
+          "fast": false,
+          "reasoning": true
+        },
+        "meta/muse-spark-1.2": {
+          "can_disable_reasoning": false,
+          "fast": false,
+          "reasoning": true
+        },
+        "meta/muse-spark-1.3": {
+          "can_disable_reasoning": false,
+          "fast": false,
+          "reasoning": true
+        },
+        "minimax/minimax-m3": {
+          "can_disable_reasoning": true,
+          "fast": false,
+          "reasoning": true
+        },
+        "minimax/minimax-m3.1-flash": {
+          "can_disable_reasoning": false,
+          "fast": false,
+          "reasoning": true
+        },
+        "moonshotai/kimi-k3": {
+          "can_disable_reasoning": false,
+          "fast": false,
+          "reasoning": true
+        },
+        "moonshotai/kimi-k3.1-pro": {
+          "can_disable_reasoning": false,
+          "fast": false,
+          "reasoning": true
+        },
+        "nvidia/nemotron-3-super-120b-a12b": {
+          "can_disable_reasoning": true,
+          "fast": false,
+          "reasoning": true
+        },
+        "openai/gpt-5.4-mini": {
+          "can_disable_reasoning": true,
+          "fast": false,
+          "reasoning": true
+        },
+        "openai/gpt-5.5": {
+          "can_disable_reasoning": true,
+          "fast": false,
+          "reasoning": true
+        },
+        "openai/gpt-5.5-pro": {
+          "can_disable_reasoning": false,
+          "fast": false,
+          "reasoning": true
+        },
+        "openai/gpt-6-astra": {
+          "can_disable_reasoning": false,
+          "fast": false,
+          "reasoning": true
+        },
+        "openai/gpt-6-astra-fast": {
+          "can_disable_reasoning": false,
+          "fast": false,
+          "reasoning": true
+        },
+        "openai/gpt-6-astra-flex": {
+          "can_disable_reasoning": false,
+          "fast": false,
+          "reasoning": true
+        },
+        "openai/gpt-6-astra-pro": {
+          "can_disable_reasoning": false,
+          "fast": false,
+          "reasoning": true
+        },
+        "openai/gpt-6-astra-pro-fast": {
+          "can_disable_reasoning": false,
+          "fast": false,
+          "reasoning": true
+        },
+        "openai/gpt-6-astra-pro-flex": {
+          "can_disable_reasoning": false,
+          "fast": false,
+          "reasoning": true
+        },
+        "openai/gpt-6-luna": {
+          "can_disable_reasoning": true,
+          "fast": false,
+          "reasoning": true
+        },
+        "openai/gpt-6-luna-pro": {
+          "can_disable_reasoning": true,
+          "fast": false,
+          "reasoning": true
+        },
+        "openai/gpt-6-sol": {
+          "can_disable_reasoning": true,
+          "fast": false,
+          "reasoning": true
+        },
+        "openai/gpt-6-sol-pro": {
+          "can_disable_reasoning": true,
+          "fast": false,
+          "reasoning": true
+        },
+        "openai/gpt-6.1-sol": {
+          "can_disable_reasoning": false,
+          "fast": false,
+          "reasoning": true
+        },
+        "openai/gpt-6.1-sol-pro": {
+          "can_disable_reasoning": false,
+          "fast": false,
+          "reasoning": true
+        },
+        "openai/gpt-6.1-terra": {
+          "can_disable_reasoning": true,
+          "fast": false,
+          "reasoning": true
+        },
+        "openai/gpt-6.2-astra": {
+          "can_disable_reasoning": false,
+          "fast": false,
+          "reasoning": true
+        },
+        "openai/gpt-6.2-astra-pro": {
+          "can_disable_reasoning": false,
+          "fast": false,
+          "reasoning": true
+        },
+        "openai/gpt-6.2-sol": {
+          "can_disable_reasoning": false,
+          "fast": false,
+          "reasoning": true
+        },
+        "openai/gpt-6.2-sol-pro": {
+          "can_disable_reasoning": false,
+          "fast": false,
+          "reasoning": true
+        },
+        "qwen/qwen3.8-flash": {
+          "can_disable_reasoning": true,
+          "fast": false,
+          "reasoning": true
+        },
+        "qwen/qwen3.8-max-0902": {
+          "can_disable_reasoning": false,
+          "fast": false,
+          "reasoning": true
+        },
+        "qwen/qwen4-max:free": {
+          "can_disable_reasoning": true,
+          "fast": false,
+          "reasoning": true
+        },
+        "sakana/fugu-ultra": {
+          "can_disable_reasoning": false,
+          "fast": false,
+          "reasoning": true
+        },
+        "stealth/space-bunny-alpha": {
+          "fast": false,
+          "reasoning": true
+        },
+        "stepfun/step-3.7-flash": {
+          "can_disable_reasoning": false,
+          "fast": false,
+          "reasoning": true
+        },
+        "stepfun/step-3.7-flash:free": {
+          "can_disable_reasoning": false,
+          "fast": false,
+          "reasoning": true
+        },
+        "stepfun/step-5-preview": {
+          "can_disable_reasoning": false,
+          "fast": false,
+          "reasoning": true
+        },
+        "tencent/hy3": {
+          "can_disable_reasoning": true,
+          "fast": false,
+          "reasoning": true
+        },
+        "tencent/hy4-flash:free": {
+          "can_disable_reasoning": true,
+          "fast": false,
+          "reasoning": true
+        },
+        "tencent/hy4-preview": {
+          "can_disable_reasoning": true,
+          "fast": false,
+          "reasoning": true
+        },
+        "upstage/solar-mini4": {
+          "can_disable_reasoning": true,
+          "fast": false,
+          "reasoning": true
+        },
+        "upstage/solar-mini4:free": {
+          "can_disable_reasoning": true,
+          "fast": false,
+          "reasoning": true
+        },
+        "upstage/solar-pro4": {
+          "can_disable_reasoning": true,
+          "fast": false,
+          "reasoning": true
+        },
+        "x-ai/grok-4.6": {
+          "can_disable_reasoning": true,
+          "fast": false,
+          "reasoning": true
+        },
+        "x-ai/grok-4.7": {
+          "can_disable_reasoning": true,
+          "fast": false,
+          "reasoning": true
+        },
+        "xiaomi/mimo-v2.5-pro": {
+          "can_disable_reasoning": true,
+          "fast": false,
+          "reasoning": true
+        },
+        "xiaomi/mimo-v2.6-flash": {
+          "can_disable_reasoning": true,
+          "fast": false,
+          "reasoning": true
+        },
+        "xiaomi/mimo-v2.6-pro": {
+          "can_disable_reasoning": true,
+          "fast": false,
+          "reasoning": true
+        },
+        "xiaomi/mimo-v2.6-pro-ultraspeed": {
+          "can_disable_reasoning": true,
+          "fast": false,
+          "reasoning": true
+        },
+        "z-ai/glm-5.2": {
+          "can_disable_reasoning": true,
+          "fast": false,
+          "reasoning": true
+        },
+        "z-ai/glm-5.3": {
+          "can_disable_reasoning": false,
+          "fast": false,
+          "reasoning": true
+        },
+        "z-ai/glm-5.3-flash": {
+          "can_disable_reasoning": false,
+          "fast": false,
+          "reasoning": true
+        },
+        "z-ai/glm-5.3-flash:US": {
+          "can_disable_reasoning": false,
+          "fast": false,
+          "reasoning": true
+        },
+        "z-ai/glm-5.3-flashx": {
+          "can_disable_reasoning": false,
+          "fast": false,
+          "reasoning": true
+        },
+        "z-ai/glm-5.3:US": {
+          "can_disable_reasoning": false,
+          "fast": false,
+          "reasoning": true
+        }
+      },
+      "featured_models": [],
+      "free_tier": false,
+      "is_current": false,
+      "is_user_defined": false,
+      "models": [
+        "anthropic/claude-fable-5.2",
+        "anthropic/claude-fable-5.1",
+        "anthropic/claude-fable-5",
+        "anthropic/claude-opus-5.5",
+        "anthropic/claude-opus-5",
+        "anthropic/claude-opus-4.8",
+        "anthropic/claude-sonnet-5.5",
+        "anthropic/claude-sonnet-5",
+        "anthropic/claude-haiku-5.5",
+        "anthropic/claude-haiku-4.5",
+        "openai/gpt-6.2-astra",
+        "openai/gpt-6.2-astra-pro",
+        "openai/gpt-6.2-sol",
+        "openai/gpt-6.2-sol-pro",
+        "openai/gpt-6-astra",
+        "openai/gpt-6-astra-fast",
+        "openai/gpt-6-astra-flex",
+        "openai/gpt-6-astra-pro",
+        "openai/gpt-6-astra-pro-fast",
+        "openai/gpt-6-astra-pro-flex",
+        "openai/gpt-6.1-sol",
+        "openai/gpt-6.1-sol-pro",
+        "openai/gpt-6.1-terra",
+        "openai/gpt-6-sol",
+        "openai/gpt-6-sol-pro",
+        "openai/gpt-6-luna",
+        "openai/gpt-6-luna-pro",
+        "openai/gpt-5.5",
+        "openai/gpt-5.5-pro",
+        "openai/gpt-5.4-mini",
+        "google/gemini-4-argon",
+        "google/gemini-3.1-pro-preview",
+        "google/gemini-3.8-flash",
+        "google/gemini-3.7-flash",
+        "x-ai/grok-4.7",
+        "x-ai/grok-4.6",
+        "deepseek/deepseek-v4-pro",
+        "deepseek/deepseek-v4-pro-0813",
+        "deepseek/deepseek-v4.1-flash",
+        "deepseek/deepseek-v4.1-flash-1017",
+        "deepseek/deepseek-v4-flash-0731",
+        "qwen/qwen3.8-max-0902",
+        "qwen/qwen3.8-flash",
+        "moonshotai/kimi-k3",
+        "minimax/minimax-m3",
+        "z-ai/glm-5.3",
+        "z-ai/glm-5.3-flash",
+        "z-ai/glm-5.3-flashx",
+        "z-ai/glm-5.2",
+        "xiaomi/mimo-v2.6-pro",
+        "xiaomi/mimo-v2.6-flash",
+        "xiaomi/mimo-v2.6-pro-ultraspeed",
+        "xiaomi/mimo-v2.5-pro",
+        "tencent/hy4-preview",
+        "tencent/hy3",
+        "stepfun/step-3.7-flash",
+        "nvidia/nemotron-3-super-120b-a12b",
+        "meta/muse-spark-1.2",
+        "meta/muse-spark-1.3",
+        "sakana/fugu-ultra",
+        "upstage/solar-pro4",
+        "upstage/solar-mini4",
+        "stealth/space-bunny-alpha",
+        "stepfun/step-5-preview",
+        "deepseek/deepseek-v4.1-flash:US",
+        "z-ai/glm-5.3:US",
+        "z-ai/glm-5.3-flash:US",
+        "upstage/solar-mini4:free",
+        "qwen/qwen4-max:free",
+        "tencent/hy4-flash:free",
+        "meituan/longcat-2.5:free",
+        "stepfun/step-3.7-flash:free",
+        "moonshotai/kimi-k3.1-pro",
+        "minimax/minimax-m3.1-flash"
+      ],
+      "name": "Nous Portal",
+      "pricing_pending": true,
+      "slug": "nous",
+      "source": "hermes",
+      "total_models": 74,
+      "unavailable_models": []
+    },
+    {
+      "auth_type": "virtual",
+      "authenticated": true,
+      "capabilities": {
+        "default": {
+          "fast": false,
+          "reasoning": true
+        }
+      },
+      "featured_models": [],
+      "is_current": false,
+      "is_user_defined": false,
+      "models": [
+        "default"
+      ],
+      "name": "Mixture of Agents",
+      "slug": "moa",
+      "source": "virtual",
+      "total_models": 1,
+      "warning": "Aggregator is the acting model billed for the run; references only advise once per user turn by default."
+    },
+    {
+      "authenticated": true,
+      "capabilities": {
+        "claude-fable-5": {
+          "fast": false,
+          "reasoning": true
+        },
+        "claude-fable-5.1": {
+          "fast": false,
+          "reasoning": true
+        },
+        "claude-haiku-4-5-20251001": {
+          "fast": false,
+          "reasoning": true
+        },
+        "claude-opus-4-20250514": {
+          "fast": false,
+          "reasoning": true
+        },
+        "claude-opus-4-5-20251101": {
+          "fast": false,
+          "reasoning": true
+        },
+        "claude-opus-4-6": {
+          "fast": false,
+          "reasoning": true
+        },
+        "claude-opus-4-7": {
+          "fast": false,
+          "reasoning": true
+        },
+        "claude-opus-4-8": {
+          "fast": true,
+          "reasoning": true
+        },
+        "claude-opus-5": {
+          "fast": true,
+          "reasoning": true
+        },
+        "claude-opus-5-5": {
+          "fast": true,
+          "reasoning": true
+        },
+        "claude-sonnet-4-20250514": {
+          "fast": false,
+          "reasoning": true
+        },
+        "claude-sonnet-4-5-20250929": {
+          "fast": false,
+          "reasoning": true
+        },
+        "claude-sonnet-4-6": {
+          "fast": false,
+          "reasoning": true
+        },
+        "claude-sonnet-5": {
+          "fast": false,
+          "reasoning": true
+        }
+      },
+      "featured_models": [],
+      "is_current": false,
+      "is_user_defined": false,
+      "models": [
+        "claude-fable-5.1",
+        "claude-fable-5",
+        "claude-opus-5-5",
+        "claude-opus-5",
+        "claude-sonnet-5",
+        "claude-opus-4-8",
+        "claude-opus-4-7",
+        "claude-opus-4-6",
+        "claude-sonnet-4-6",
+        "claude-opus-4-5-20251101",
+        "claude-sonnet-4-5-20250929",
+        "claude-opus-4-20250514",
+        "claude-sonnet-4-20250514",
+        "claude-haiku-4-5-20251001"
+      ],
+      "name": "Anthropic",
+      "slug": "anthropic",
+      "source": "built-in",
+      "total_models": 14
+    },
+    {
+      "authenticated": true,
+      "capabilities": {
+        "gpt-5.6-luna": {
+          "fast": true,
+          "reasoning": true
+        },
+        "gpt-5.6-luna-900k": {
+          "fast": true,
+          "reasoning": true
+        },
+        "gpt-5.6-sol": {
+          "fast": true,
+          "reasoning": true
+        },
+        "gpt-5.6-sol-900k": {
+          "fast": true,
+          "reasoning": true
+        },
+        "gpt-5.6-terra": {
+          "fast": true,
+          "reasoning": true
+        },
+        "gpt-5.6-terra-900k": {
+          "fast": true,
+          "reasoning": true
+        },
+        "gpt-6-astra": {
+          "fast": true,
+          "reasoning": true
+        },
+        "gpt-6-astra-900k": {
+          "fast": true,
+          "reasoning": true
+        },
+        "gpt-6-luna": {
+          "fast": true,
+          "reasoning": true
+        },
+        "gpt-6-luna-900k": {
+          "fast": true,
+          "reasoning": true
+        },
+        "gpt-6-sol": {
+          "fast": true,
+          "reasoning": true
+        },
+        "gpt-6-sol-900k": {
+          "fast": true,
+          "reasoning": true
+        },
+        "gpt-6.1-sol": {
+          "fast": true,
+          "reasoning": true
+        },
+        "gpt-6.1-sol-900k": {
+          "fast": true,
+          "reasoning": true
+        },
+        "gpt-6.1-terra": {
+          "fast": true,
+          "reasoning": true
+        },
+        "gpt-6.2-astra": {
+          "fast": true,
+          "reasoning": true
+        },
+        "gpt-6.2-sol": {
+          "fast": true,
+          "reasoning": true
+        }
+      },
+      "featured_models": [],
+      "is_current": false,
+      "is_user_defined": false,
+      "models": [
+        "gpt-6.2-sol",
+        "gpt-6.2-astra",
+        "gpt-6.1-terra",
+        "gpt-6.1-sol",
+        "gpt-6.1-sol-900k",
+        "gpt-6-astra",
+        "gpt-6-astra-900k",
+        "gpt-6-sol",
+        "gpt-6-sol-900k",
+        "gpt-6-luna",
+        "gpt-6-luna-900k",
+        "gpt-5.6-sol",
+        "gpt-5.6-sol-900k",
+        "gpt-5.6-terra",
+        "gpt-5.6-terra-900k",
+        "gpt-5.6-luna",
+        "gpt-5.6-luna-900k"
+      ],
+      "name": "ChatGPT or Codex Subscription",
+      "slug": "openai-codex",
+      "source": "hermes",
+      "total_models": 17
+    },
+    {
+      "authenticated": true,
+      "capabilities": {
+        "deepseek-flash": {
+          "fast": false,
+          "reasoning": true
+        },
+        "deepseek-v4-pro": {
+          "fast": false,
+          "reasoning": true
+        }
+      },
+      "featured_models": [],
+      "is_current": false,
+      "is_user_defined": false,
+      "models": [
+        "deepseek-v4-pro",
+        "deepseek-flash"
+      ],
+      "name": "DeepSeek",
+      "slug": "deepseek",
+      "source": "built-in",
+      "total_models": 2
+    },
+    {
+      "authenticated": true,
+      "capabilities": {
+        "glm-4.5": {
+          "fast": false,
+          "reasoning": true
+        },
+        "glm-4.5-air": {
+          "fast": false,
+          "reasoning": true
+        },
+        "glm-4.6": {
+          "fast": false,
+          "reasoning": true
+        },
+        "glm-4.7": {
+          "fast": false,
+          "reasoning": true
+        },
+        "glm-5": {
+          "fast": false,
+          "reasoning": true
+        },
+        "glm-5-turbo": {
+          "fast": false,
+          "reasoning": true
+        },
+        "glm-5.1": {
+          "fast": false,
+          "reasoning": true
+        },
+        "glm-5.2": {
+          "fast": false,
+          "reasoning": true
+        },
+        "glm-5.3": {
+          "fast": false,
+          "reasoning": true
+        },
+        "glm-5.3-flash": {
+          "fast": false,
+          "reasoning": true
+        },
+        "glm-5.3-flashx": {
+          "fast": false,
+          "reasoning": true
+        },
+        "glm-5.3-flashx-legal": {
+          "fast": false,
+          "reasoning": true
+        }
+      },
+      "featured_models": [],
+      "is_current": true,
+      "is_user_defined": false,
+      "models": [
+        "glm-4.5",
+        "glm-4.5-air",
+        "glm-4.6",
+        "glm-4.7",
+        "glm-5",
+        "glm-5-turbo",
+        "glm-5.1",
+        "glm-5.2",
+        "glm-5.3",
+        "glm-5.3-flash",
+        "glm-5.3-flashx",
+        "glm-5.3-flashx-legal"
+      ],
+      "name": "Z.AI / GLM",
+      "slug": "zai",
+      "source": "built-in",
+      "total_models": 12
+    },
+    {
+      "authenticated": true,
+      "capabilities": {
+        "MiniMax-M2": {
+          "fast": false,
+          "reasoning": true
+        },
+        "MiniMax-M2.1": {
+          "fast": false,
+          "reasoning": true
+        },
+        "MiniMax-M2.5": {
+          "fast": false,
+          "reasoning": true
+        },
+        "MiniMax-M2.7": {
+          "fast": false,
+          "reasoning": true
+        },
+        "MiniMax-M3": {
+          "fast": false,
+          "reasoning": true
+        }
+      },
+      "featured_models": [],
+      "is_current": false,
+      "is_user_defined": false,
+      "models": [
+        "MiniMax-M3",
+        "MiniMax-M2.7",
+        "MiniMax-M2.5",
+        "MiniMax-M2.1",
+        "MiniMax-M2"
+      ],
+      "name": "MiniMax",
+      "slug": "minimax",
+      "source": "built-in",
+      "total_models": 5
+    },
+    {
+      "aliases": [
+        "custom:halogen",
+        "custom:halogen-(example-host)",
+        "halogen",
+        "halogen (example-host)",
+        "halogen-(example-host)"
+      ],
+      "api_url": "http://100.64.0.2:8731/v1",
+      "authenticated": true,
+      "capabilities": {
+        "halogen-qwen3.8-flash-next": {
+          "fast": false,
+          "reasoning": true
+        }
+      },
+      "featured_models": [],
+      "is_current": false,
+      "is_user_defined": true,
+      "models": [
+        "halogen-qwen3.8-flash-next"
+      ],
+      "name": "Halogen (example-host)",
+      "native_catalog_empty": false,
+      "slug": "halogen",
+      "source": "user-config",
+      "total_models": 1
+    },
+    {
+      "aliases": [
+        "custom:unsloth",
+        "custom:unsloth-studio-(example-host)",
+        "unsloth",
+        "unsloth studio (example-host)",
+        "unsloth-studio-(example-host)"
+      ],
+      "api_url": "http://100.64.0.2:8888/v1",
+      "authenticated": true,
+      "capabilities": {
+        "SC117/Qwen3.8-Flash-Next-GSQ-RCO-abliterated-GGUF": {
+          "fast": false,
+          "reasoning": true
+        }
+      },
+      "featured_models": [],
+      "is_current": false,
+      "is_user_defined": true,
+      "models": [
+        "SC117/Qwen3.8-Flash-Next-GSQ-RCO-abliterated-GGUF"
+      ],
+      "name": "Unsloth Studio (example-host)",
+      "native_catalog_empty": false,
+      "slug": "unsloth",
+      "source": "user-config",
+      "total_models": 1
+    }
+  ]
+}

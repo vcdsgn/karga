@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Karga "More approval options" leading icon (F11.01) from Figma. White; tinted to icon/primary in code. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="16dp"
+    android:height="16dp"
+    android:viewportWidth="16"
+    android:viewportHeight="16">
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M11.5872 5.58728C11.815 5.35947 12.185 5.35947 12.4128 5.58728C12.6406 5.81508 12.6406 6.18499 12.4128 6.4128L8.41276 10.4128C8.18495 10.6406 7.81504 10.6406 7.58724 10.4128L3.58724 6.4128C3.35943 6.18499 3.35943 5.81508 3.58724 5.58728C3.81504 5.35947 4.18495 5.35947 4.41276 5.58728L8 9.17452L11.5872 5.58728Z"/>
+</vector>

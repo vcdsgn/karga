@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources xmlns:tools="http://schemas.android.com/tools">
+    <!--
+      A18: edge-to-edge on OneUI for real.
+      - Parent is the PLATFORM Theme.Material.NoActionBar (zero androidx
+        Material deps) — the legacy `android:Theme` base let Samsung's
+        DeviceDefault system-bar styling own the bars.
+      - statusBarColor/navigationBarColor/windowLightStatusBar are GONE:
+        handing the system a bar color (even canvas-colored) is the
+        pre-e2e mechanism, and OneUI still honors it as a solid bar
+        background — that was the "black bar" V saw on both v0.1.6/7.
+        Bars are transparent on 35+ by default; enableEdgeToEdge sets
+        transparent scrims for older levels.
+      - Contrast enforcement explicitly OFF in the theme (not just at
+        runtime): Samsung draws its own near-black contrast scrim over
+        status/nav unless disabled — belt and suspenders next to
+        enableEdgeToEdge's window flags.
+      - Cutout shortEdges so the canvas genuinely spans the punch-hole.
+      - windowBackground stays the canvas color (splash continuity + any
+        region not yet painted reads as app, not black).
+    -->
+    <!-- The day theme's window is the Light canvas; values-night keeps the dark window. Which one applies follows the
+         activity context's night setting, which MainActivity.attachBaseContext sets from the user's choice (K40:
+         System, Light or Dark), so a forced Dark never shows a light window first. -->
+    <style name="Theme.Karga" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/karga_bg_light</item>
+        <item name="android:enforceStatusBarContrast">false</item>
+        <item name="android:enforceNavigationBarContrast">false</item>
+        <item name="android:windowLayoutInDisplayCutoutMode">shortEdges</item>
+    </style>
+    <!-- Launch (todo #102): the F00.01 splash ground with the crow emblem shows until the first frame. MainActivity
+         restores Theme.Karga in onCreate before content is drawn. Android 12+ shows the platform splash instead
+         (values-v31): the mid tone alone, no emblem, so the dither is the only crow.
+         The starting window's system bars take the ground's top and bottom edges, with dark icons in Light
+         (values-night turns them back): left to the platform default they are black, a black strip over the paper
+         ground. They sit on the starting theme only, for the reason A18 gives above; on Android 12+ they take
+         the mid tone there, the colour of the platform splash beside them. -->
+    <style name="Theme.Karga.Starting" parent="Theme.Karga">
+        <item name="android:windowBackground">@drawable/karga_launch_background</item>
+        <item name="android:statusBarColor">@color/karga_launch_top</item>
+        <item name="android:navigationBarColor">@color/karga_launch_bottom</item>
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:windowLightNavigationBar" tools:targetApi="o_mr1">true</item>
+    </style>
+</resources>

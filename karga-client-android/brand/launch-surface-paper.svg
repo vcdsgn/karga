@@ -1,0 +1,20 @@
+<svg preserveAspectRatio="none" overflow="visible" style="display: block;" width="412" height="915" viewBox="0 0 412 915" fill="none" xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink">
+<g id="Editable surface layers" clip-path="url(#clip0_0_66)">
+<g id="Ground">
+<use xlink:href="#stroke0_0_66" fill="white"/>
+<use xlink:href="#stroke0_0_66" fill="url(#paint0_linear_0_66)"/>
+</g>
+<g id="Atmospheric-light" opacity="0.55">
+</g>
+</g>
+<defs>
+<linearGradient id="paint0_linear_0_66" x1="206" y1="0" x2="206" y2="915" gradientUnits="userSpaceOnUse">
+<stop stop-opacity="0"/>
+<stop offset="1" stop-opacity="0.06"/>
+</linearGradient>
+<clipPath id="clip0_0_66">
+<rect width="412" height="915" fill="white"/>
+</clipPath>
+<path id="stroke0_0_66" d="M412 0H0V915H412V0Z"/>
+</defs>
+</svg>

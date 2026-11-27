@@ -1,0 +1,247 @@
+{
+  "contract": "karga-pair",
+  "version": 1,
+  "scope": "QR pairing: karga-pair:// payload and POST /v1/pair join. Legacy vexline-pair and /pair are separate.",
+  "synthetic_keys": {
+    "device_a": {
+      "seed": "sha256('karga-fixture-device-a')",
+      "pubkey_b64": "5/SrWqcMGknOtglUKrCLXd51KHbrzjl0QVDGgqYHm5s="
+    },
+    "device_b": {
+      "seed": "sha256('karga-fixture-device-b')",
+      "pubkey_b64": "wKw9Kbfqt929Uu+ARtwrCcqlzwe9dTTzvpgNKpjPpu8="
+    }
+  },
+  "qr": {
+    "valid": [
+      {
+        "id": "qr-basic",
+        "uri": "karga-pair://192.0.2.10:8904/phone-fixture/wbLGVyXu07FAP5KzaSdbLEM0VSR9pLgpSYqcEPFodr4?v=1",
+        "name": "phone-fixture",
+        "host": "192.0.2.10",
+        "port": 8904,
+        "nonce_b64": "wbLGVyXu07FAP5KzaSdbLEM0VSR9pLgpSYqcEPFodr4"
+      },
+      {
+        "id": "qr-dns-name",
+        "uri": "karga-pair://phone-host.example:8904/phone-fixture/wbLGVyXu07FAP5KzaSdbLEM0VSR9pLgpSYqcEPFodr4?v=1",
+        "name": "phone-fixture",
+        "host": "phone-host.example",
+        "port": 8904,
+        "nonce_b64": "wbLGVyXu07FAP5KzaSdbLEM0VSR9pLgpSYqcEPFodr4"
+      }
+    ],
+    "invalid": [
+      {
+        "id": "legacy-scheme",
+        "uri": "vexline-pair://192.0.2.10:8904/phone-fixture/wbLGVyXu07FAP5KzaSdbLEM0VSR9pLgpSYqcEPFodr4",
+        "reason": "wrong scheme"
+      },
+      {
+        "id": "missing-version",
+        "uri": "karga-pair://192.0.2.10:8904/phone-fixture/wbLGVyXu07FAP5KzaSdbLEM0VSR9pLgpSYqcEPFodr4",
+        "reason": "version missing"
+      },
+      {
+        "id": "unknown-version",
+        "uri": "karga-pair://192.0.2.10:8904/phone-fixture/wbLGVyXu07FAP5KzaSdbLEM0VSR9pLgpSYqcEPFodr4?v=2",
+        "reason": "version not 1"
+      },
+      {
+        "id": "padded-nonce",
+        "uri": "karga-pair://192.0.2.10:8904/phone-fixture/wbLGVyXu07FAP5KzaSdbLEM0VSR9pLgpSYqcEPFodr4=?v=1",
+        "reason": "nonce not unpadded base64url"
+      },
+      {
+        "id": "standard-alphabet-nonce",
+        "uri": "karga-pair://192.0.2.10:8904/phone-fixture/+++++++++++++++++++++++++++++++++++++++++++?v=1",
+        "reason": "nonce uses + (standard alphabet)"
+      },
+      {
+        "id": "ipv6-host",
+        "uri": "karga-pair://[2001:db8::1]:8904/phone-fixture/wbLGVyXu07FAP5KzaSdbLEM0VSR9pLgpSYqcEPFodr4?v=1",
+        "reason": "IPv6 not in v1"
+      },
+      {
+        "id": "userinfo",
+        "uri": "karga-pair://user:pw@192.0.2.10:8904/phone-fixture/wbLGVyXu07FAP5KzaSdbLEM0VSR9pLgpSYqcEPFodr4?v=1",
+        "reason": "credentials in URI"
+      },
+      {
+        "id": "port-zero",
+        "uri": "karga-pair://192.0.2.10:0/phone-fixture/wbLGVyXu07FAP5KzaSdbLEM0VSR9pLgpSYqcEPFodr4?v=1",
+        "reason": "port out of range"
+      },
+      {
+        "id": "long-name",
+        "uri": "karga-pair://192.0.2.10:8904/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/wbLGVyXu07FAP5KzaSdbLEM0VSR9pLgpSYqcEPFodr4?v=1",
+        "reason": "name over 64 chars"
+      },
+      {
+        "id": "name-with-slash",
+        "uri": "karga-pair://192.0.2.10:8904/a/b/wbLGVyXu07FAP5KzaSdbLEM0VSR9pLgpSYqcEPFodr4?v=1",
+        "reason": "name contains /"
+      }
+    ]
+  },
+  "join": {
+    "request": {
+      "method": "POST",
+      "path": "/v1/pair",
+      "content_type": "application/json"
+    },
+    "signature_rule": "Ed25519 over the UTF-8 bytes of \"karga-pair-v1\" followed by the exact nonce_b64 text (43 characters).",
+    "valid": [
+      {
+        "id": "join-ok",
+        "body": {
+          "v": 1,
+          "name": "phone-fixture",
+          "pubkey_b64": "5/SrWqcMGknOtglUKrCLXd51KHbrzjl0QVDGgqYHm5s=",
+          "nonce_b64": "wbLGVyXu07FAP5KzaSdbLEM0VSR9pLgpSYqcEPFodr4",
+          "sig_b64": "5uOSw+EOIii2PBsAReqZ1mS3hZBhCi6DpPzZr3EzoL1hXXApFMgPpY8nRA/qYPWqlCq5cIcgoniVW+deu0zTAw=="
+        },
+        "expect_status": 200,
+        "expect_body": {
+          "ok": true,
+          "fingerprint": "<16 lowercase hex>"
+        }
+      }
+    ],
+    "invalid": [
+      {
+        "id": "wrong-key",
+        "body": {
+          "v": 1,
+          "name": "phone-fixture",
+          "pubkey_b64": "5/SrWqcMGknOtglUKrCLXd51KHbrzjl0QVDGgqYHm5s=",
+          "nonce_b64": "wbLGVyXu07FAP5KzaSdbLEM0VSR9pLgpSYqcEPFodr4",
+          "sig_b64": "5AYPcPOZgSmwRlJrb+8Jbl3pHgB8u0L1O+Wb3aW4wW2FNaQSJEEe8NgsCM2Cfs1To7ZO0oQnam6F592ArhqDDA=="
+        },
+        "expect_status": 401,
+        "expect_body": {
+          "error": "signature mismatch"
+        }
+      },
+      {
+        "id": "legacy-domain-signature",
+        "body": {
+          "v": 1,
+          "name": "phone-fixture",
+          "pubkey_b64": "5/SrWqcMGknOtglUKrCLXd51KHbrzjl0QVDGgqYHm5s=",
+          "nonce_b64": "wbLGVyXu07FAP5KzaSdbLEM0VSR9pLgpSYqcEPFodr4",
+          "sig_b64": "ILbhVKxLM9KVQtUhx6Z0SMSkqc3+mn41gwWBiIqG/b/eJLzBEvP7fSrSxnZUxxsEtGjm0Mj/tQa3MqqtoHQbAw=="
+        },
+        "expect_status": 401,
+        "expect_body": {
+          "error": "signature mismatch"
+        }
+      },
+      {
+        "id": "signed-decoded-nonce",
+        "body": {
+          "v": 1,
+          "name": "phone-fixture",
+          "pubkey_b64": "5/SrWqcMGknOtglUKrCLXd51KHbrzjl0QVDGgqYHm5s=",
+          "nonce_b64": "wbLGVyXu07FAP5KzaSdbLEM0VSR9pLgpSYqcEPFodr4",
+          "sig_b64": "AtWsY7VVokfmZqx7I62tQymGdUDjtvFIDH9uosCtHXKHvM8HMXjL3NR2nrKoK+puwk2NhHvB15TPX2VQZTHrDA=="
+        },
+        "expect_status": 401,
+        "expect_body": {
+          "error": "signature mismatch"
+        }
+      },
+      {
+        "id": "nonce-changed-after-signing",
+        "body": {
+          "v": 1,
+          "name": "phone-fixture",
+          "pubkey_b64": "5/SrWqcMGknOtglUKrCLXd51KHbrzjl0QVDGgqYHm5s=",
+          "nonce_b64": "7Tp3_NlMZSHxu62big85oxMFQzOf3v9IEeNpXyfsm14",
+          "sig_b64": "5uOSw+EOIii2PBsAReqZ1mS3hZBhCi6DpPzZr3EzoL1hXXApFMgPpY8nRA/qYPWqlCq5cIcgoniVW+deu0zTAw=="
+        },
+        "expect_status": 401,
+        "expect_body": {
+          "error": "signature mismatch"
+        }
+      },
+      {
+        "id": "unknown-session",
+        "body": {
+          "v": 1,
+          "name": "phone-fixture",
+          "pubkey_b64": "5/SrWqcMGknOtglUKrCLXd51KHbrzjl0QVDGgqYHm5s=",
+          "nonce_b64": "7Tp3_NlMZSHxu62big85oxMFQzOf3v9IEeNpXyfsm14",
+          "sig_b64": "Ddc653o7gAf+XOg2nDh4XnUCZLZu12T3kqjDCbweRHa3eSTvhqpQICYTWxds5ECMtwo1jRgyReLWlamnkMXBCA=="
+        },
+        "expect_status": 404,
+        "expect_body": {
+          "error": "no pairing session for this nonce"
+        }
+      },
+      {
+        "id": "version-two",
+        "body": {
+          "v": 2,
+          "name": "phone-fixture",
+          "pubkey_b64": "5/SrWqcMGknOtglUKrCLXd51KHbrzjl0QVDGgqYHm5s=",
+          "nonce_b64": "wbLGVyXu07FAP5KzaSdbLEM0VSR9pLgpSYqcEPFodr4",
+          "sig_b64": "5uOSw+EOIii2PBsAReqZ1mS3hZBhCi6DpPzZr3EzoL1hXXApFMgPpY8nRA/qYPWqlCq5cIcgoniVW+deu0zTAw=="
+        },
+        "expect_status": 400,
+        "expect_body": {
+          "error": "unsupported contract version"
+        }
+      },
+      {
+        "id": "name-mismatch",
+        "body": {
+          "v": 1,
+          "name": "other-name",
+          "pubkey_b64": "5/SrWqcMGknOtglUKrCLXd51KHbrzjl0QVDGgqYHm5s=",
+          "nonce_b64": "wbLGVyXu07FAP5KzaSdbLEM0VSR9pLgpSYqcEPFodr4",
+          "sig_b64": "5uOSw+EOIii2PBsAReqZ1mS3hZBhCi6DpPzZr3EzoL1hXXApFMgPpY8nRA/qYPWqlCq5cIcgoniVW+deu0zTAw=="
+        },
+        "expect_status": 400,
+        "expect_body": {
+          "error": "name does not match the pairing session"
+        }
+      },
+      {
+        "id": "short-pubkey",
+        "body": {
+          "v": 1,
+          "name": "phone-fixture",
+          "pubkey_b64": "5/SrWqcMGknOtglUKrCLXd51KHbrzjl0QVDGgqYH",
+          "nonce_b64": "wbLGVyXu07FAP5KzaSdbLEM0VSR9pLgpSYqcEPFodr4",
+          "sig_b64": "5uOSw+EOIii2PBsAReqZ1mS3hZBhCi6DpPzZr3EzoL1hXXApFMgPpY8nRA/qYPWqlCq5cIcgoniVW+deu0zTAw=="
+        },
+        "expect_status": 400,
+        "expect_body": {
+          "error": "pubkey wrong length"
+        }
+      },
+      {
+        "id": "missing-version-field",
+        "body": {
+          "name": "phone-fixture",
+          "pubkey_b64": "5/SrWqcMGknOtglUKrCLXd51KHbrzjl0QVDGgqYHm5s=",
+          "nonce_b64": "wbLGVyXu07FAP5KzaSdbLEM0VSR9pLgpSYqcEPFodr4",
+          "sig_b64": "5uOSw+EOIii2PBsAReqZ1mS3hZBhCi6DpPzZr3EzoL1hXXApFMgPpY8nRA/qYPWqlCq5cIcgoniVW+deu0zTAw=="
+        },
+        "expect_status": 400,
+        "expect_body": {
+          "error": "unsupported contract version"
+        }
+      }
+    ]
+  },
+  "responses": {
+    "200": "{ok: true, fingerprint}",
+    "400": "malformed, unsupported version, name mismatch",
+    "401": "signature does not verify for the offered key",
+    "404": "no live session for nonce (unknown or already used)",
+    "410": "session expired (5 minutes)",
+    "429": "rate limited (per source address)"
+  }
+}

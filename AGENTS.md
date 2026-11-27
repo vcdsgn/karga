@@ -1,0 +1,103 @@
+# Contributing to Karga (people and coding agents)
+
+**Language: reply to the user in English only.** Write all prose, code comments, commit messages and documentation in English. Non-English characters inside test fixtures and Unicode tests are data, not an instruction.
+
+## Read first
+
+1. [docs/BRIEF.md](docs/BRIEF.md): what Karga is, decisions (K01…), open questions.
+2. [docs/DESIGN.md](docs/DESIGN.md): visual system, flows, architecture, wire contracts.
+3. This file: how to work safely.
+
+These three files, plus [README.md](README.md), [CONTRIBUTING.md](CONTRIBUTING.md) and [SECURITY.md](SECURITY.md) and [PRIVACY.md](PRIVACY.md) (K59), are the only documentation. **Do not add other Markdown files** (task briefs, reports, ledgers, research notes, QA write-ups). Put task status and evidence in the commit message. Change a decision only by editing BRIEF.md, after V approves it. Keep private evidence (screenshots, logs, captures) outside the repository.
+
+## Repository map
+
+| Path | What |
+| --- | --- |
+| `karga-core/src/` | Rust crate `karga-core`: `auth`, `pairing`, `proxy`, `api`, `media`, `notifications`, `hermes/`, `setup/`, `tui/`, `dictation/`, `bin/karga.rs` |
+| `karga-client-android/app/src/main/java/com/karga/android/` | `ui/` (`karga/` chat and pairing screens, `karga/demo/` the demo: a ready-made conversation, no server, `onboarding/`, `chat/`, `attach/`, `media/`), `net/`, `domain/`, `contract/`, `pairing/`, `notify/`, `service/`, `stt/`, `theme/` |
+| `karga-client-android/brand/` | Figma exports that generated resources are built from (the crow, the wordmark, the scanner's back arrow) |
+| `karga-whisper/` | Local speech module (`server.py`, config example, systemd unit example) |
+| `karga-whisper/bench/` | Benchmark scripts and their recorded results; no recordings are kept (K64: whoever runs it records the clips that `scripts/texts.sh` lists); `bench/models` is the development model dir |
+| `testdata/` | `design/impl` (golden captures of the approved screens), `fixtures` (synthetic resume frames), `contracts` (pairing/chat fixtures) |
+| `tools/`, `scripts/` | Brand/icon generators, Figma dump, fake Hermes, QA helpers, `synth_fixtures.py` |
+| `install-karga.sh` | Builds and installs `karga` and `karga-core` into `~/.local/bin` |
+| `docs/screenshots/` | The README's screenshots, taken from the demo; replace them with captures from a release candidate |
+| `PRIVACY.md` | The privacy policy. Every sentence in it must match what the code does; change both together |
+| `.gitleaks.toml` | Secret scanner configuration: the four synthetic values it must not report |
+| `.github/workflows/checks.yml` | Runs the gates and the fixtures check on every pull request and on every change to `main`; keep it equal to the commands under "Build and test" |
+
+## Hard rules
+
+1. **Hermes is upstream and read-only.** Never edit `~/.hermes/hermes-agent`. Before building an integration, inspect Hermes Desktop/serve (`apps/desktop/`, `tui_gateway/`, `hermes_cli/web_routers/`) and reuse its methods, semantics and strings. If a hook is missing, stop and report the gap.
+2. **Never restart `hermes-gateway.service` or call `/api/gateway/restart`** (it carries Telegram). Never run `hermes update`. Restart `karga-core`, `karga-whisper` or `karga-dashboard` only when the task needs it, and say so.
+3. **No secrets in the repo.** Config lives in `~/.config/karga/` (mode 600). Never print, move or rewrite credentials. Stage named files only; never `git add -A`.
+4. **No publishing, release signing, deployment or network-exposure changes** without V's explicit approval. MIT is intended; publication is not authorized.
+5. **Check `git status` first** and preserve unrelated changes. Ask before destructive clean-up or data migration.
+6. **No analytics and no new third-party SDKs. No Material components.** The only Google library allowed is `firebase-messaging`, used for content-free wakes in Instant mode.
+7. **Speech never silently leaves the configured infrastructure.** No hidden cloud fallback; a chat endpoint is not an audio endpoint. Do not send recordings or prompts to live providers without authorization.
+8. **Frontend work follows approved designs** (DESIGN.md). Where the build differs from an approved frame, the build is the defect.
+9. **Live checks are read-only** unless the task authorizes more (K25).
+
+## Build and test
+
+Run the gates for the code you changed. Documentation-only changes need a link/diff check, not a fabricated test run. Report exactly what ran. GitHub Actions runs the same gates on every pull request (`.github/workflows/checks.yml`): when a command here changes, change it there too.
+
+```bash
+# Android (from repo root)
+cd karga-client-android
+export JAVA_HOME=~/android-tools/jdk-17 ANDROID_HOME=~/android-tools/android-sdk
+./gradlew -q test assembleDebug --console=plain
+# two builds, github and play (BRIEF K57): this tests and builds both; install the github one
+# capture re-recording is opt-in: ./gradlew test -Precord
+# after any Android UI change: python3 ../scripts/qa-karga-dex.py (fails on a method too big for ART to compile)
+
+# Rust (from repo root)
+cd karga-core && cargo test
+
+# Speech (from repo root; venvs must already exist)
+karga-whisper/.venv/bin/python -m pytest -q karga-whisper/
+```
+
+- Count Android results from `karga-client-android/app/build/test-results/**/*.xml`. An up-to-date Gradle run is not a fresh run.
+- After moving the checkout, Rust subprocess tests can keep stale paths; diagnose with a fresh `--target-dir` before changing code.
+- Kotlin LSP findings are hints; Gradle is the authority.
+- Never make a run pass by deleting coverage.
+- Regenerate contract fixtures with `python3 testdata/contracts/<name>/make_fixtures.py`, and brand assets with `tools/gen_karga_brand.py`.
+- Fixtures that keep the shape of a recording are synthetic: never commit a raw capture. After touching one, `python3 tools/synth_fixtures.py --check` must print `clean`.
+- Before a release, scan the tree to be published for secrets and for personal data; both must come back empty (plan Step 1.12):
+
+```bash
+git archive HEAD | tar -x -C /tmp/karga-tree && gitleaks dir /tmp/karga-tree --redact   # reads .gitleaks.toml at the repo root
+git grep -n -I -i -E "<home path>|<machine name>|<person's name>"                        # the terms are the maintainer's own, never written here
+```
+- The Android contract models (`./gradlew :app:generateContract`) are cut from Hermes' own gateway contract: set `HERMES_CONTRACT`, or put that key in `local.properties`. The build has no default for it; the generated files are committed.
+
+## Running locally
+
+- Server: `./install-karga.sh`, then `karga setup` (see README). Services: `karga-core` (tailnet port 8904) and `karga-dashboard` (Hermes dashboard on loopback). Pair with `karga pair`.
+- A server run from this checkout never uses the daily setup's files (K67): it runs as a second identity. Build both programs first (`cargo build --bins` in `karga-core/`), then `KARGA_HOME=<absolute empty folder> ./target/debug/karga setup` saves that identity's settings under the folder and installs nothing, and `KARGA_HOME=<folder> ./target/debug/karga run` starts its dashboard and server in the foreground on ports of their own (8914 and 9129). Pair with `KARGA_HOME=<folder> ./target/debug/karga pair` from another terminal. Keep the folder outside the checkout. Never run `./install-karga.sh` from this checkout: it installs the programs of daily use and belongs to the daily copy (it refuses under `KARGA_HOME`).
+- karga-whisper: create a venv, `pip install -r requirements.txt`, copy `karga-whisper.toml.example` to `~/.config/karga/karga-whisper.toml` (chmod 600), then run `KARGA_WHISPER_CONFIG=… python server.py`. Installing its systemd unit is a service change and needs approval.
+
+## Device verification
+
+User-visible Android work needs device evidence: a screencap and a crash-free logcat. Figma review is design evidence only.
+
+- Use adb at `~/android-tools/android-sdk/platform-tools/adb`. List the connected serials; never assume a device is attached.
+- Install with `adb -s <serial> install -r karga-client-android/app/build/outputs/apk/github/debug/app-github-debug.apk`, then report `lastUpdateTime` from `dumpsys package com.karga.android`. Do not uninstall the separate legacy app.
+- To try a work-in-progress build beside the installed Karga (K62), build with `-Pkarga.sideBySide=true`: `./gradlew -q assembleGithubDebug -Pkarga.sideBySide=true` gives `com.karga.android.dev`, named "Karga Dev". It installs next to the real app, launches with `am start -n com.karga.android.dev/com.karga.android.MainActivity` and pairs as a second device; it never replaces or touches `com.karga.android`.
+- On a Fold, take screencaps with a display ID from `dumpsys SurfaceFlinger --display-id` and `screencap -d <id> -p`.
+- If the PIN screen is showing, report **BLOCKED**.
+- Check for crashes with `logcat -d -b crash` and `dumpsys dropbox --print data_app_crash`.
+- Never commit private logs or captures. If no device is available, say so instead of certifying the work.
+
+## Commits and hand-off
+
+- One commit per task: `KARGA-<ID>: <what changed>`. Report its hash.
+- In the hand-off, state what changed, what ran (with counts), any service restarts, and what could not be verified.
+- Keep proposed, implemented, tested and deployed distinct. A failing or partial change is not done.
+- Old commit messages may mention files under `docs/briefs`, `docs/qa` and similar. Those files were moved out of the repo on 2026-11-25; git history still has them.
+
+## Figma
+
+Screens follow [docs/DESIGN.md §2](docs/DESIGN.md#2-rules-for-every-figma-screen). V's personal Figma account holds the Karga files; never use the office account.

@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Karga steer icon from Figma (F14.03 Icon / steer). White by default; screens tint it with a KargaTokenColors role. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="16dp"
+    android:height="16dp"
+    android:viewportWidth="16"
+    android:viewportHeight="16">
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M9.58728 6.25459C9.81508 6.02679 10.185 6.02679 10.4128 6.25459L13.7461 9.58793C13.9739 9.81573 13.9739 10.1856 13.7461 10.4134L10.4128 13.7468C10.185 13.9746 9.81508 13.9746 9.58728 13.7468C9.35947 13.519 9.35947 13.1491 9.58728 12.9213L12.5078 10.0007L9.58728 7.08012C9.35947 6.85231 9.35947 6.4824 9.58728 6.25459Z" />
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M2.08337 7.33398V2.66732C2.08337 2.34515 2.34454 2.08398 2.66671 2.08398C2.98887 2.08398 3.25004 2.34515 3.25004 2.66732V7.33398C3.25004 7.88652 3.46937 8.41659 3.86007 8.80729C4.25077 9.19799 4.78084 9.41732 5.33337 9.41732H13.3334C13.6555 9.41732 13.9167 9.67849 13.9167 10.0007C13.9167 10.3228 13.6555 10.584 13.3334 10.584H5.33337C4.47142 10.584 3.64469 10.2417 3.0352 9.63216C2.4257 9.02267 2.08337 8.19594 2.08337 7.33398Z" />
+</vector>
