@@ -144,7 +144,7 @@ private fun ReportScreen(content: @Composable () -> Unit) {
     }
 }
 
-private val WIDE_REPLY_TABLE = """
+internal val WIDE_REPLY_TABLE = """
 | Server | Stored (GB) | Share | Retention | Last run | Notes |
 |---|---|---|---|---|---|
 | Atlas | 480 | 40% | 30 days | 02:00 | Nightly full backup to the NAS, weekly copy off site |

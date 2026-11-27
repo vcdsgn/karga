@@ -21,9 +21,11 @@
             android:theme="@style/Theme.Karga"
             android:windowSoftInputMode="adjustResize" />
         <!-- D1/D2 Roborazzi host (JVM visual tests): inert, launched by the
-             compose test rule only. -->
+             compose test rule only. Like MainActivity, it takes a size change (rotation, a fold opening)
+             itself instead of recreating, so a test can watch one composition re-lay out (K72). -->
         <activity
             android:name=".debug.FrameHostActivity"
+            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden"
             android:exported="true"
             android:theme="@style/Theme.Karga" />
     </application>
