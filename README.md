@@ -66,7 +66,7 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for the rest.
 
 ## Privacy
 
-No account, no analytics, no crash reporting. Speech and text only go to endpoints you configure, with no hidden cloud fallback. Details: [PRIVACY.md](PRIVACY.md).
+No account, no analytics, no crash reporting. Speech and text only go to endpoints you configure, with no hidden cloud fallback. Details: https://karga.dev/privacy/
 
 ## License
 

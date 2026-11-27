@@ -8,7 +8,7 @@
 2. [docs/DESIGN.md](docs/DESIGN.md): visual system, flows, architecture, wire contracts.
 3. This file: how to work safely.
 
-These three files, plus [README.md](README.md), [CONTRIBUTING.md](CONTRIBUTING.md) and [SECURITY.md](SECURITY.md) and [PRIVACY.md](PRIVACY.md) (K59), are the only documentation. **Do not add other Markdown files** (task briefs, reports, ledgers, research notes, QA write-ups). Put task status and evidence in the commit message. Change a decision only by editing BRIEF.md, after V approves it. Keep private evidence (screenshots, logs, captures) outside the repository.
+These three files, plus [README.md](README.md), [CONTRIBUTING.md](CONTRIBUTING.md) and [SECURITY.md](SECURITY.md) (K59), are the only documentation. **Do not add other Markdown files** (task briefs, reports, ledgers, research notes, QA write-ups). Put task status and evidence in the commit message. Change a decision only by editing BRIEF.md, after V approves it. Keep private evidence (screenshots, logs, captures) outside the repository.
 
 ## Repository map
 
@@ -22,7 +22,7 @@ These three files, plus [README.md](README.md), [CONTRIBUTING.md](CONTRIBUTING.m
 | `testdata/` | `design/impl` (golden captures of the approved screens), `fixtures` (synthetic resume frames), `contracts` (pairing/chat fixtures) |
 | `tools/`, `scripts/` | Brand/icon generators, Figma dump, fake Hermes, QA helpers, `synth_fixtures.py` |
 | `install-karga.sh` | Builds and installs `karga` and `karga-core` into `~/.local/bin` |
-| `PRIVACY.md` | The privacy policy. Every sentence in it must match what the code does; change both together |
+| (not in this repository) | The privacy policy, published only at https://karga.dev/privacy/ (K71). Every sentence on that page must match what the code does; change both together |
 | `.gitleaks.toml` | Secret scanner configuration: the four synthetic values it must not report |
 | `.github/workflows/checks.yml` | Runs the gates and the fixtures check on every pull request and on every change to `main`; keep it equal to the commands under "Build and test" |
 
