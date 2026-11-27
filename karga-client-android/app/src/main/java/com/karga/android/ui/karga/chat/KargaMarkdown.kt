@@ -36,11 +36,11 @@ internal sealed interface InlineSpan {
     data class Link(val text: String, val url: String) : InlineSpan
 }
 
-/** How a table column lines up: text at the start, or numbers at the end (set by `---:` in the separator row). */
-internal enum class ColumnAlign { Start, End }
-
-/** A pipe table from a reply: its header, each column's alignment, and its rows (padded to the header's width). */
-internal data class MarkdownTable(val header: List<String>, val align: List<ColumnAlign>, val rows: List<List<String>>)
+/**
+ * A pipe table from a reply: its header and its rows (padded to the header's width). A separator cell's colons
+ * (`:---`, `---:`) are accepted and not kept: every column is drawn at its left edge (K73).
+ */
+internal data class MarkdownTable(val header: List<String>, val rows: List<List<String>>)
 
 private val SEPARATOR_CELL = Regex(":?-{3,}:?")
 // groups: 1-2 a markdown link's text and address, 3 bold, 4 code, 5 a bare address
@@ -60,9 +60,8 @@ internal fun parseMarkdownTable(paragraph: String): MarkdownTable? {
     if (separator.isEmpty() || !separator.all { SEPARATOR_CELL.matches(it) }) return null
     val header = cells(lines[0])
     if (header.size != separator.size) return null
-    val align = separator.map { if (it.endsWith(":") && !it.startsWith(":")) ColumnAlign.End else ColumnAlign.Start }
     val rows = lines.drop(2).map { row -> padded(cells(row), header.size) }
-    return MarkdownTable(header, align, rows)
+    return MarkdownTable(header, rows)
 }
 
 private fun cells(line: String): List<String> =

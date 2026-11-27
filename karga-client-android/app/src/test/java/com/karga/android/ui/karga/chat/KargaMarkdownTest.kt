@@ -16,10 +16,9 @@ class KargaMarkdownTest {
     """.trimIndent()
 
     @Test
-    fun `a pipe table parses into its header, alignment and rows`() {
+    fun `a pipe table parses into its header and rows, whatever its separator's colons said`() {
         val table = parseMarkdownTable(storage)
         assertEquals(listOf("Server", "Stored (GB)", "Share"), table?.header)
-        assertEquals(listOf(ColumnAlign.Start, ColumnAlign.End, ColumnAlign.End), table?.align)
         assertEquals(listOf(listOf("Atlas", "480", "40%"), listOf("Orion", "360", "30%"), listOf("Lyra", "240", "20%")), table?.rows)
     }
 
