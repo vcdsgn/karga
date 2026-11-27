@@ -51,6 +51,14 @@ jobs:
         run: ./gradlew -q test assembleDebug --console=plain
       - name: No method too large for Android's runtime
         run: python3 scripts/qa-karga-dex.py
+      # A source archive has no git folder. The build must still configure:
+      # the version stamp falls back to "unknown".
+      - name: Configures from a source archive
+        run: |-
+          mkdir -p "$RUNNER_TEMP/archive"
+          git archive HEAD --format=tar | tar -x -C "$RUNNER_TEMP/archive"
+          cd "$RUNNER_TEMP/archive/karga-client-android"
+          ./gradlew -q help --console=plain
 
   server:
     name: Server

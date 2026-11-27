@@ -69,4 +69,20 @@ class BuildFilePinsTest {
         val mentions = Regex("src/sideBySide/res").findAll(build).count()
         assertEquals("the folder is added in exactly one place", 1, mentions)
     }
+
+    /**
+     * D4: the About row shows the build's git hash. There may be none to have: a source archive has no git folder, and
+     * git may not be installed. The stamp is "unknown" then, and the build goes on. The workflow builds from a source
+     * archive to see that it does.
+     */
+    @Test
+    fun `the git version stamp is best-effort`() {
+        val build = file("app/build.gradle.kts").readText()
+        val stamp = Regex("""val gitSha = (.*\n)*?\s*buildConfigField\("String", "GIT_SHA""").find(build)?.value
+            ?: error("the stamp is not defined")
+        assertEquals("git is asked once, for the stamp", 1, Regex("""commandLine\("git", """).findAll(build).count())
+        assertTrue("the exit value of git is not checked", stamp.contains("isIgnoreExitValue = true"))
+        assertTrue("a git that cannot be started is survived", stamp.contains("runCatching"))
+        assertTrue("the fallback is kept", stamp.contains("""ifEmpty { "unknown" }"""))
+    }
 }

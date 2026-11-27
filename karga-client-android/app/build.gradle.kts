@@ -104,10 +104,14 @@ android {
         versionName = "0.1.0"
 
         // D4 (About row): the build's git sha — "0.1.0 (c72b2a0)". Best-effort:
-        // a build outside a work tree falls back to "unknown".
-        val gitSha = providers.exec {
-            commandLine("git", "rev-parse", "--short", "HEAD")
-        }.standardOutput.asText.get().trim().ifEmpty { "unknown" }
+        // outside a work tree (a source archive), or without git, it is
+        // "unknown". A failed git call must not stop the build.
+        val gitSha = runCatching {
+            providers.exec {
+                commandLine("git", "rev-parse", "--short", "HEAD")
+                isIgnoreExitValue = true
+            }.standardOutput.asText.get().trim()
+        }.getOrDefault("").ifEmpty { "unknown" }
         buildConfigField("String", "GIT_SHA", "\"$gitSha\"")
     }
 
