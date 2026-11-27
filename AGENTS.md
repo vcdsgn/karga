@@ -22,7 +22,6 @@ These three files, plus [README.md](README.md), [CONTRIBUTING.md](CONTRIBUTING.m
 | `testdata/` | `design/impl` (golden captures of the approved screens), `fixtures` (synthetic resume frames), `contracts` (pairing/chat fixtures) |
 | `tools/`, `scripts/` | Brand/icon generators, Figma dump, fake Hermes, QA helpers, `synth_fixtures.py` |
 | `install-karga.sh` | Builds and installs `karga` and `karga-core` into `~/.local/bin` |
-| `docs/screenshots/` | The README's screenshots, taken from the demo; replace them with captures from a release candidate |
 | `PRIVACY.md` | The privacy policy. Every sentence in it must match what the code does; change both together |
 | `.gitleaks.toml` | Secret scanner configuration: the four synthetic values it must not report |
 | `.github/workflows/checks.yml` | Runs the gates and the fixtures check on every pull request and on every change to `main`; keep it equal to the commands under "Build and test" |
@@ -32,7 +31,7 @@ These three files, plus [README.md](README.md), [CONTRIBUTING.md](CONTRIBUTING.m
 1. **Hermes is upstream and read-only.** Never edit `~/.hermes/hermes-agent`. Before building an integration, inspect Hermes Desktop/serve (`apps/desktop/`, `tui_gateway/`, `hermes_cli/web_routers/`) and reuse its methods, semantics and strings. If a hook is missing, stop and report the gap.
 2. **Never restart `hermes-gateway.service` or call `/api/gateway/restart`** (it carries Telegram). Never run `hermes update`. Restart `karga-core`, `karga-whisper` or `karga-dashboard` only when the task needs it, and say so.
 3. **No secrets in the repo.** Config lives in `~/.config/karga/` (mode 600). Never print, move or rewrite credentials. Stage named files only; never `git add -A`.
-4. **No publishing, release signing, deployment or network-exposure changes** without V's explicit approval. MIT is intended; publication is not authorized.
+4. **No publishing, release signing, deployment or network-exposure changes** without V's explicit approval. The source is public at github.com/vcdsgn/karga (K69); every further push, release or deployment still needs V's go.
 5. **Check `git status` first** and preserve unrelated changes. Ask before destructive clean-up or data migration.
 6. **No analytics and no new third-party SDKs. No Material components.** The only Google library allowed is `firebase-messaging`, used for content-free wakes in Instant mode.
 7. **Speech never silently leaves the configured infrastructure.** No hidden cloud fallback; a chat endpoint is not an audio endpoint. Do not send recordings or prompts to live providers without authorization.

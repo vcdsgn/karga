@@ -54,6 +54,22 @@ Run the checks for the code you changed, and say which ones you ran. GitHub Acti
 - A pull request says what changed, what was run (with the counts) and what could not be verified. "It compiles" is not a test run.
 - Do not delete a test to make a run pass. Do not commit logs or screenshots from your own devices.
 
+## Release builds (maintainer)
+
+Release builds are signed with the upload key, never the debug key. The keystore lives outside the repository; the build reads it from the environment or `~/.gradle/gradle.properties`, all four values or none:
+
+```properties
+KARGA_UPLOAD_KEYSTORE=/absolute/path/to/karga-upload.jks
+KARGA_UPLOAD_KEYSTORE_PASSWORD=…
+KARGA_UPLOAD_KEY_ALIAS=upload
+KARGA_UPLOAD_KEY_PASSWORD=…
+```
+
+- **Play:** `./gradlew bundlePlayRelease`. Play App Signing signs what it delivers.
+- **GitHub:** `./gradlew assembleGithubRelease -Pkarga.release.unsigned=true`, then sign the APK with the app signing key (`apksigner sign --ks karga-app-signing.jks --out karga.apk app-github-release-unsigned.apk`) so it matches the Play build.
+
+The build refuses to sign with a keystore inside the checkout, with only some of the four values, or with any of them in the repository's own `gradle.properties`. A release you build with your own key is a different app to Android: uninstall the official one first.
+
 ## Licence
 
 MIT; see [LICENSE](LICENSE). By contributing you agree that your contributions are made under the same licence.
