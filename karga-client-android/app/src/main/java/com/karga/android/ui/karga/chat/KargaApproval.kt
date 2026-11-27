@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
@@ -28,7 +29,9 @@ import com.karga.android.R
 import com.karga.android.theme.KargaShapes
 import com.karga.android.theme.KargaTokenColors
 import com.karga.android.theme.KargaTokenType
+import com.karga.android.ui.karga.kit.KargaCanvas
 import com.karga.android.ui.karga.kit.KargaDialog
+import com.karga.android.ui.karga.kit.rememberKargaMetrics
 
 /**
  * Copy for the approval flow (Figma F11.01–F11.05). Quoted strings are verbatim from the frames.
@@ -88,7 +91,9 @@ fun KargaApprovalState.resolvedLine(): String? = when (this) {
 
 /**
  * The inline approval card (Figma `Approval card`, F11.01). Pending shows the reason, the command, and Run,
- * Reject and More. Resolved shows the answer above the command, with no actions.
+ * Reject and More: Run and Reject split the card on a phone, as drawn; on a wide window they keep the width of
+ * their labels at the end of the card, the primary last (K72). Resolved shows the answer above the command, with no
+ * actions.
  */
 @Composable
 fun KargaApprovalCard(
@@ -101,6 +106,8 @@ fun KargaApprovalCard(
     onMore: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    // K72: the frame's half-width pair is for a phone; a wide window sizes Run and Reject to their content
+    val wide = rememberKargaMetrics().wide
     Column(
         modifier
             .fillMaxWidth()
@@ -117,11 +124,21 @@ fun KargaApprovalCard(
             }
             BasicText(reason, style = KargaTokenType.callout.copy(color = KargaTokenColors.textPrimary))
             KargaCommandBlock(command = command, onCopy = onCopy)
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                ApprovalPill(KargaApprovalCopy.RUN, primary = true, modifier = Modifier.weight(1f), onClick = onRun)
-                ApprovalPill(KargaApprovalCopy.REJECT, primary = false, modifier = Modifier.weight(1f), onClick = onReject)
+            if (wide) {
+                // K72: on a wide window the pair keeps the width of its labels, at the end of the card, the primary
+                // last, as the dialog's and the clarify card's answers do; More sits under them
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)) {
+                    ApprovalPill(KargaApprovalCopy.REJECT, primary = false, modifier = Modifier.widthIn(min = KargaCanvas.WIDE_ACTION_MIN), onClick = onReject)
+                    ApprovalPill(KargaApprovalCopy.RUN, primary = true, modifier = Modifier.widthIn(min = KargaCanvas.WIDE_ACTION_MIN), onClick = onRun)
+                }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) { MorePill(onClick = onMore) }
+            } else {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ApprovalPill(KargaApprovalCopy.RUN, primary = true, modifier = Modifier.weight(1f), onClick = onRun)
+                    ApprovalPill(KargaApprovalCopy.REJECT, primary = false, modifier = Modifier.weight(1f), onClick = onReject)
+                }
+                MorePill(Modifier.fillMaxWidth(), onClick = onMore)
             }
-            MorePill(onClick = onMore)
         } else {
             val rejected = state == KargaApprovalState.Rejected
             val line = state.resolvedLine()
@@ -206,12 +223,11 @@ private fun ApprovalPill(label: String, primary: Boolean, onClick: () -> Unit, m
     }
 }
 
-/** More approval options: a 32 dp centred text pill under the actions (Figma `More`). */
+/** More approval options: a 32 dp centred text pill under the actions (Figma `More`); [modifier] says how wide its row is. */
 @Composable
-private fun MorePill(onClick: () -> Unit) {
+private fun MorePill(modifier: Modifier = Modifier, onClick: () -> Unit) {
     Row(
-        Modifier
-            .fillMaxWidth()
+        modifier
             .height(32.dp)
             .clip(KargaShapes.pill)
             .clickable(role = Role.Button, onClick = onClick)

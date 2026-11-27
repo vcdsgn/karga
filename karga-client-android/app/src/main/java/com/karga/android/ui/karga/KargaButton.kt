@@ -44,13 +44,15 @@ fun KargaButton(
     modifier: Modifier = Modifier,
     leadingIcon: Int? = null,
     enabled: Boolean = true,
+    /** False lets the pill wrap its label (with the width [modifier] asks for), for a row of answers at the end of a card (K72). */
+    fillWidth: Boolean = true,
 ) {
     val fill = if (kind == KargaButtonKind.Primary) KargaTokenColors.bgInverse else Color.Transparent
     val labelColor = if (kind == KargaButtonKind.Primary) KargaTokenColors.textInverse else KargaTokenColors.textPrimary
     val press = androidx.compose.runtime.remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
     Row(
         modifier
-            .fillMaxWidth()
+            .then(if (fillWidth) Modifier.fillMaxWidth() else Modifier)
             .height(KargaTokenSpace.buttonHeight)
             .kargaPress(press)
             .clip(KargaShapes.pill)

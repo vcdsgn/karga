@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.runtime.Composable
@@ -38,8 +39,10 @@ import com.karga.android.theme.KargaTokenColors
 import com.karga.android.theme.KargaTokenType
 import com.karga.android.ui.karga.KargaButton
 import com.karga.android.ui.karga.KargaButtonKind
+import com.karga.android.ui.karga.kit.KargaCanvas
 import com.karga.android.ui.karga.kit.KargaSheetFrame
 import com.karga.android.ui.karga.kit.KargaSheetHeader
+import com.karga.android.ui.karga.kit.rememberKargaMetrics
 
 /** Copy for the secret and password sheets (Figma F13.01–F13.03). Quoted strings are verbatim from the frames. */
 internal object KargaSecretCopy {
@@ -71,6 +74,7 @@ internal const val SECRET_FIELD_TAG = "secret-value-field"
 /**
  * A sheet that asks for a secret or a password (Figma `Secret sheet`, F13.01 and F13.03). The value is masked until the
  * user reveals it. Skip and the primary action are both explicit; a tap outside the sheet does not discard the request.
+ * The answers stack as drawn on a phone; on a wide window they share one row at the end of the sheet (K72).
  */
 @Composable
 fun KargaSecretSheet(
@@ -92,6 +96,8 @@ fun KargaSecretSheet(
     /** DG6 §20: the value is masked again whenever the app leaves the screen. */
     onRemask: () -> Unit = {},
 ) {
+    // K72: the frame's stacked pair is for a phone; a wide window keeps each answer the width of its label
+    val wide = rememberKargaMetrics().wide
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event -> if (event == Lifecycle.Event.ON_STOP) onRemask() }
@@ -117,12 +123,30 @@ fun KargaSecretSheet(
                 onToggleReveal = onToggleReveal,
             )
         }
-        Column(
-            Modifier.fillMaxWidth().padding(start = 20.dp, top = 20.dp, end = 20.dp, bottom = 0.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            KargaButton(label = primaryLabel, kind = KargaButtonKind.Primary, onClick = onPrimary)
-            KargaButton(label = KargaSecretCopy.SKIP, kind = KargaButtonKind.Secondary, onClick = { onValueChange(""); onSkip() })
+        if (wide) {
+            // K72: on a wide window the two answers share one row at the end of the sheet, each the width of its
+            // label, the primary last, as the approval card's answers do
+            Row(
+                Modifier.fillMaxWidth().padding(start = 20.dp, top = 20.dp, end = 20.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+            ) {
+                KargaButton(
+                    label = KargaSecretCopy.SKIP, kind = KargaButtonKind.Secondary, onClick = { onValueChange(""); onSkip() },
+                    modifier = Modifier.widthIn(min = KargaCanvas.WIDE_ACTION_MIN), fillWidth = false,
+                )
+                KargaButton(
+                    label = primaryLabel, kind = KargaButtonKind.Primary, onClick = onPrimary,
+                    modifier = Modifier.widthIn(min = KargaCanvas.WIDE_ACTION_MIN), fillWidth = false,
+                )
+            }
+        } else {
+            Column(
+                Modifier.fillMaxWidth().padding(start = 20.dp, top = 20.dp, end = 20.dp, bottom = 0.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                KargaButton(label = primaryLabel, kind = KargaButtonKind.Primary, onClick = onPrimary)
+                KargaButton(label = KargaSecretCopy.SKIP, kind = KargaButtonKind.Secondary, onClick = { onValueChange(""); onSkip() })
+            }
         }
     }
 }
