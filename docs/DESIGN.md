@@ -32,6 +32,10 @@ The Figma files are private and are not linked from the public repository; this 
 
 **Library:** foundations (primitive ramps, semantic `bg/*`, `text/*`, `icon/*`, `border/*` in Light/Dark, `space/*`, `radius/*`, 12 `Karga/*` text styles, `Glass/Bar`, `Elevation/*`), Brand, 72 icons, atoms, molecules and organisms. Screens are 412 × 915 frames.
 
+**Reading width (K72):** on a window wider than 640 dp (a foldable unfolded, a tablet, a phone in landscape) the chat is one column of 640 dp, centred: the list, the tool rows and cards, the banners, the dictation bar, the attachment row and the composer. The top bar and the background span the window. On a phone the column is the window, as the frames draw it. On a wide window a card's answers keep the width of their labels, at the end of the card, the primary last (approval: Reject, then Run; secret sheet: Skip, then Save; the clarify card and the dialog already stand so). A phone keeps the frames' half-width pair.
+
+**Tables in a reply (K73):** as wide as the columns plus 16 dp gaps, starting at the text's left edge; every column starts at its left edge, numbers included (the body face's figures are tabular). Header in the body size, Medium, `text/primary`, over a 1 dp `border/default` rule; rows separated by 1 dp `border/subtle` hairlines, 8 dp above and below each row, the rules running the table's own width. A cell wraps only when the table would otherwise overflow, its prose columns (over 220 dp) first; a table still too wide pins its first column and scrolls the rest.
+
 **Flows:**
 
 | # | Flow | # | Flow |
