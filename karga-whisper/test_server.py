@@ -7,6 +7,7 @@ import asyncio
 import json
 import logging
 import sys
+import time
 from itertools import pairwise
 from pathlib import Path
 from typing import Any
@@ -571,14 +572,76 @@ async def test_segment_partials_are_cumulative():
                            stub, finalizer=finalizer)
     srv = TestServer(app)
     await srv.start_server()
+
+    async def paced_body():
+        # Audio arrives as a client sends it, in real time. The pause after
+        # the close is where the commit lands; the next partial falls due
+        # only in the speech that follows it.
+        yield speech(4.5) + pcm(0.8) + speech(1.2)
+        await asyncio.sleep(0.3)
+        yield speech(1.8)
+
     async with ClientSession() as client:
-        resp, lines = await ndjson_post(client, f"http://{srv.host}:{srv.port}/v1/stt",
-                                        speech(4.5) + pcm(0.8) + speech(3.0))
-        assert resp.status == 200
+        async with client.post(
+            f"http://{srv.host}:{srv.port}/v1/stt", data=paced_body(),
+            headers={"Authorization": f"Bearer {CFG['token']}",
+                     "Content-Type": "application/octet-stream"},
+        ) as resp:
+            assert resp.status == 200
+            text = await resp.text()
+        lines = [json.loads(ln) for ln in text.splitlines() if ln]
         partials = [ln["partial"] for ln in lines if "partial" in ln]
         assert partials == ["live one", "live one two", "COMMITTED live three"]
         assert lines[-1]["final"] == "COMMITTED COMMITTED"
     await srv.close()
+
+
+@pytest.mark.asyncio
+async def test_partial_waits_for_a_running_commit():
+    # Contract §1: the visible words keep growing across a commit. When the
+    # next partial falls due while that commit is still running, the partial
+    # waits for it: none goes out without the committed words.
+    stub = server.StubTranscriber(
+        texts=["live one", "live one two", "live three"], full="x")
+
+    def slow_commit(audio: bytes) -> str:
+        time.sleep(0.5)  # in the executor thread: the slice loop goes on
+        return "COMMITTED"
+
+    finalizer = ScriptedFinalizer(slow_commit)
+    app = server.build_app({**CFG, "segments": True, "seg_min_s": 4.0,
+                           "fast_grace_s": 1e9},
+                           stub, finalizer=finalizer)
+    srv = TestServer(app)
+    await srv.start_server()
+
+    async def paced_body():
+        # The close, then more speech than one cadence: the next partial
+        # falls due while the commit is still running.
+        yield speech(4.5) + pcm(0.8) + speech(2.3)
+        await asyncio.sleep(1.2)  # the commit lands in this time
+        yield speech(0.5)
+
+    async with ClientSession() as client:
+        async with client.post(
+            f"http://{srv.host}:{srv.port}/v1/stt", data=paced_body(),
+            headers={"Authorization": f"Bearer {CFG['token']}",
+                     "Content-Type": "application/octet-stream"},
+        ) as resp:
+            assert resp.status == 200
+            text = await resp.text()
+        lines = [json.loads(ln) for ln in text.splitlines() if ln]
+    await srv.close()
+    partials = [ln["partial"] for ln in lines if "partial" in ln]
+    assert partials[:2] == ["live one", "live one two"]
+    assert partials[2:] == ["COMMITTED live three"], partials
+    # the held partial came out only after the commit's own line
+    committed_at = next(i for i, ln in enumerate(lines)
+                        if "segment" in ln)
+    held_at = next(i for i, ln in enumerate(lines)
+                   if ln.get("partial") == "COMMITTED live three")
+    assert committed_at < held_at
+    assert lines[-1]["final"] == "COMMITTED COMMITTED"
 
 
 @pytest.mark.asyncio

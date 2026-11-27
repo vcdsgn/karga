@@ -572,6 +572,9 @@ def build_app(cfg: dict, transcriber, finalizer=None) -> web.Application:
                 fast = False
                 fast_t0 = time.monotonic()
                 seg_q: asyncio.Queue = asyncio.Queue()
+                # segments given to commit_worker whose text is not in
+                # seg_texts yet
+                commits_outstanding = 0
 
                 async def finalise_segment(pcm_b: bytes, what: str) -> str:
                     if finalizer is not None:
@@ -599,7 +602,7 @@ def build_app(cfg: dict, transcriber, finalizer=None) -> web.Application:
                         return ""
 
                 async def commit_worker() -> None:
-                    nonlocal n_segments
+                    nonlocal n_segments, commits_outstanding
                     while True:
                         item = await seg_q.get()
                         if item is None:
@@ -616,6 +619,9 @@ def build_app(cfg: dict, transcriber, finalizer=None) -> web.Application:
                                 "end_s": round(end_s, 3)}})
                             n_segments += 1
                         finally:
+                            # the segment's line is out: its words may be
+                            # repeated in a partial
+                            commits_outstanding -= 1
                             seg_q.task_done()
 
                 seg_worker = asyncio.create_task(commit_worker())
@@ -667,6 +673,7 @@ def build_app(cfg: dict, transcriber, finalizer=None) -> web.Application:
                             # and emit no line — neither a silent mid-take
                             # pause nor a silent stop tail
                             if speech_b >= speech_min_b:
+                                commits_outstanding += 1
                                 await seg_q.put(
                                     (bytes(open_seg),
                                      total / BYTES_PER_SEC))
@@ -679,7 +686,14 @@ def build_app(cfg: dict, transcriber, finalizer=None) -> web.Application:
                             # (e): retry upload — skip the open-segment
                             # partial decode, nobody is watching it
                             continue
-                        if olen >= int(open_tick * BYTES_PER_SEC):
+                        # Contract §1: a partial is the committed segments plus
+                        # the open one's live decode. A commit still running
+                        # has not added its words yet; a partial sent now
+                        # would drop them from the screen. It waits for the
+                        # commit, from a later slice: the loop itself does
+                        # not wait.
+                        if (olen >= int(open_tick * BYTES_PER_SEC)
+                                and not commits_outstanding):
                             # open-segment partial (B12 tail semantics scoped
                             # to the segment; ST3-1: a failed decode never
                             # kills the take)
@@ -717,6 +731,7 @@ def build_app(cfg: dict, transcriber, finalizer=None) -> web.Application:
                 # stop -> final <= ~3 s — only the tail is finalised).
                 # (a): a silent tail is dropped, not finalised.
                 if open_seg and speech_b >= speech_min_b:
+                    commits_outstanding += 1
                     await seg_q.put((bytes(open_seg),
                                      total / BYTES_PER_SEC))
                 await seg_q.put(None)
