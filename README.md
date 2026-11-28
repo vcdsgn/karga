@@ -30,7 +30,7 @@ The phone only talks to `karga-core`, a small bridge that runs next to Hermes. E
 ## Requirements
 
 - Linux with systemd, and a working [Hermes](https://hermes-agent.nousresearch.com/docs/) install
-- [Rust](https://rustup.rs), to build `karga-core`
+- [Rust](https://rustup.rs) and a C compiler (`cc`), to build `karga-core`
 - [Tailscale](https://tailscale.com) on the machine and the phone
 - Android 8.0 or newer
 
@@ -45,6 +45,8 @@ cd karga
 karga setup
 ```
 
+The installer stops before building if a tool is missing and says how to get it. After installing Rust, open a new terminal so `cargo` is on your `PATH`. It installs into `~/.local/bin`; if that is not on your `PATH`, the last line gives the full command to run.
+
 The setup wizard finds Hermes, starts Karga's two services and shows a QR code. Scan it with the Karga app to pair your phone. If you close setup first, run `karga pair` later for a new code.
 
 Dictation and notifications are optional and set up in the same wizard. The full guide, with troubleshooting, is at [karga.dev/docs](https://karga.dev/docs/).
@@ -56,6 +58,8 @@ Dictation and notifications are optional and set up in the same wizard. The full
 - `karga setup` → **Uninstall** removes Karga and leaves Hermes and its data alone.
 
 ## Build from source
+
+The Android build needs JDK 17 and an Android SDK (`JAVA_HOME` and `ANDROID_HOME`).
 
 ```bash
 cd karga-client-android && ./gradlew test assembleDebug   # Android app
