@@ -1,4 +1,5 @@
 use super::*;
+use crate::hermes::{HttpRoute, UNKNOWN_VERB};
 use axum::{
     extract::{
         ws::{Message, WebSocketUpgrade},
@@ -26,6 +27,8 @@ struct Fake {
     grants: Arc<Mutex<HashMap<String, (String, String)>>>,
     requests: Arc<Mutex<Vec<Value>>>,
     replies: Arc<Mutex<Option<Value>>>,
+    /// The status `/api/profiles` answers instead, when a test forces a refusal.
+    http_status: Arc<Mutex<Option<StatusCode>>>,
     home: Arc<PathBuf>,
 }
 struct Fixture {
@@ -78,6 +81,7 @@ impl Fixture {
             "pid":std::process::id(),"start_time":process_start(std::process::id()).unwrap(),
             "hermes_home":home,"instance_id":"fixture-instance","authority_epoch":1,"state":"ready",
             "api_origin":origin,"supervisor":"none","capabilities":["session-authority-v1"],
+            "code_version":"0.23.4",
             "served_profiles":[{"home":home,"profile_id":home},
             {"home":home.join("profiles/alpha"),"profile_id":home.join("profiles/alpha")},
             {"home":home.join("profiles/beta"),"profile_id":home.join("profiles/beta")} ]});
@@ -118,7 +122,12 @@ impl Fixture {
                         json!({"ticket":ticket, "runtime_protocol":1,"instance_id":"fixture-instance",
                             "profile_id":params["profile_id"],"expires_in_seconds":30})
                     };
-                    let reply = json!({"ok":true,"protocol":1,"id":1,"result":result});
+                    // A test's `ok: false` answer goes out as it is: a refusal, the way Hermes sends it.
+                    let reply = if result["ok"] == false {
+                        result
+                    } else {
+                        json!({"ok":true,"protocol":1,"id":1,"result":result})
+                    };
                     let _ = reader
                         .get_mut()
                         .write_all(format!("{reply}\n").as_bytes())
@@ -145,6 +154,9 @@ fn redeem(fake: &Fake, ticket: &str, purpose: &str) -> Option<String> {
     Some(profile)
 }
 async fn profiles(State(fake): State<Fake>, headers: HeaderMap) -> impl IntoResponse {
+    if let Some(status) = *fake.http_status.lock().unwrap() {
+        return (status, Json(json!({"detail": "Unauthorized"})));
+    }
     let ticket = headers
         .get("X-Hermes-Gateway-Ticket")
         .and_then(|h| h.to_str().ok())
@@ -475,4 +487,101 @@ fn loose_profile_folders_are_listed_then_repaired_only_where_owned() {
     );
     assert!(loose_folders(&home).is_empty());
     fs::remove_dir_all(&root).unwrap();
+}
+#[tokio::test]
+async fn a_refused_control_request_keeps_the_step_and_hermes_class_and_nothing_of_its_message() {
+    let f = Fixture::new().await;
+    // Hermes names the class, then a message that may hold a path: only the class is kept.
+    // As Hermes sends a refusal: the request's id and the protocol ride along.
+    *f.fake.replies.lock().unwrap() = Some(json!({"ok": false, "error": "PermissionError: stale runtime instance at /home/someone/.hermes", "protocol": 1, "id": 1}));
+    let error = Gateway::discover(&f.home).await.unwrap_err();
+    assert_eq!(
+        error,
+        Error::Refused(Refusal::Control {
+            request: ControlRequest::Identify,
+            class: "PermissionError".into()
+        })
+    );
+    let Error::Refused(refusal) = &error else { unreachable!() };
+    assert_eq!(
+        refusal.what(None),
+        "Gateway discovery: the control socket refused identify (PermissionError)."
+    );
+    assert_eq!(refusal.advice(), "See Hermes' gateway log, then check again.");
+    assert!(!format!("{error} {}", refusal.what(None)).contains("someone"));
+
+    let f = Fixture::new().await;
+    let g = Gateway::discover(&f.home).await.unwrap();
+    assert_eq!(g.version(), Some("0.23.4"));
+    assert_eq!(g.summary(), "gateway ready (none)");
+    assert_eq!(g.api(), g.descriptor.api_origin.trim_start_matches("http://"));
+    *f.fake.replies.lock().unwrap() =
+        Some(json!({"ok": false, "error": "unknown verb: 'session-ticket'", "protocol": 1, "id": 1}));
+    assert_eq!(
+        g.profiles().await.unwrap_err(),
+        Error::Refused(Refusal::Control {
+            request: ControlRequest::SessionTicket,
+            class: UNKNOWN_VERB.into()
+        })
+    );
+    // A sound envelope around a ticket of the wrong length: that is the ticket's shape.
+    *f.fake.replies.lock().unwrap() = Some(json!({"ticket": "too-short", "runtime_protocol": 1, "instance_id": "fixture-instance", "profile_id": f.home, "expires_in_seconds": 30}));
+    assert_eq!(
+        g.profiles().await.unwrap_err(),
+        Error::Refused(Refusal::Ticket)
+    );
+    // Neither refusal reached the API: no ticket was granted.
+    assert!(f.fake.grants.lock().unwrap().is_empty());
+}
+#[tokio::test]
+async fn an_api_refusal_and_a_refused_handshake_keep_their_status() {
+    let f = Fixture::new().await;
+    let g = Gateway::discover(&f.home).await.unwrap();
+    for status in [
+        StatusCode::UNAUTHORIZED,
+        StatusCode::NOT_FOUND,
+        StatusCode::SERVICE_UNAVAILABLE,
+    ] {
+        *f.fake.http_status.lock().unwrap() = Some(status);
+        assert_eq!(
+            g.profiles().await.unwrap_err(),
+            Error::Refused(Refusal::Http {
+                route: HttpRoute::Profiles,
+                status: status.as_u16()
+            })
+        );
+    }
+    *f.fake.http_status.lock().unwrap() = None;
+    // A ticket with the right shape that the API never granted: the handshake is refused, with its status.
+    *f.fake.replies.lock().unwrap() = Some(json!({"ticket": "0123456789abcdef0123456789abcdef", "runtime_protocol": 1, "instance_id": "fixture-instance", "profile_id": f.home, "expires_in_seconds": 30}));
+    let refused = match g.select("default").unwrap().connect_ws().await {
+        Err(error) => error,
+        Ok(_) => panic!("a ticket the API does not know must not open the chat socket"),
+    };
+    assert_eq!(refused, Error::Refused(Refusal::Handshake { status: 403 }));
+    let Error::Refused(refusal) = &refused else {
+        unreachable!()
+    };
+    assert_eq!(
+        refusal.what(None),
+        "Chat connection: the handshake was answered with HTTP 403."
+    );
+}
+#[tokio::test]
+async fn only_a_version_in_its_own_shape_is_kept_from_the_identify_answer() {
+    let f = Fixture::new().await;
+    let g = Gateway::discover(&f.home).await.unwrap();
+    let mut payload = json!({"protocol":1,"runtime_protocol":1,"kind":"hermes-gateway","pid":g.peer.pid,"start_time":g.peer.start,"hermes_home":f.home,"instance_id":"fixture-instance","authority_epoch":1,"state":"ready","api_origin":g.descriptor.api_origin,"supervisor":"none","capabilities":["session-authority-v1"],"served_profiles":[{"home":f.home,"profile_id":f.home}]});
+    for (said, kept) in [
+        ("0.23.4", Some("0.23.4")),
+        ("0.23.4+hermes", Some("0.23.4+hermes")),
+        ("/home/someone (0.2)", None),
+        ("", None),
+        ("v0.23.4", None),
+        ("0.23.4\nsecret", None),
+    ] {
+        payload["code_version"] = json!(said);
+        *f.fake.replies.lock().unwrap() = Some(payload.clone());
+        assert_eq!(Gateway::discover(&f.home).await.unwrap().version(), kept, "{said:?}");
+    }
 }

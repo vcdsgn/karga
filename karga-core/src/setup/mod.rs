@@ -488,7 +488,8 @@ impl Setup {
                 .map(|n| (n.to_string(), true))
                 .collect(),
             creating: false,
-            detail: None,
+            // A preview of a refused check shows its rows, as a preview shows fixture profiles.
+            detail: (scenario == Scenario::HermesAuth).then(backend::preview_refusal),
             revision: 0,
             previous: Step::Welcome,
             network: crate::tailnet::Tailnet::Unchecked,

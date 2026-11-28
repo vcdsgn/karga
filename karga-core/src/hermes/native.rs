@@ -1,5 +1,5 @@
 //! Purpose/profile-bound HTTP and WebSocket dials. No legacy token fallback or redirects.
-use super::{control::origin, Error, Gateway, Profile, Result};
+use super::{control::origin, Error, Gateway, HttpRoute, Profile, Refusal, Result};
 use http_body_util::{BodyExt, Empty};
 use hyper::{body::Bytes, Request};
 use hyper_util::rt::TokioIo;
@@ -110,9 +110,12 @@ impl ProfileConnection {
     }
     /// Read-only setup/history surfaces. Runtime REST allowlisting is a separate bridge boundary.
     pub async fn get_json(&self, path: &str) -> Result<Value> {
-        if !matches!(path, "/api/profiles" | "/api/config" | "/api/sessions") {
-            return Err(Error::Protocol);
-        }
+        let route = match path {
+            "/api/profiles" => HttpRoute::Profiles,
+            "/api/config" => HttpRoute::Config,
+            "/api/sessions" => HttpRoute::Sessions,
+            _ => return Err(Error::Protocol),
+        };
         let ticket = self.gateway.ticket(&self.profile_id, "native-http").await?;
         let mut url = origin(&self.gateway.descriptor.api_origin)?;
         url.set_path(path);
@@ -184,7 +187,10 @@ impl ProfileConnection {
                 .await
                 .map_err(|_| Error::Transport)?;
             if !response.status().is_success() {
-                return Err(Error::Authentication);
+                return Err(Error::Refused(Refusal::Http {
+                    route,
+                    status: response.status().as_u16(),
+                }));
             }
             if response.headers().get("content-encoding").is_some() {
                 return Err(Error::Protocol);
@@ -229,20 +235,32 @@ impl ProfileConnection {
             max_frame_size: Some(BODY_LIMIT),
             ..Default::default()
         };
-        let (ws, response) = timeout(
+        let (ws, response) = match timeout(
             DEADLINE,
             connect_async_with_config(request, Some(config), true),
         )
         .await
-        .map_err(|_| Error::Timeout)?
-        .map_err(|_| Error::Authentication)?;
+        {
+            Err(_) => return Err(Error::Timeout),
+            // The status Hermes answered the handshake with, when it answered at all.
+            Ok(Err(error)) => {
+                let status = match error {
+                    tokio_tungstenite::tungstenite::Error::Http(refused) => {
+                        refused.status().as_u16()
+                    }
+                    _ => 0,
+                };
+                return Err(Error::Refused(Refusal::Handshake { status }));
+            }
+            Ok(Ok(connected)) => connected,
+        };
         if response
             .headers()
             .get("Sec-WebSocket-Protocol")
             .and_then(|h| h.to_str().ok())
             != Some("hermes-gateway-v1")
         {
-            return Err(Error::Authentication);
+            return Err(Error::Refused(Refusal::Subprotocol));
         }
         Ok(ws)
     }

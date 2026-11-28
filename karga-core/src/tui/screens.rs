@@ -1834,4 +1834,41 @@ mod tests {
         s.step = Step::Review;
         shows(&s, &["instant · needs attention"]);
     }
+    #[test]
+    fn a_refused_check_shows_what_happened_what_to_do_and_the_context() {
+        let s = Setup::preview(Scenario::HermesAuth);
+        for (w, h) in [(100, 36), (80, 24)] {
+            let out = render_setup(&s, w, h);
+            // The panel's rows as one text, however they are wrapped at this width.
+            let rows: Vec<&str> = out.lines().map(str::trim_start).collect();
+            let from = rows
+                .iter()
+                .position(|row| row.starts_with("╭─ preflight"))
+                .unwrap_or(0);
+            let panel = rows[from + 1..]
+                .iter()
+                .take_while(|row| row.starts_with("│"))
+                .map(|row| {
+                    row.strip_prefix('│')
+                        .unwrap_or(row)
+                        .trim_end()
+                        .trim_end_matches('│')
+                        .trim()
+                })
+                .collect::<Vec<_>>()
+                .join(" ");
+            let version = crate::version::describe();
+            assert_eq!(
+                panel,
+                format!(
+                    "✕ Hermes rejected the connection Profile list: Hermes' API at 127.0.0.1:8823 answered HTTP 401 to the gateway's ticket. Another Hermes process may be listening there. Restart Hermes yourself, then check again. Karga {version} · Hermes 0.23.4 · gateway ready (systemd)"
+                ),
+                "{w}x{h}\n{out}"
+            );
+            // Both choices stay on the screen, under the rows.
+            let choices = rows.iter().any(|row| row.contains("Check again"))
+                && rows.iter().any(|row| row.contains("Quit preview"));
+            assert!(choices, "{w}x{h}\n{out}");
+        }
+    }
 }

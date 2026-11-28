@@ -30,4 +30,5 @@ pub mod operator;
 pub mod settings;
 pub mod setup;
 pub mod tui;
+pub mod version;
 pub use runtime::run_legacy;

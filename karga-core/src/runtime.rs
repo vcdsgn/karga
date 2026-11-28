@@ -46,6 +46,7 @@ async fn serve() -> Result<()> {
         bind = %cfg.bind,
         upstream = %cfg.upstream,
         devices = store.len(),
+        version = %crate::version::describe(),
         "karga-core starting"
     );
     // K50: where dictation goes, surfaced once at boot — never a key.

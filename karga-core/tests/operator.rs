@@ -20,6 +20,33 @@ fn version_is_available_without_a_tty() {
     assert!(run(&["--version"]).status.success());
 }
 #[test]
+fn version_names_the_commit_it_was_built_from_or_says_none_was_recorded() {
+    let out = run(&["--version"]);
+    assert!(out.status.success());
+    let text = String::from_utf8(out.stdout).unwrap();
+    let opening = format!("karga {} (", env!("CARGO_PKG_VERSION"));
+    assert!(text.starts_with(&opening), "{text}");
+    let inside = text[opening.len()..].trim_end_matches([')', '\n']);
+    assert!(
+        inside == "no commit recorded"
+            || ((4..=40).contains(&inside.len())
+                && inside.bytes().all(|b| b.is_ascii_hexdigit())),
+        "{text}"
+    );
+    // Built from a checkout: the stamp is that checkout's HEAD, not an older commit.
+    let checkout = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap();
+    if checkout.join(".git").exists() {
+        let head = Command::new("git")
+            .current_dir(checkout)
+            .args(["rev-parse", "--short", "HEAD"])
+            .output()
+            .unwrap();
+        assert_eq!(inside, String::from_utf8(head.stdout).unwrap().trim(), "{text}");
+    }
+}
+#[test]
 fn preview_refuses_a_pipe_without_terminal_escape_sequences() {
     let out = run(&["setup", "--preview"]);
     assert!(!out.status.success());

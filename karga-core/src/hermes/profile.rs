@@ -39,6 +39,23 @@ pub fn executable(path: &std::ffi::OsStr) -> Result<PathBuf> {
     }
     Err(Error::Unavailable)
 }
+/// Hermes' version from its own CLI: the `vX.Y.Z` of the first line of `hermes --version`.
+/// Read-only: nothing is started, and only the version is kept.
+pub async fn version(executable: &Path, root: &Path) -> Option<String> {
+    let output = run_cli(executable, root, &["--version"], Duration::from_secs(5))
+        .await
+        .ok()?;
+    let first = std::str::from_utf8(&output).ok()?.lines().next()?;
+    let number = first
+        .split_whitespace()
+        .find_map(|word| word.strip_prefix('v'))
+        .filter(|rest| rest.starts_with(|c: char| c.is_ascii_digit()))?;
+    let digits = number
+        .chars()
+        .take_while(|c| c.is_ascii_digit() || *c == '.')
+        .collect::<String>();
+    (digits.split('.').count() >= 3 && digits.len() >= 5).then_some(digits)
+}
 /// Caller must have explicit confirmation. Reusing an existing profile never calls this method.
 /// `name` is the dedicated profile of whichever setup runs (K67): the daily `karga`, or a second identity's own.
 pub async fn create(gateway: &Gateway, hermes: &Path, name: &str) -> Result<()> {

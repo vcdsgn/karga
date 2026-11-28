@@ -1,5 +1,5 @@
 //! Read-only Linux discovery and private one-use grants, matching Hermes' control v1.
-use super::{Error, Result};
+use super::{refusal_class, ControlRequest, Error, Refusal, Result};
 use crate::settings::Secret;
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -45,6 +45,9 @@ pub(super) struct Descriptor {
     pub supervisor: String,
     pub capabilities: Vec<String>,
     pub served_profiles: Vec<ServedProfile>,
+    /// Hermes' own version, when its identify answer names it. An older answer leaves it out.
+    #[serde(default)]
+    pub code_version: Option<String>,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Peer {
@@ -61,8 +64,10 @@ pub struct Gateway {
 impl Gateway {
     pub async fn discover(home: &Path) -> Result<Self> {
         let home = canonical_home(home)?;
-        let (value, peer) = exchange(&home, "identify", None).await?;
-        let descriptor: Descriptor = serde_json::from_value(value).map_err(|_| Error::Protocol)?;
+        let (value, peer) = exchange(&home, ControlRequest::Identify, None).await?;
+        let mut descriptor: Descriptor = serde_json::from_value(value).map_err(|_| Error::Protocol)?;
+        // Shown on the checks screen, so only a version's shape is kept.
+        descriptor.code_version = descriptor.code_version.take().filter(|v| is_version(v));
         validate_descriptor(&descriptor, &home, peer)?;
         Ok(Self {
             home,
@@ -76,6 +81,21 @@ impl Gateway {
     pub fn home(&self) -> &Path {
         &self.home
     }
+    /// Hermes' version as its gateway reports it, when it does.
+    pub fn version(&self) -> Option<&str> {
+        self.descriptor.code_version.as_deref()
+    }
+    /// Where Hermes' API listens, as `127.0.0.1:8823`.
+    pub fn api(&self) -> String {
+        origin(&self.descriptor.api_origin)
+            .ok()
+            .and_then(|u| Some(format!("{}:{}", u.host_str()?, u.port()?)))
+            .unwrap_or_else(|| "an unknown address".into())
+    }
+    /// The gateway as it described itself: `gateway ready (systemd)`.
+    pub fn summary(&self) -> String {
+        format!("gateway {} ({})", self.descriptor.state, self.descriptor.supervisor)
+    }
     pub(super) async fn ticket(&self, profile: &Path, purpose: &str) -> Result<Secret> {
         if !matches!(purpose, "interactive" | "native-http")
             || !self
@@ -88,7 +108,7 @@ impl Gateway {
         }
         let (mut result, peer) = exchange(
             &self.home,
-            "session-ticket",
+            ControlRequest::SessionTicket,
             Some(json!({
                 "profile_id": profile, "instance_id": self.descriptor.instance_id,
                 "purpose": purpose, "scope": "profile", "restart_wait": "refuse"
@@ -110,11 +130,21 @@ impl Gateway {
                     && s.bytes()
                         .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_')) =>
             {
-                Secret::new(s).map_err(|_| Error::Authentication)
+                Secret::new(s).map_err(|_| Error::Refused(Refusal::Ticket))
             }
-            _ => Err(Error::Authentication),
+            _ => Err(Error::Refused(Refusal::Ticket)),
         }
     }
+}
+
+/// A version as Hermes writes it (`0.23.4`): short, and letters, digits and `._+-` only.
+fn is_version(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 32
+        && value.starts_with(|c: char| c.is_ascii_digit())
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._+-".contains(&b))
 }
 
 pub(super) fn validate_descriptor(d: &Descriptor, home: &Path, peer: Peer) -> Result<()> {
@@ -432,7 +462,7 @@ fn process_start(pid: u32) -> Result<u64> {
         .filter(|s| *s > 0)
         .ok_or(Error::Identity)
 }
-async fn exchange(home: &Path, verb: &str, params: Option<Value>) -> Result<(Value, Peer)> {
+async fn exchange(home: &Path, request: ControlRequest, params: Option<Value>) -> Result<(Value, Peer)> {
     timeout(DEADLINE, async {
         let mut socket = UnixStream::connect(socket_path(home)?)
             .await
@@ -450,14 +480,14 @@ async fn exchange(home: &Path, verb: &str, params: Option<Value>) -> Result<(Val
             pid,
             start: process_start(pid)?,
         };
-        let mut request = json!({"protocol":1, "id":1, "verb":verb});
+        let mut request_line = json!({"protocol":1, "id":1, "verb":request.verb()});
         if let Some(params) = params {
-            request["params"] = params;
+            request_line["params"] = params;
         }
-        let mut request = serde_json::to_vec(&request).map_err(|_| Error::Protocol)?;
-        request.push(b'\n');
+        let mut request_line = serde_json::to_vec(&request_line).map_err(|_| Error::Protocol)?;
+        request_line.push(b'\n');
         socket
-            .write_all(&request)
+            .write_all(&request_line)
             .await
             .map_err(|_| Error::Transport)?;
         let mut data = Zeroizing::new(Vec::new());
@@ -484,7 +514,11 @@ async fn exchange(home: &Path, verb: &str, params: Option<Value>) -> Result<(Val
                     return Err(Error::Protocol);
                 }
                 if response["ok"] != true {
-                    return Err(Error::Authentication);
+                    // Hermes' own word for why: its exception class or a fixed token, never its message.
+                    return Err(Error::Refused(Refusal::Control {
+                        request,
+                        class: refusal_class(response["error"].as_str().unwrap_or("")),
+                    }));
                 }
                 let result = response
                     .as_object_mut()

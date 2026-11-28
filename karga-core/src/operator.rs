@@ -148,7 +148,7 @@ pub fn run(args: Vec<String>) -> Result<()> {
     crate::identity::check()?;
     match parse(&args)? {
         Command::Help => print!("{HELP}"),
-        Command::Version => println!("karga {} (development)", env!("CARGO_PKG_VERSION")),
+        Command::Version => println!("karga {}", crate::version::describe()),
         Command::Devices => {
             let config = crate::config::config_path();
             if !config.is_file() {

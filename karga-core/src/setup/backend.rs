@@ -1,6 +1,6 @@
 //! Real Hermes adapter for setup effects. Attach-only: discovery and one explicit creation.
 use super::{Event, Scenario};
-use crate::hermes::{self, Error, Gateway};
+use crate::hermes::{self, Error, Gateway, Refusal};
 use std::{
     ffi::{OsStr, OsString},
     path::{Path, PathBuf},
@@ -13,8 +13,22 @@ pub struct Backend {
     path: OsString,
     tx: Sender<Event>,
 }
-/// Map an adapter error to the approved preflight screens plus a fixed safe detail line.
-pub fn classify(error: Error, hermes_installed: bool) -> (Scenario, Option<String>) {
+
+/// What a refusal is read with: where Hermes' API listens and what its gateway said of itself (both
+/// `None` when discovery itself was refused), and Hermes' version when it is known.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Context {
+    pub api: Option<String>,
+    pub gateway: Option<String>,
+    pub hermes_version: Option<String>,
+}
+
+/// Map an adapter error to the approved preflight screens plus a fixed safe detail.
+pub fn classify(
+    error: Error,
+    hermes_installed: bool,
+    context: &Context,
+) -> (Scenario, Option<String>) {
     let scenario = match error {
         Error::Unavailable if !hermes_installed => Scenario::HermesMissing,
         Error::Unavailable | Error::NotReady | Error::Timeout => Scenario::HermesStopped,
@@ -23,18 +37,67 @@ pub fn classify(error: Error, hermes_installed: bool) -> (Scenario, Option<Strin
     };
     let detail = match error {
         Error::Unavailable | Error::NotReady => None,
+        Error::Refused(refusal) => Some(refused_detail(&refusal, context)),
         other => Some(other.to_string()),
     };
     (scenario, detail)
 }
+
+/// The panel's rows for a refusal: what happened, what to do, and what an issue needs to know.
+pub fn refused_detail(refusal: &Refusal, context: &Context) -> String {
+    [
+        refusal.what(context.api.as_deref()),
+        refusal.advice().to_owned(),
+        context_line(context),
+    ]
+    .join("\n")
+}
+
+/// The last row of a failed check: which Karga and Hermes were involved, and the gateway as it
+/// described itself when discovery got that far. No path, ticket or token.
+pub fn context_line(context: &Context) -> String {
+    let mut line = format!(
+        "Karga {} · Hermes {}",
+        crate::version::describe(),
+        context.hermes_version.as_deref().unwrap_or("version unknown")
+    );
+    if let Some(gateway) = &context.gateway {
+        line.push_str(" · ");
+        line.push_str(gateway);
+    }
+    line
+}
+
+/// What a preview shows for `hermes-auth`: a refused profile list, worded as the live check words it.
+pub(crate) fn preview_refusal() -> String {
+    refused_detail(
+        &Refusal::Http {
+            route: hermes::HttpRoute::Profiles,
+            status: 401,
+        },
+        &Context {
+            api: Some("127.0.0.1:8823".into()),
+            gateway: Some("gateway ready (systemd)".into()),
+            hermes_version: Some("0.23.4".into()),
+        },
+    )
+}
+
 const REPAIR_FAILED: &str = "Some folders could not be changed. Run the commands below yourself.";
 
 /// One check of Hermes. `note` is shown first when a repair just ran.
 fn check_now(revision: u64, home: &Path, path: &OsStr, note: Option<&str>) -> Event {
     let installed = hermes::profile::executable(path).is_ok();
     let user = std::env::var_os("HOME").map(PathBuf::from);
+    // What the gateway said of itself, for the rows of a refusal that comes after discovery.
+    let mut seen = Context::default();
     let result = block_on(async {
         let gateway = Gateway::discover(home).await?;
+        seen = Context {
+            api: Some(gateway.api()),
+            gateway: Some(gateway.summary()),
+            hermes_version: gateway.version().map(str::to_owned),
+        };
         gateway.profiles().await
     });
     match result {
@@ -58,7 +121,11 @@ fn check_now(revision: u64, home: &Path, path: &OsStr, note: Option<&str>) -> Ev
                     detail: Some(folder_detail(user.as_deref(), &loose, note)),
                 };
             }
-            let (outcome, detail) = classify(error, installed);
+            // When discovery itself was refused, Hermes' own CLI can still name its version.
+            if seen.hermes_version.is_none() {
+                seen.hermes_version = hermes_version(path, home);
+            }
+            let (outcome, detail) = classify(error, installed, &seen);
             Event::Checked {
                 revision,
                 outcome,
@@ -67,6 +134,18 @@ fn check_now(revision: u64, home: &Path, path: &OsStr, note: Option<&str>) -> Ev
             }
         }
     }
+}
+
+/// Hermes' version from its CLI (`hermes --version`), for a check the gateway could not answer.
+/// Read-only and bounded; `None` when there is no answer in time.
+fn hermes_version(path: &OsStr, home: &Path) -> Option<String> {
+    let executable = hermes::profile::executable(path).ok()?;
+    // Its own runtime: this one answers `Option`, where `block_on` serves the crate's `Result`.
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .ok()?
+        .block_on(hermes::profile::version(&executable, home))
 }
 
 /// One line per folder: where it is, and for a folder that belongs to someone else, the command to run.
@@ -237,22 +316,116 @@ mod tests {
     use super::*;
     #[test]
     fn errors_map_to_approved_preflight_states_without_leaking_values() {
+        let none = Context::default();
         assert_eq!(
-            classify(Error::Unavailable, false).0,
+            classify(Error::Unavailable, false, &none).0,
             Scenario::HermesMissing
         );
         assert_eq!(
-            classify(Error::Unavailable, true).0,
+            classify(Error::Unavailable, true, &none).0,
             Scenario::HermesStopped
         );
-        assert_eq!(classify(Error::NotReady, true).0, Scenario::HermesStopped);
-        assert_eq!(classify(Error::Protocol, true).0, Scenario::HermesOld);
-        assert_eq!(classify(Error::Identity, true).0, Scenario::HermesAuth);
-        assert_eq!(classify(Error::UnsafeControl, true).0, Scenario::HermesAuth);
-        assert!(classify(Error::UnsafeControl, true)
+        assert_eq!(classify(Error::NotReady, true, &none).0, Scenario::HermesStopped);
+        assert_eq!(classify(Error::Protocol, true, &none).0, Scenario::HermesOld);
+        assert_eq!(classify(Error::Identity, true, &none).0, Scenario::HermesAuth);
+        assert_eq!(classify(Error::UnsafeControl, true, &none).0, Scenario::HermesAuth);
+        assert!(classify(Error::UnsafeControl, true, &none)
             .1
             .unwrap()
             .contains("unsafe"));
+    }
+    #[test]
+    fn a_refusal_is_shown_with_what_happened_what_to_do_and_the_context() {
+        let context = Context {
+            api: Some("127.0.0.1:8823".into()),
+            gateway: Some("gateway ready (systemd)".into()),
+            hermes_version: Some("0.23.4".into()),
+        };
+        let (scenario, detail) = classify(
+            Error::Refused(Refusal::Http {
+                route: hermes::HttpRoute::Profiles,
+                status: 401,
+            }),
+            true,
+            &context,
+        );
+        assert_eq!(scenario, Scenario::HermesAuth);
+        let detail = detail.unwrap();
+        assert_eq!(
+            detail.lines().collect::<Vec<_>>(),
+            [
+                "Profile list: Hermes' API at 127.0.0.1:8823 answered HTTP 401 to the gateway's ticket.",
+                "Another Hermes process may be listening there. Restart Hermes yourself, then check again.",
+                &format!(
+                    "Karga {} · Hermes 0.23.4 · gateway ready (systemd)",
+                    crate::version::describe()
+                ),
+            ]
+        );
+        assert_eq!(
+            refused_detail(
+                &Refusal::Http {
+                    route: hermes::HttpRoute::Profiles,
+                    status: 401
+                },
+                &context
+            ),
+            detail
+        );
+    }
+    #[test]
+    fn a_refused_discovery_has_no_api_and_no_gateway_and_names_no_path() {
+        let context = Context::default();
+        let detail = refused_detail(
+            &Refusal::Control {
+                request: hermes::ControlRequest::Identify,
+                class: "ModuleNotFoundError".into(),
+            },
+            &context,
+        );
+        assert_eq!(
+            detail,
+            format!(
+                "Gateway discovery: the control socket refused identify (ModuleNotFoundError).\nSee Hermes' gateway log, then check again.\nKarga {} · Hermes version unknown",
+                crate::version::describe()
+            )
+        );
+        assert_eq!(context_line(&context), detail.lines().last().unwrap());
+        // A ticket refused after discovery: the gateway's summary is there, the API is not named.
+        let after = Context {
+            gateway: Some("gateway ready (none)".into()),
+            ..Context::default()
+        };
+        let detail = refused_detail(
+            &Refusal::Control {
+                request: hermes::ControlRequest::SessionTicket,
+                class: "PermissionError".into(),
+            },
+            &after,
+        );
+        assert!(detail.contains("gateway ready (none)"), "{detail}");
+        // Every row a refusal produces is free of paths, so nothing of the machine rides along.
+        for refusal in [
+            Refusal::Ticket,
+            Refusal::Http {
+                route: hermes::HttpRoute::Sessions,
+                status: 503,
+            },
+            Refusal::Handshake { status: 0 },
+            Refusal::Subprotocol,
+        ] {
+            let detail = refused_detail(&refusal, &context);
+            assert!(!detail.contains('/'), "{detail}");
+            assert_eq!(detail.lines().count(), 3, "{detail}");
+        }
+    }
+    #[test]
+    fn the_preview_shows_a_refusal_as_the_live_check_words_it() {
+        let preview = preview_refusal();
+        assert!(preview.starts_with(
+            "Profile list: Hermes' API at 127.0.0.1:8823 answered HTTP 401 to the gateway's ticket.\nAnother Hermes process may be listening there. Restart Hermes yourself, then check again.\nKarga "
+        ));
+        assert!(preview.ends_with(" · Hermes 0.23.4 · gateway ready (systemd)"));
     }
     #[test]
     fn folder_detail_names_each_folder_and_the_command_for_others() {

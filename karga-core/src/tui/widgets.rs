@@ -298,32 +298,65 @@ impl Theme {
         lines
     }
 }
-/// Preserve semantic span styles and every character of panel details on narrow terminals.
+/// Preserve semantic span styles and every character of panel details on narrow terminals. A row
+/// breaks after a word; inside one only when that word alone is wider than the line.
 fn wrap_line(row: Line<'static>, width: usize) -> Vec<Line<'static>> {
-    let mut lines = vec![];
-    let mut line = Line::default();
-    let mut used = 0;
-    for span in row.spans {
-        let mut part = String::new();
-        for ch in span.content.chars() {
-            let cells = ch.width().unwrap_or(0);
-            if used + cells > width {
-                if !part.is_empty() {
-                    line.spans
-                        .push(Span::styled(std::mem::take(&mut part), span.style));
-                }
-                lines.push(std::mem::take(&mut line));
-                used = 0;
+    // Every character with its style, so a line can be cut anywhere and keep both.
+    let chars: Vec<(char, Style)> = row
+        .spans
+        .iter()
+        .flat_map(|span| span.content.chars().map(move |ch| (ch, span.style)))
+        .collect();
+    let mut lines = Vec::new();
+    let mut start = 0;
+    while start < chars.len() {
+        // As much as fits on the line. A character wider than the line still goes on it.
+        let (mut end, mut used) = (start, 0);
+        while end < chars.len() {
+            let cells = chars[end].0.width().unwrap_or(0);
+            if end > start && used + cells > width {
+                break;
             }
-            part.push(ch);
             used += cells;
+            end += 1;
         }
-        if !part.is_empty() {
-            line.spans.push(Span::styled(part, span.style));
-        }
+        // The rest of the row goes on: after the last space that fits, so that no word is cut.
+        // When the rest fits on the line, or the line is full right before a space, the line
+        // simply ends where it is.
+        let cut = if end == chars.len() || chars.get(end).is_some_and(|(ch, _)| *ch == ' ') {
+            end
+        } else {
+            chars[start + 1..end]
+                .iter()
+                .rposition(|(ch, _)| *ch == ' ')
+                .map(|at| start + 1 + at + 1)
+                .unwrap_or(end)
+        };
+        lines.push(styled_line(&chars[start..cut]));
+        start = cut;
     }
-    lines.push(line);
+    if lines.is_empty() {
+        lines.push(Line::default());
+    }
     lines
+}
+
+/// The characters of one line, as spans that keep each one's style.
+fn styled_line(chars: &[(char, Style)]) -> Line<'static> {
+    let mut line = Line::default();
+    let mut part = String::new();
+    let mut style = Style::default();
+    for &(ch, next) in chars {
+        if !part.is_empty() && style != next {
+            line.spans.push(Span::styled(std::mem::take(&mut part), style));
+        }
+        style = next;
+        part.push(ch);
+    }
+    if !part.is_empty() {
+        line.spans.push(Span::styled(part, style));
+    }
+    line
 }
 pub fn clip(text: &str, width: usize) -> String {
     let mut out = String::new();
@@ -391,6 +424,77 @@ mod tests {
             .collect();
         assert_eq!(restored, format!("✕ {text}"));
         assert_eq!(panel[1].spans[1].style.fg, t.style(Tone::Error).fg);
+    }
+    #[test]
+    fn a_long_row_breaks_after_a_word_and_only_inside_a_word_that_cannot_fit() {
+        let t = Theme {
+            color: true,
+            ascii: false,
+        };
+        let row = t.text(
+            "Another Hermes process may be listening there. Restart Hermes yourself, then check again.",
+            Tone::Text,
+        );
+        let said: Vec<String> = wrap_line(row, 21).iter().map(plain).collect();
+        assert_eq!(
+            said,
+            [
+                "Another Hermes ",
+                "process may be ",
+                "listening there. ",
+                "Restart Hermes ",
+                "yourself, then check ",
+                "again.",
+            ]
+        );
+        // A word longer than the line is cut, rather than dropped or pushed past the edge.
+        let row = t.text("supercalifragilistic expialidocious", Tone::Text);
+        let lines = wrap_line(row, 10);
+        let said: Vec<String> = lines.iter().map(plain).collect();
+        assert_eq!(said, ["supercalif", "ragilistic", " expialido", "cious"]);
+        assert!(lines.iter().all(|line| line.width() <= 10));
+        // A row that fits stays one line, and an empty row stays an empty line.
+        assert_eq!(
+            wrap_line(t.text("Hermes yourself, then check again.", Tone::Text), 21)
+                .len(),
+            2
+        );
+        assert_eq!(
+            wrap_line(t.text("✕ Hermes rejected the connection", Tone::Text), 58).len(),
+            1
+        );
+        assert_eq!(wrap_line(t.text("short", Tone::Text), 21).len(), 1);
+        let empty = wrap_line(Line::default(), 21);
+        assert_eq!(empty.len(), 1);
+        assert!(plain(&empty[0]).is_empty());
+    }
+    #[test]
+    fn wrapping_keeps_each_character_and_its_style() {
+        let t = Theme {
+            color: true,
+            ascii: false,
+        };
+        let row = Line::from(vec![
+            Span::styled("gateway", t.style(Tone::Error)),
+            Span::styled("-ready long 猫", t.style(Tone::Dim)),
+        ]);
+        let lines = wrap_line(row.clone(), 9);
+        let with_styles = |line: &Line<'_>| -> Vec<(char, Style)> {
+            line.spans
+                .iter()
+                .flat_map(|span| span.content.chars().map(move |ch| (ch, span.style)))
+                .collect()
+        };
+        let restored: Vec<_> = lines.iter().flat_map(|line| with_styles(line)).collect();
+        let original: Vec<_> = with_styles(&row);
+        assert_eq!(restored, original);
+        assert!(lines.iter().all(|line| line.width() <= 9));
+        // A line that crosses from one tone to the other keeps both.
+        let said: Vec<String> = lines.iter().map(plain).collect();
+        assert_eq!(said, ["gateway-r", "eady long", " 猫"]);
+        assert_eq!(lines[0].spans.len(), 2);
+        assert_eq!(lines[0].spans[0].style.fg, t.style(Tone::Error).fg);
+        assert_eq!(lines[0].spans[1].style.fg, t.style(Tone::Dim).fg);
     }
     #[test]
     fn boxes_have_equal_cell_width() {
