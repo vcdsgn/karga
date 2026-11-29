@@ -104,6 +104,11 @@ impl Metrics {
     pub fn conn_closed(&self) {
         self.connections_active.fetch_sub(1, Ordering::Relaxed);
     }
+    /// Sessions live right now. The shutdown drain watches it: zero means
+    /// every accepted session has finished (runtime.rs).
+    pub fn connections_active(&self) -> i64 {
+        self.connections_active.load(Ordering::Relaxed)
+    }
     pub fn add_up(&self, frames: u64, bytes: u64) {
         self.frames_up.fetch_add(frames, Ordering::Relaxed);
         self.bytes_up.fetch_add(bytes, Ordering::Relaxed);

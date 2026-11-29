@@ -811,9 +811,14 @@ async fn ws_upgrade(
             let upstream_url = state.cfg.upstream_url();
             let idle = Duration::from_secs(state.cfg.idle_timeout_secs);
             let st = state.clone();
+            // Counted from here, before the 101 goes out: once it has, the
+            // session belongs to its own task and nothing else tracks it.
+            let active = ActiveGuard::new(state.metrics.clone());
             Ok(ws
                 .max_message_size(MAX_MESSAGE_BYTES) // AUDIT F3
-                .on_upgrade(move |socket| proxy(socket, upstream_url, idle, conn, fp, leg, st)))
+                .on_upgrade(move |socket| {
+                    proxy(socket, upstream_url, idle, conn, fp, leg, st, active)
+                }))
         }
         Err(reason) => {
             state.metrics.handshakes_rejected();
@@ -1019,17 +1024,22 @@ impl Drop for LiveGuard {
 
 // ── Connection lifecycle ────────────────────────────────────────────────────
 
-/// RAII gauge: one active connection while this guard lives.
-struct ActiveGuard<'a>(&'a Metrics);
+/// RAII gauge: one active connection while this guard lives. It owns its
+/// handle so the handshake can start it and hand it to the session's task
+/// (an `on_upgrade` callback is `'static`): the session counts from the
+/// moment its upgrade is accepted, not from the task's first poll. The
+/// shutdown drain (runtime.rs) relies on that — a session not yet counted
+/// is a session the drain would not wait for.
+struct ActiveGuard(Arc<Metrics>);
 
-impl<'a> ActiveGuard<'a> {
-    fn new(m: &'a Metrics) -> Self {
+impl ActiveGuard {
+    fn new(m: Arc<Metrics>) -> Self {
         m.conn_opened();
         Self(m)
     }
 }
 
-impl Drop for ActiveGuard<'_> {
+impl Drop for ActiveGuard {
     fn drop(&mut self) {
         self.0.conn_closed();
     }
@@ -1053,8 +1063,9 @@ async fn proxy(
     device: String,
     leg: Leg,
     state: Arc<AppState>,
+    // Started by the handshake that accepted this session; it ends here.
+    _active: ActiveGuard,
 ) {
-    let _active = ActiveGuard::new(&state.metrics);
     // N12: this device counts as live (observer suppression) for exactly as
     // long as the proxied connection lives.
     let _live = state.live.guard(&device);

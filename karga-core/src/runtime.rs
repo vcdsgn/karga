@@ -77,7 +77,7 @@ async fn serve() -> Result<()> {
         config_file,
         push_hub,
         live,
-        metrics,
+        metrics.clone(),
     );
     let listener = tokio::net::TcpListener::bind(&cfg.bind).await?;
     tracing::info!("listening on {}", cfg.bind);
@@ -110,7 +110,8 @@ async fn serve() -> Result<()> {
     // Signal received: live connections are already closing on the watch
     // (1001 "sidecar shutting down"); bound the drain FROM HERE so a wedged
     // connection can't hang the exit (AUDIT F9).
-    match tokio::time::timeout(DRAIN_TIMEOUT, server).await {
+    let deadline = tokio::time::Instant::now() + DRAIN_TIMEOUT;
+    match tokio::time::timeout_at(deadline, server).await {
         Ok(result) => result?,
         Err(_) => {
             tracing::warn!(
@@ -119,7 +120,35 @@ async fn serve() -> Result<()> {
             );
         }
     }
+    // The serve future ends with the accept loop. It has not waited for the
+    // sessions: a WebSocket left hyper's books at its upgrade and runs in a
+    // task of its own, which may still be writing its 1001 close frame.
+    // Returning now would close the socket in front of that frame, and the
+    // phone would see a bare EOF where 1001 was promised. Every accepted
+    // session holds an ActiveGuard until its frame is sent, so no session
+    // live means every frame is on the wire. Wait for that, same budget.
+    drain_sessions(&metrics, deadline).await;
     Ok(())
+}
+
+/// Wait until no session is live, or until the drain deadline passes.
+/// Polling, like the config reloads above: no new dependency, and one tick
+/// is far shorter than the budget it guards.
+async fn drain_sessions(metrics: &metrics::Metrics, deadline: tokio::time::Instant) {
+    const TICK: Duration = Duration::from_millis(20);
+    while metrics.connections_active() > 0 {
+        if tokio::time::timeout_at(deadline, tokio::time::sleep(TICK))
+            .await
+            .is_err()
+        {
+            tracing::warn!(
+                active = metrics.connections_active(),
+                secs = DRAIN_TIMEOUT.as_secs(),
+                "sessions still draining at the deadline; exiting"
+            );
+            break;
+        }
+    }
 }
 
 /// Poll the config file's (mtime, len); on change, swap the device
@@ -213,4 +242,56 @@ async fn shutdown_signal(shutdown: Arc<watch::Sender<bool>>) {
     wait_for_signal().await;
     tracing::info!("shutdown signal received; draining connections");
     let _ = shutdown.send(true);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn the_drain_ends_once_the_last_session_has_closed() {
+        let metrics = Arc::new(metrics::Metrics::default());
+        metrics.conn_opened();
+        metrics.conn_opened();
+        metrics.conn_closed();
+        let closing = metrics.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(150)).await;
+            closing.conn_closed();
+        });
+        let start = tokio::time::Instant::now();
+        drain_sessions(&metrics, start + DRAIN_TIMEOUT).await;
+        let elapsed = start.elapsed();
+        assert!(
+            elapsed >= Duration::from_millis(150),
+            "ended before the last session closed: {elapsed:?}"
+        );
+        assert!(
+            elapsed < DRAIN_TIMEOUT,
+            "waited for the deadline, not the session: {elapsed:?}"
+        );
+        assert_eq!(metrics.connections_active(), 0);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_session_that_never_closes_ends_the_drain_at_the_deadline() {
+        let metrics = metrics::Metrics::default();
+        metrics.conn_opened();
+        let start = tokio::time::Instant::now();
+        drain_sessions(&metrics, start + DRAIN_TIMEOUT).await;
+        assert_eq!(start.elapsed(), DRAIN_TIMEOUT);
+        assert_eq!(
+            metrics.connections_active(),
+            1,
+            "the wedge is left to the exit"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn with_no_session_live_the_drain_returns_at_once() {
+        let metrics = metrics::Metrics::default();
+        let start = tokio::time::Instant::now();
+        drain_sessions(&metrics, start + DRAIN_TIMEOUT).await;
+        assert_eq!(start.elapsed(), Duration::ZERO);
+    }
 }
