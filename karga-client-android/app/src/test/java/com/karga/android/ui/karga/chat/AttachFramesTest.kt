@@ -3,6 +3,7 @@ package com.karga.android.ui.karga.chat
 import androidx.compose.ui.test.onNodeWithTag
 import android.graphics.Bitmap
 import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.test.getBoundsInRoot
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
@@ -102,6 +103,14 @@ class AttachFramesTest {
         compose.onNodeWithText("2.4 MB").assertIsDisplayed()
         compose.onNodeWithText(RACK_QUESTION).assertIsDisplayed()
         compose.onNodeWithText(RACK_REPLY).assertIsDisplayed()
+        // on the user's side: the pill and the bubble share the right gutter, one row gap apart (Figma F19.05).
+        // BasicText keeps its semantics on the text run, so the bubble's edge is the run's plus its 16 dp padding.
+        val px = compose.density.density
+        val pill = compose.onNodeWithTag(SENT_ATTACHMENT_TAG).fetchSemanticsNode().boundsInRoot
+        val run = compose.onNodeWithText(RACK_QUESTION).fetchSemanticsNode().boundsInRoot
+        assertEquals(run.right + 16 * px, pill.right, 1f)
+        assertEquals(14f * px, run.top - 10 * px - pill.bottom, 1f)
+        assertEquals(58f * px, pill.height, 1f)
         save("F19.05-sent")
     }
 

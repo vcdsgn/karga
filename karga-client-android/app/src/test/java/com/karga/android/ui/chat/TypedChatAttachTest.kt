@@ -2,6 +2,7 @@ package com.karga.android.ui.chat
 
 import com.karga.android.ui.karga.chat.KargaAttachKind
 import com.karga.android.ui.karga.chat.KargaAttachState
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.emptyFlow
@@ -11,7 +12,10 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/** Staged attachments (F19): a ready file's reference goes into the next prompt (todo #128). */
+/**
+ * Staged attachments (F19): a ready file's reference goes into the next prompt (todo #128). The tile copy of a
+ * picture is made off the main thread, so these tests name a dispatcher that runs at once under virtual time.
+ */
 @OptIn(ExperimentalCoroutinesApi::class)
 class TypedChatAttachTest {
 
@@ -25,7 +29,7 @@ class TypedChatAttachTest {
             }
 
             override suspend fun attach(name: String, mime: String, bytes: ByteArray): AttachedRef? = AttachedRef("@file:/tmp/notes.txt")
-        }, this)
+        }, this, previewDispatcher = Dispatchers.Unconfined)
         controller.addAttachment("notes.txt", "1 KB", KargaAttachKind.File, "text/plain", ByteArray(4))
         runCurrent()
         assertEquals(KargaAttachState.Ready, controller.state.value.staged.single().attachment.state)
@@ -48,7 +52,7 @@ class TypedChatAttachTest {
             }
 
             override suspend fun attach(name: String, mime: String, bytes: ByteArray): AttachedRef? = null
-        }, this)
+        }, this, previewDispatcher = Dispatchers.Unconfined)
         controller.addAttachment("big.bin", "12 MB", KargaAttachKind.File, "application/octet-stream", ByteArray(4))
         runCurrent()
         assertTrue(controller.state.value.staged.single().attachment.state is KargaAttachState.Failed)

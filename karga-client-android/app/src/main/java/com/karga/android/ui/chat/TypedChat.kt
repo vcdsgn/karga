@@ -6,9 +6,12 @@ import com.karga.android.ui.karga.chat.KargaCommand
 import com.karga.android.ui.karga.chat.KargaAttachState
 import com.karga.android.ui.karga.chat.KargaAttachment
 import com.karga.android.ui.karga.chat.KargaSlashCatalog
+import com.karga.android.ui.karga.chat.picturePreview
 import java.io.IOException
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flowOf
@@ -18,6 +21,7 @@ import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.takeWhile
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.Saver
 
@@ -670,7 +674,12 @@ internal data class TypedChatState(
  * UI-thread confined. The composition owns the scope and cancels it on exit. Open for the demo's stand-in (K58), which
  * turns every change into the call-to-action sheet; the reads are the base's.
  */
-internal open class TypedChatController(private val port: TypedChatPort, private val scope: CoroutineScope) {
+internal open class TypedChatController(
+    private val port: TypedChatPort,
+    private val scope: CoroutineScope,
+    /** Where a staged picture is opened for its tile copy; the default keeps that off the main thread. */
+    private val previewDispatcher: CoroutineDispatcher = Dispatchers.Default,
+) {
     private val mutableState = MutableStateFlow(TypedChatState())
     val state = mutableState.asStateFlow()
     private var active: Job? = null
@@ -985,6 +994,16 @@ internal open class TypedChatController(private val port: TypedChatPort, private
         val tile = KargaAttachment(name, size, kind, KargaAttachState.Uploading(null))
         mutableState.value = mutableState.value.copy(staged = mutableState.value.staged + StagedAttachment(id, tile, ref = null))
         scope.launch {
+            // the tiles show the photo itself where the phone can open one (F19.03–F19.05); a file keeps its glyph.
+            // Made before the upload so the ring runs over the picture, and off the main thread.
+            val preview = if (kind != KargaAttachKind.Image) {
+                null
+            } else {
+                runCatching { withContext(previewDispatcher) { picturePreview(bytes) } }.getOrNull()
+            }
+            mutableState.value = mutableState.value.withStaged(id) { item ->
+                item.copy(attachment = item.attachment.copy(preview = preview))
+            }
             val attached = try {
                 port.attach(name, mime, bytes)
             } catch (cancelled: CancellationException) {

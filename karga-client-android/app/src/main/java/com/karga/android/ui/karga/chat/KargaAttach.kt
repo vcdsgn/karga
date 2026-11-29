@@ -1,18 +1,23 @@
 package com.karga.android.ui.karga.chat
 
+import android.graphics.BitmapFactory
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -20,7 +25,10 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -59,8 +67,19 @@ sealed interface KargaAttachState {
     data class Failed(val reason: String) : KargaAttachState
 }
 
-/** One attachment on a draft or in a sent turn: its name, its size, its kind, and its upload state. */
-data class KargaAttachment(val name: String, val size: String, val kind: KargaAttachKind, val state: KargaAttachState)
+/**
+ * One attachment on a draft or in a sent turn: its name, its size, its kind, and its upload state.
+ *
+ * [preview] is a small copy of a picture (see [picturePreview]) that the tiles draw in place of the photo
+ * placeholder: null for a file, and until the copy is made.
+ */
+data class KargaAttachment(
+    val name: String,
+    val size: String,
+    val kind: KargaAttachKind,
+    val state: KargaAttachState,
+    val preview: ByteArray? = null,
+)
 
 /**
  * One attachment in the composer strip (Figma `Preview`, 44 dp): a tile, the name, and its status line. An upload shows
@@ -105,36 +124,75 @@ fun KargaAttachSheet(onCamera: () -> Unit, onPhotos: () -> Unit, onFiles: () -> 
     )
 }
 
-/** The attachment in a sent turn (Figma F19.05): the tile, the name and size, above the user's text. */
+/** Test handle for the pill of a sent attachment. */
+internal const val SENT_ATTACHMENT_TAG = "karga-sent-attachment"
+
+/**
+ * The attachment in a sent turn (Figma F19.05 `Attachment`): a pill on the user's side, flush right like the bubble
+ * and drawn above it. The tile is the picture itself when the phone still holds a copy of it; a file keeps its glyph.
+ *
+ * The frame also carries the component's `×`. That is the remove control of a staged attachment (F19.04); a sent
+ * attachment cannot be taken back, so it is not drawn here.
+ */
 @Composable
 fun KargaSentAttachment(attachment: KargaAttachment, modifier: Modifier = Modifier) {
     Row(
-        modifier.fillMaxWidth().padding(vertical = 4.dp),
+        modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.End,
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        AttachmentTile(attachment)
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            BasicText(attachment.name, style = KargaTokenType.captionStrong.copy(color = KargaTokenColors.textPrimary), maxLines = 1, overflow = TextOverflow.Ellipsis)
-            BasicText(attachment.size, style = KargaTokenType.caption.copy(color = KargaTokenColors.textSecondary), maxLines = 1)
+        Row(
+            Modifier
+                .testTag(SENT_ATTACHMENT_TAG)
+                // the frame's stroke sits outside its 6 dp padding; a border draws inside the bounds, so the
+                // padding carries both
+                .border(1.dp, KargaTokenColors.borderDefault, KargaShapes.md)
+                .background(KargaTokenColors.bgSurfaceRaised, KargaShapes.md)
+                .padding(7.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            AttachmentTile(attachment)
+            // a long name is cut, so the pill stays a pill and does not stretch across the turn
+            Column(Modifier.widthIn(max = 200.dp)) {
+                BasicText(attachment.name, style = KargaTokenType.captionStrong.copy(color = KargaTokenColors.textPrimary), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                BasicText(attachment.size, style = KargaTokenType.caption.copy(color = KargaTokenColors.textSecondary), maxLines = 1)
+            }
         }
     }
 }
 
-/** The 44 dp tile: a photo placeholder on a sunken fill, or a file glyph on the accent fill. A refused tile is accent too. */
+/**
+ * The 44 dp tile: a photo placeholder on a sunken fill, or a file glyph on the accent fill. A refused tile is accent
+ * too. A picture the phone holds a copy of fills the tile, cropped square, with the upload ring over a scrim.
+ */
 @Composable
 private fun AttachmentTile(attachment: KargaAttachment) {
+    val picture = attachment.preview?.takeIf { attachment.kind == KargaAttachKind.Image }
+    // the copy stays the same array through every state change, so this decodes once per attachment
+    val thumbnail = remember(picture) { picture?.let { BitmapFactory.decodeByteArray(it, 0, it.size) } }
     val fill = if (attachment.kind == KargaAttachKind.File) KargaTokenColors.bgAccentSoft else KargaTokenColors.bgPressed
     Box(
         Modifier.size(44.dp).clip(KargaShapes.attachmentTile).background(fill, KargaShapes.attachmentTile),
         contentAlignment = Alignment.Center,
     ) {
-        if (attachment.kind == KargaAttachKind.File) {
+        if (thumbnail != null) {
+            Image(
+                bitmap = thumbnail.asImageBitmap(),
+                contentDescription = null,
+                modifier = Modifier.fillMaxSize(),
+                contentScale = ContentScale.Crop,
+            )
+        } else if (attachment.kind == KargaAttachKind.File) {
             Image(painterResource(R.drawable.karga_chat_file), null, Modifier.size(20.dp), colorFilter = ColorFilter.tint(KargaTokenColors.iconAccent))
         } else {
             Image(painterResource(R.drawable.karga_chat_photo), null, Modifier.size(19.dp), colorFilter = ColorFilter.tint(KargaTokenColors.textSecondary))
         }
         val state = attachment.state
+        if (thumbnail != null && state is KargaAttachState.Uploading) {
+            // the ring must read over any photo
+            Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.35f)))
+        }
         if (state is KargaAttachState.Uploading && state.percent == null) {
             KargaSpinner(size = 20.dp)
         } else if (state is KargaAttachState.Uploading) {

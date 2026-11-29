@@ -289,9 +289,9 @@ internal fun KargaChatScreen(
                     itemsIndexed(state.turns.asReversed()) { position, turn ->
                         val index = state.turns.lastIndex - position
                         Column(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                            KargaUserMessage(turn.prompt, provenance = turn.source.provenance())
-                            // F19.05: the files sent with this message
+                            // F19.05: the files sent with this message sit on the user's side, above the text
                             turn.attachments.forEach { KargaSentAttachment(it) }
+                            KargaUserMessage(turn.prompt, provenance = turn.source.provenance())
                             turn.reasoning?.let { reasoning ->
                                 val open = expandedReasoning[index] == true
                                 KargaReasoningRow(
