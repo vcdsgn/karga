@@ -1,0 +1,101 @@
+package com.karga.android.ui.chat
+
+import com.karga.android.contract.generated.TranscriptMessage
+
+/**
+ * Labels Hermes gives a `user` row it wrote itself: a finished background process, a subagent batch, a system note, a
+ * model switch. The model has to read them as input, so they are stored under `role = user`; the label says they are
+ * not V's words. The first three are Hermes' `MACHINERY_DISPLAY_KINDS`; the rest are its other stamps.
+ */
+private val MACHINE_KINDS = setOf(
+    "internal_notification",
+    "process_complete",
+    "async_delegation_complete",
+    "model_switch",
+    "failed_turn",
+    "skill_invocation",
+    "auto_continue",
+)
+
+/**
+ * How rows written before labels existed open. Hermes filters its own history by the same openers. Each is a note
+ * to the model, never something V typed.
+ */
+private val LEGACY_OPENERS = listOf(
+    "[IMPORTANT:",
+    "[System:",
+    "[System note:",
+    "[CONTEXT COMPACTION",
+    "[Continuing toward your",
+    "[STILL IN PROGRESS",
+    "[Your active task list was",
+    "[Background process",
+    "[Cronjob \"",
+    "[ASYNC DELEGATION BATCH COMPLETE",
+)
+
+/**
+ * The notice a transcript row carries, or null when the row is V's own message and belongs in his bubble.
+ *
+ * A `steer` row is his too: words typed while a turn ran, which Hermes already unwraps to what he typed. A label
+ * this app does not know is treated the same way, so nothing of his is hidden for being new.
+ */
+internal fun noticeText(text: String, displayKind: String?): String? = when {
+    LEGACY_OPENERS.any { text.startsWith(it) } -> text
+    displayKind == null -> null
+    displayKind in MACHINE_KINDS -> text
+    else -> null
+}
+
+/** One quiet line for a notice, and what is left of it to show on tap. */
+internal data class QuietNotice(val headline: String, val detail: String?)
+
+/** Brackets Hermes opens a model-facing note with; the note reads the same without them. */
+private val NOTE_BRACKETS = listOf("[IMPORTANT: ", "[System: ", "[System note: ")
+
+internal fun quietNotice(text: String): QuietNotice {
+    val body = text.dropWhile { it.isWhitespace() }
+    val first = body.lineSequence().firstOrNull { it.isNotBlank() }?.trim().orEmpty()
+    // a compaction summary is one handoff; its title is not a line of it, so the whole text stays to show on tap
+    val compaction = first.startsWith("[CONTEXT COMPACTION")
+    val headline = when {
+        compaction -> "Context compaction"
+        else -> NOTE_BRACKETS.fold(first) { line, bracket -> line.removePrefix(bracket) }.trimEnd(']').trim()
+    }
+    val rest = (if (compaction) body else body.removePrefix(first)).trim()
+    return QuietNotice(headline, rest.takeIf { it.isNotEmpty() })
+}
+
+/**
+ * Pairs each of V's messages with the assistant text that follows it. A machine notice is not a prompt: it goes
+ * under the turn it followed, as a quiet line, and a reply the agent gives it carries on in that same turn. A notice
+ * that arrives before the first message is kept for that message, so it is still shown. Tool and other rows are not
+ * shown here.
+ */
+internal fun transcriptTurns(messages: List<TranscriptMessage>): List<TypedChatTurn> {
+    val turns = mutableListOf<TypedChatTurn>()
+    val early = mutableListOf<String>()
+    for (message in messages) {
+        val text = message.text?.takeIf { it.isNotBlank() } ?: continue
+        when (message.role) {
+            "user" -> {
+                val notice = noticeText(text, message.displayKind)
+                if (notice == null) {
+                    turns += TypedChatTurn(prompt = text, status = TypedChatTurn.Status.Complete, notices = early.toList())
+                    early.clear()
+                } else {
+                    val last = turns.lastOrNull()
+                    if (last == null) early += notice else turns[turns.lastIndex] = last.copy(notices = last.notices + notice)
+                }
+            }
+            "assistant" -> {
+                val last = turns.lastOrNull() ?: continue
+                turns[turns.lastIndex] = last.copy(
+                    reply = if (last.reply.isEmpty()) text else last.reply + "\n\n" + text,
+                )
+            }
+            else -> Unit
+        }
+    }
+    return turns
+}

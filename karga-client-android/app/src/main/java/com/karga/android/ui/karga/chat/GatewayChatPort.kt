@@ -16,7 +16,6 @@ import com.karga.android.contract.generated.ToolCompletePayload
 import com.karga.android.contract.generated.ToolStartPayload
 import kotlinx.serialization.Serializable
 import com.karga.android.contract.generated.SessionResumeParams
-import com.karga.android.contract.generated.TranscriptMessage
 import com.karga.android.contract.payloadAs
 import com.karga.android.contract.resultAs
 import com.karga.android.domain.SlashCommands
@@ -37,6 +36,7 @@ import com.karga.android.ui.chat.ContextUsage
 import com.karga.android.ui.chat.ModelChoices
 import com.karga.android.ui.chat.ModelSwitch
 import com.karga.android.ui.chat.SteerResult
+import com.karga.android.ui.chat.transcriptTurns
 import com.karga.android.ui.chat.ChatBranchResult
 import com.karga.android.ui.chat.ChatRenameResult
 import com.karga.android.ui.chat.ChatSummary
@@ -148,7 +148,7 @@ internal class GatewayChatPort(
             }
             // the reply's end may have been sent while no socket was attached: the transcript has it either way
             val running = resumed.running == true
-            chatResyncs.tryEmit(ChatResync(turnsFrom(resumed.messages), running, askedAt))
+            chatResyncs.tryEmit(ChatResync(transcriptTurns(resumed.messages), running, askedAt))
             android.util.Log.i(TAG, "reconnect: chat re-attached running=$running messages=${resumed.messages.size}")
         } catch (cancelled: CancellationException) {
             throw cancelled
@@ -461,7 +461,7 @@ internal class GatewayChatPort(
                     mintedShell = false,
                 ),
             )
-            turnsFrom(resumed.messages)
+            transcriptTurns(resumed.messages)
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (failure: Exception) {
@@ -1150,7 +1150,7 @@ internal class GatewayChatPort(
                 ),
             )
             android.util.Log.i(TAG, "history: resumed messages=${resumed.messages.size}")
-            turnsFrom(resumed.messages)
+            transcriptTurns(resumed.messages)
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (rejected: RpcException) {
@@ -1162,25 +1162,6 @@ internal class GatewayChatPort(
             android.util.Log.w(TAG, "history: failed: ${failure.javaClass.simpleName}: ${failure.message}")
             emptyList()
         }
-    }
-
-    /** Pairs each user message with the assistant text that follows it. Tool and other rows are not shown here. */
-    private fun turnsFrom(messages: List<TranscriptMessage>): List<TypedChatTurn> {
-        val turns = mutableListOf<TypedChatTurn>()
-        for (message in messages) {
-            val text = message.text?.takeIf { it.isNotBlank() } ?: continue
-            when (message.role) {
-                "user" -> turns += TypedChatTurn(prompt = text, status = TypedChatTurn.Status.Complete)
-                "assistant" -> {
-                    val last = turns.lastOrNull() ?: continue
-                    turns[turns.lastIndex] = last.copy(
-                        reply = if (last.reply.isEmpty()) text else last.reply + "\n\n" + text,
-                    )
-                }
-                else -> Unit
-            }
-        }
-        return turns
     }
 
     override fun answerQuestion(requestId: String, answer: String): Boolean {

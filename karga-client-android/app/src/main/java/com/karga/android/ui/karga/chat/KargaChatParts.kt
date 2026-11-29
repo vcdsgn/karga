@@ -33,9 +33,12 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.animation.core.animateFloat
 import com.karga.android.ui.chat.ConnectionNote
+import com.karga.android.ui.chat.quietNotice
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.ui.layout.onSizeChanged
@@ -152,13 +155,55 @@ internal fun KargaChatTopBar(
 }
 
 /**
- * Hermes' background review summary under the turn it followed (the "Self-improvement review" line). Shown as the
- * server sends it. Decision to confirm: the look (no frame yet).
+ * A line under a turn that Hermes wrote, not V: a background review summary, or a machine notice the transcript keeps
+ * (a finished process, a system note). One quiet line; one too long for the row ends in an ellipsis. Where there is
+ * more to read (the rest of the notice, or the whole text when only the line was too long), a chevron opens it beside
+ * a 2 dp rule, like the reasoning row (Figma `Reasoning row`, 26:271). It carries no prompt actions.
+ * Shown as the server sends it. Decision to confirm: the look (no frame yet).
  */
 @Composable
 fun KargaReviewNotice(text: String, modifier: Modifier = Modifier) {
-    Row(modifier.fillMaxWidth().padding(horizontal = 4.dp)) {
-        BasicText(text, style = KargaTokenType.caption.copy(color = KargaTokenColors.textSecondary))
+    val notice = remember(text) { quietNotice(text) }
+    var open by rememberSaveable(text) { mutableStateOf(false) }
+    // A notice that is one line but longer than the row keeps its whole text for the tap.
+    var clipped by remember(text) { mutableStateOf(false) }
+    val detail = notice.detail ?: notice.headline.takeIf { clipped }
+    Column(modifier.animateContentSize(com.karga.android.ui.karga.kit.KargaMotion.resize()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(
+            Modifier
+                .clip(KargaShapes.md)
+                .let { if (detail == null) it else it.clickable(role = Role.Button) { open = !open } }
+                .padding(horizontal = 4.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            BasicText(
+                notice.headline,
+                modifier = Modifier.weight(1f),
+                style = KargaTokenType.caption.copy(color = KargaTokenColors.textSecondary),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                onTextLayout = { clipped = it.hasVisualOverflow },
+            )
+            if (detail != null) {
+                Image(
+                    painterResource(if (open) R.drawable.karga_chat_chevup else R.drawable.karga_chat_chevdown),
+                    null,
+                    Modifier.size(14.dp),
+                    colorFilter = ColorFilter.tint(KargaTokenColors.textSecondary),
+                )
+            }
+        }
+        if (open && detail != null) {
+            Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min)) {
+                Box(Modifier.width(2.dp).fillMaxHeight().background(KargaTokenColors.borderDefault))
+                BasicText(
+                    detail,
+                    modifier = Modifier.weight(1f).padding(start = 12.dp),
+                    style = KargaTokenType.caption.copy(color = KargaTokenColors.textSecondary),
+                )
+            }
+        }
     }
 }
 

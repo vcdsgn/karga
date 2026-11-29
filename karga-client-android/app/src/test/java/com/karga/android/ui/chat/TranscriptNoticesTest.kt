@@ -1,0 +1,154 @@
+package com.karga.android.ui.chat
+
+import com.karga.android.contract.generated.TranscriptMessage
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Test
+
+/**
+ * A `user` row is not always V: Hermes stores its own notes under that role and labels them. These pin which rows
+ * are his and which are a quiet line (issue #5), with the row shapes taken from a long-lived install.
+ */
+class TranscriptNoticesTest {
+
+    private fun row(text: String?, kind: String? = null) = TranscriptMessage(role = "user", text = text, displayKind = kind)
+    private fun reply(text: String) = TranscriptMessage(role = "assistant", text = text)
+
+    @Test
+    fun `the labels are recognised whatever the text says`() {
+        val text = "Background process proc_c80a477c948b completed normally (exit code 0)."
+        for (kind in listOf("internal_notification", "process_complete", "async_delegation_complete", "model_switch", "failed_turn", "skill_invocation", "auto_continue")) {
+            assertEquals(kind, text, noticeText(text, kind))
+        }
+    }
+
+    @Test
+    fun `his own messages are not notices`() {
+        assertNull(noticeText("summarise the notes", null))
+        assertNull(noticeText("sure goahead", "steer"))
+        assertNull(noticeText("a row under a label this app has not seen", "some_new_label"))
+    }
+
+    @Test
+    fun `rows stored before labels existed are known by how they open`() {
+        val openers = listOf(
+            "[IMPORTANT: Background process proc_df3bdd884c49 exited (exit code 1).",
+            "[IMPORTANT: 4 background processes completed for this session.",
+            "[IMPORTANT: The user has invoked the \"reddit-reading\" skill, indicating they want you to follow its instructions.",
+            "[System: The active model for this chat has changed to glm-5.3 via provider zai.]",
+            "[System note: Your previous turn was interrupted before you could process the last tool result.]",
+            "[CONTEXT COMPACTION — REFERENCE ONLY] Earlier turns were compacted into the summary below.",
+            "[Continuing toward your standing goal]",
+            "[STILL IN PROGRESS — this is the active request, restated after the compaction boundary.]",
+            "[Your active task list was preserved across context compression]",
+            "[Background process proc_1 heartbeat]",
+            "[Cronjob \"nightly\" fired]",
+            "[ASYNC DELEGATION BATCH COMPLETE — deleg_036bbf2b]",
+        )
+        for (text in openers) {
+            assertEquals(text, text, noticeText(text, null))
+        }
+    }
+
+    @Test
+    fun `a compaction summary is a notice even where Hermes labelled it a steer`() {
+        val text = "[CONTEXT COMPACTION — REFERENCE ONLY] Earlier turns were compacted into the summary below."
+        assertEquals(text, noticeText(text, "steer"))
+    }
+
+    @Test
+    fun `the quiet line is Hermes' own first line without its bracket`() {
+        assertEquals(
+            QuietNotice("Background process proc_c80a477c948b completed normally (exit code 0).", "Command: sleep 35"),
+            quietNotice("[IMPORTANT: Background process proc_c80a477c948b completed normally (exit code 0).\nCommand: sleep 35"),
+        )
+        assertEquals(
+            QuietNotice("The active model for this chat has changed to glm-5.3 via provider zai.", null),
+            quietNotice("[System: The active model for this chat has changed to glm-5.3 via provider zai.]"),
+        )
+        assertEquals(
+            QuietNotice("Context compaction", "[CONTEXT COMPACTION — REFERENCE ONLY] Earlier turns were compacted."),
+            quietNotice("[CONTEXT COMPACTION — REFERENCE ONLY] Earlier turns were compacted."),
+        )
+    }
+
+    @Test
+    fun `a review summary with one paragraph shows whole, with more it opens`() {
+        assertEquals(QuietNotice("💾 Self-improvement review: noted the UPS battery threshold.", null), quietNotice("💾 Self-improvement review: noted the UPS battery threshold."))
+        val two = quietNotice("First line of the review.\n\nThe rest of it, in its own paragraph.")
+        assertEquals("First line of the review.", two.headline)
+        assertEquals("The rest of it, in its own paragraph.", two.detail)
+    }
+
+    @Test
+    fun `a machine row is a quiet line under the turn it followed, never a prompt`() {
+        val notice = "[IMPORTANT: Background process proc_ca93b1a83862 completed normally (exit code 0).\nCommand: karga-ci-watch"
+        val turns = transcriptTurns(
+            listOf(
+                row("keep CI green"),
+                reply("CI run 46234371247 is green."),
+                row(notice, "process_complete"),
+            ),
+        )
+        assertEquals(1, turns.size)
+        assertEquals("keep CI green", turns.single().prompt)
+        assertEquals("CI run 46234371247 is green.", turns.single().reply)
+        assertEquals(listOf(notice), turns.single().notices)
+    }
+
+    @Test
+    fun `a reply the agent gives a notice carries on in the same turn`() {
+        val turns = transcriptTurns(
+            listOf(
+                row("start the watcher"),
+                reply("Watching run 8."),
+                row("[IMPORTANT: Background process proc_ca93b1a83862 completed normally (exit code 0).", "process_complete"),
+                reply("Run 8 finished green."),
+                row("thanks"),
+            ),
+        )
+        assertEquals(listOf("start the watcher", "thanks"), turns.map { it.prompt })
+        assertEquals("Watching run 8.\n\nRun 8 finished green.", turns[0].reply)
+        assertEquals(1, turns[0].notices.size)
+        assertEquals(emptyList<String>(), turns[1].notices)
+    }
+
+    @Test
+    fun `a steer is his bubble and a notice before the first message is kept for it`() {
+        val turns = transcriptTurns(
+            listOf(
+                row("[System note: The previous turn was interrupted.]", null),
+                row("pick it back up"),
+                row("and use the other file", "steer"),
+                reply("Done."),
+            ),
+        )
+        assertEquals(listOf("pick it back up", "and use the other file"), turns.map { it.prompt })
+        assertEquals(listOf("[System note: The previous turn was interrupted.]"), turns[0].notices)
+        assertEquals("Done.", turns[1].reply)
+    }
+
+    @Test
+    fun `tool rows and blank text change nothing`() {
+        val turns = transcriptTurns(
+            listOf(
+                TranscriptMessage(role = "tool", text = "df -h", toolCallId = "call_1"),
+                row("", null),
+                row("hello"),
+                row(null, "process_complete"),
+            ),
+        )
+        assertEquals(listOf(TypedChatTurn(prompt = "hello", status = TypedChatTurn.Status.Complete)), turns)
+    }
+
+    @Test
+    fun `a completion row is recognised by its label, whatever else it carries`() {
+        // the row also carries Hermes' own headline in display_metadata; the app needs only the label and the text
+        val message = row("Background Process Finished: sleep 20", "process_complete").copy(
+            displayMetadata = buildJsonObject { put("display_text", JsonPrimitive("Background Process Finished: sleep 20")) },
+        )
+        assertEquals("Background Process Finished: sleep 20", noticeText(message.text.orEmpty(), message.displayKind))
+    }
+}
