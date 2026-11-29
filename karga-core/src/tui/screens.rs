@@ -4,7 +4,7 @@ use crate::config::NotificationMode;
 use crate::fcm::TestOutcome;
 use crate::notifications::Refusal;
 use crate::setup::{
-    InstantStage, Setup, Step, MODULE_CONTINUE, MODULE_DICTATION, MODULE_NOTIFICATIONS,
+    InstantStage, KeyUpload, Setup, Step, MODULE_CONTINUE, MODULE_DICTATION, MODULE_NOTIFICATIONS,
 };
 use ratatui::{
     layout::{Constraint, Layout, Rect},
@@ -12,6 +12,38 @@ use ratatui::{
     widgets::{Paragraph, Wrap},
     Frame,
 };
+
+/// The Firebase console walk-through both step-2-of-2 screens open with.
+fn console_guide(t: Theme, width: usize) -> Vec<Line<'static>> {
+    t.panel(
+        "firebase console",
+        vec![
+            t.text("1. Create a Firebase project", Tone::Text),
+            t.text("https://console.firebase.google.com", Tone::Accent),
+            t.text(
+                "Choose Add project. Name it, turn Google Analytics off,",
+                Tone::Dim,
+            ),
+            t.text("then create it.", Tone::Dim),
+            t.text("2. Register the Android app", Tone::Text),
+            t.text(
+                "Project settings › Your apps › Add app › Android",
+                Tone::Dim,
+            ),
+            t.text("Android package name: com.karga.android", Tone::Accent),
+            t.text(
+                "Choose Register app. Skip the configuration file it offers.",
+                Tone::Dim,
+            ),
+            t.text("3. Download a key file", Tone::Text),
+            t.text("Project settings › Service accounts ›", Tone::Dim),
+            t.text("Generate new private key › Generate key", Tone::Dim),
+        ],
+        Tone::Accent,
+        // Two columns wider than the usual box: its longest line must not wrap a lone full stop.
+        width.min(64),
+    )
+}
 
 pub fn content(s: &Setup, t: Theme, width: usize) -> Vec<Line<'static>> {
     let mut lines = t.header(match s.step {
@@ -534,43 +566,56 @@ pub fn content(s: &Setup, t: Theme, width: usize) -> Vec<Line<'static>> {
                 lines.push(t.text("Checking the key sends no notification.", Tone::Dim));
                 choices = vec!["Continue"];
             }
+            InstantStage::Upload => {
+                lines.push(t.title("Instant notifications · step 2 of 2"));
+                lines.push(Line::default());
+                lines.extend(console_guide(t, width));
+                match &s.upload {
+                    KeyUpload::Expired => {
+                        lines.push(
+                            t.status(Tone::Warning, crate::setup::upload::Refused::Expired.line()),
+                        );
+                    }
+                    KeyUpload::Waiting { url, until } => {
+                        lines.push(t.text(
+                            "The key downloaded to the device you were on. On that device, open:",
+                            Tone::Text,
+                        ));
+                        lines.push(t.text(url.as_str(), Tone::Accent));
+                        let left = until
+                            .saturating_duration_since(std::time::Instant::now())
+                            .as_secs();
+                        lines.push(t.status(
+                            Tone::Accent,
+                            &format!("Waiting for the file… {}:{:02}", left / 60, left % 60),
+                        ));
+                    }
+                    _ => lines.push(t.status(Tone::Accent, "Making a one-time link…")),
+                }
+                if let Some(note) = &s.upload_note {
+                    lines.push(t.status(Tone::Error, note));
+                }
+                lines.push(t.text(
+                    "The link works once, only over your tailnet, and closes with this screen.",
+                    Tone::Dim,
+                ));
+                if !s.live {
+                    lines.push(t.text(
+                        "Preview: this link is an example; nothing is listening on it.",
+                        Tone::Dim,
+                    ));
+                }
+                choices = match s.upload {
+                    KeyUpload::Expired => {
+                        vec!["Make a new link", "Use a file already on this computer"]
+                    }
+                    _ => vec!["Use a file already on this computer"],
+                };
+            }
             InstantStage::Guide => {
                 lines.push(t.title("Instant notifications · step 2 of 2"));
                 lines.push(Line::default());
-                lines.extend(t.panel(
-                    "firebase console",
-                    vec![
-                        t.text("1. Create a Firebase project", Tone::Text),
-                        t.text("https://console.firebase.google.com", Tone::Accent),
-                        t.text(
-                            "Choose Add project. Name it, turn Google Analytics off,",
-                            Tone::Dim,
-                        ),
-                        t.text("then create it.", Tone::Dim),
-                        t.text("2. Register the Android app", Tone::Text),
-                        t.text(
-                            "Project settings › Your apps › Add app › Android",
-                            Tone::Dim,
-                        ),
-                        t.text("Android package name: com.karga.android", Tone::Accent),
-                        t.text(
-                            "Choose Register app. Skip the configuration file it offers.",
-                            Tone::Dim,
-                        ),
-                        t.text("3. Download a key file", Tone::Text),
-                        t.text(
-                            "Project settings › Service accounts ›",
-                            Tone::Dim,
-                        ),
-                        t.text(
-                            "Generate new private key › Generate key",
-                            Tone::Dim,
-                        ),
-                    ],
-                    Tone::Accent,
-                    // Two columns wider than the usual box: its longest line must not wrap a lone full stop.
-                    width.min(64),
-                ));
+                lines.extend(console_guide(t, width));
                 lines.extend(t.input("Where is the key file?", &s.key_input, true, width));
                 lines.push(t.text(
                     "Paste the file's path, or its contents. Pasted JSON is hidden.",
@@ -580,7 +625,7 @@ pub fn content(s: &Setup, t: Theme, width: usize) -> Vec<Line<'static>> {
                     "Only you can read the saved key in ~/.config/karga.",
                     Tone::Dim,
                 ));
-                choices = vec!["Check the key"];
+                choices = vec!["Check the key", "Upload from another device"];
             }
             InstantStage::Checking => {
                 lines.push(t.title("Check the key file"));
@@ -608,7 +653,24 @@ pub fn content(s: &Setup, t: Theme, width: usize) -> Vec<Line<'static>> {
                         Tone::Dim,
                     ));
                 }
-                choices = vec!["Continue"];
+                if let Some(path) = &s.key_source {
+                    lines.push(Line::default());
+                    lines.push(t.text(
+                        &format!(
+                            "The key came from a file on this computer: {}",
+                            path.display()
+                        ),
+                        Tone::Dim,
+                    ));
+                }
+                choices = if s.key_source.is_some() {
+                    vec![
+                        "Continue",
+                        "Continue, and delete that file once the key is saved",
+                    ]
+                } else {
+                    vec!["Continue"]
+                };
             }
             InstantStage::Refused(refusal) => {
                 let (title, next) = refusal_screen(refusal);
@@ -1120,8 +1182,11 @@ fn hints(s: &Setup) -> &'static str {
         Step::NotificationsTest => "enter to return",
         Step::NotificationsRemove => "↑/↓ to navigate · enter to select · esc to keep key",
         Step::NotificationsInstant if s.instant == InstantStage::Checking => "esc to cancel check",
+        Step::NotificationsInstant if s.instant == InstantStage::Upload => {
+            "↑/↓ to choose · enter to select · esc to go back"
+        }
         Step::NotificationsInstant if s.instant == InstantStage::Guide => {
-            "paste the path or the key · enter to check the key · esc to go back"
+            "↑/↓ to choose · paste the path or the key · enter to select · esc to go back"
         }
         Step::NotificationsInstant => "enter to continue · esc to go back",
         Step::Speech if s.persistent && s.selection == 2 => {

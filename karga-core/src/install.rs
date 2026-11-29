@@ -636,6 +636,56 @@ fn apply_committed_notifications(layout: &Layout, service: Option<SocketAddr>) -
     Ok(())
 }
 
+/// Deletes the file a Firebase key was read from, when the user chose that at
+/// "Key checked". Only after the install wrote a checked copy with the same
+/// contents: a copy that is missing or different keeps the original. Says what
+/// became of the file. The key itself is never printed.
+pub fn remove_original_key(original: Option<&Path>) {
+    let Some(original) = original else {
+        return;
+    };
+    match crate::identity::home() {
+        Ok(home) => remove_original_key_in(&Layout { home }, Some(original)),
+        Err(e) => println!(
+            "The key is saved. Karga could not find where to look for the original key file ({e})."
+        ),
+    }
+}
+
+fn remove_original_key_in(layout: &Layout, original: Option<&Path>) {
+    let Some(original) = original else {
+        return;
+    };
+    let saved = layout.firebase_key_file();
+    // Never the file Karga itself saved, however the path is spelled.
+    let same_file = original == saved
+        || std::fs::canonicalize(original)
+            .ok()
+            .zip(std::fs::canonicalize(&saved).ok())
+            .is_some_and(|(a, b)| a == b);
+    if same_file {
+        return;
+    }
+    let same_key = std::fs::read_to_string(original)
+        .ok()
+        .zip(std::fs::read_to_string(&saved).ok())
+        .is_some_and(|(a, b)| a.trim() == b.trim());
+    if !same_key {
+        println!(
+            "The original key file is kept: {}. Karga saved no checked copy of it to replace it with.",
+            original.display()
+        );
+        return;
+    }
+    match std::fs::remove_file(original) {
+        Ok(()) => println!("The original key file is deleted: {}", original.display()),
+        Err(e) => println!(
+            "The key is saved. Karga could not delete the original key file {} ({e}). Delete it yourself.",
+            original.display()
+        ),
+    }
+}
+
 /// Restarts only the Karga server, so it reads what was just written. The
 /// dashboard is left alone.
 fn restart_server(addr: SocketAddr) -> Result<()> {
@@ -1619,6 +1669,47 @@ mod notification_tests {
                 std::process::id()
             )),
         }
+    }
+
+    #[test]
+    fn the_original_key_file_goes_only_once_an_identical_checked_copy_is_saved() {
+        let layout = scratch("original-key");
+        let original = layout.home.join("downloads/karga-key.json");
+        std::fs::create_dir_all(original.parent().unwrap()).unwrap();
+        std::fs::write(&original, "{\"project_id\":\"karga-1234\"}\n").unwrap();
+        // Nothing saved yet: the original stays.
+        remove_original_key_in(&layout, Some(&original));
+        assert!(original.exists(), "no checked copy, nothing deleted");
+        std::fs::create_dir_all(layout.config_dir()).unwrap();
+        write_private(
+            &layout.firebase_key_file(),
+            "  {\"project_id\":\"karga-1234\"} ",
+        )
+        .unwrap();
+        // The file Karga itself saved is never a candidate.
+        let own = layout.firebase_key_file();
+        remove_original_key_in(&layout, Some(&own));
+        assert!(
+            own.exists(),
+            "the saved key is not deleted as its own original"
+        );
+        assert!(original.exists());
+        // A saved copy that differs keeps the original.
+        std::fs::write(&layout.firebase_key_file(), "{\"project_id\":\"other\"}").unwrap();
+        remove_original_key_in(&layout, Some(&original));
+        assert!(original.exists(), "another key was saved");
+        // The same key, saved: the original goes and the copy stays.
+        std::fs::write(
+            &layout.firebase_key_file(),
+            "{\"project_id\":\"karga-1234\"}\n",
+        )
+        .unwrap();
+        remove_original_key_in(&layout, Some(&original));
+        assert!(!original.exists());
+        assert!(layout.firebase_key_file().exists());
+        // No request, nothing happens.
+        remove_original_key_in(&layout, None);
+        std::fs::remove_dir_all(&layout.home).unwrap();
     }
 
     fn bind() -> Ipv4Addr {

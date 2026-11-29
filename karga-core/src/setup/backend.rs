@@ -4,7 +4,11 @@ use crate::hermes::{self, Error, Gateway, Refusal};
 use std::{
     ffi::{OsStr, OsString},
     path::{Path, PathBuf},
-    sync::mpsc::{channel, Receiver, Sender},
+    sync::{
+        atomic::AtomicBool,
+        mpsc::{channel, Receiver, Sender},
+        Arc,
+    },
     thread,
 };
 
@@ -259,6 +263,43 @@ impl Backend {
             });
             Event::ProfileCreated(result.map_err(|e| e.to_string()))
         });
+    }
+    /// "Upload from another device": opens the one-time link on this computer's Tailscale address and
+    /// waits on it for the key. Sends the link first, then the key (minified JSON, a secret) or why the
+    /// link closed. Nothing is logged or written. Set the returned flag and the link closes.
+    pub fn await_key_upload(&self, revision: u64) -> Arc<AtomicBool> {
+        let closed = Arc::new(AtomicBool::new(false));
+        let (tx, flag) = (self.tx.clone(), closed.clone());
+        thread::spawn(move || {
+            let address = crate::install::tailnet_ip()
+                .filter(|ip| crate::install::parse_reachable_ip(&ip.to_string()).is_some());
+            let Some(ip) = address else {
+                let _ = tx.send(Event::KeyUploadLink {
+                    revision,
+                    url: None,
+                });
+                return;
+            };
+            let Ok(listener) = super::upload::bind(ip) else {
+                let _ = tx.send(Event::KeyUploadLink {
+                    revision,
+                    url: None,
+                });
+                return;
+            };
+            if tx
+                .send(Event::KeyUploadLink {
+                    revision,
+                    url: Some(listener.url.clone()),
+                })
+                .is_err()
+            {
+                return;
+            }
+            let result = listener.serve(super::upload::LIFETIME, flag);
+            let _ = tx.send(Event::KeyUploaded { revision, result });
+        });
+        closed
     }
 }
 /// One key check: the field's text in (the JSON or a path), the answer out.

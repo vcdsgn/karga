@@ -19,3 +19,6 @@ docs/preview/
 *.p12
 *.pk8
 *.pepk
+
+# A Firebase service account key never belongs in the repository.
+firebase-service-account*.json

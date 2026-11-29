@@ -1,6 +1,7 @@
 //! Pure setup state. Effects are interpreted outside the UI; preview cannot install.
 pub mod backend;
 pub mod session;
+pub mod upload;
 use crate::settings::Purpose;
 use std::fmt;
 use zeroize::{Zeroize, Zeroizing};
@@ -51,6 +52,8 @@ pub enum PairChoice {
 pub enum InstantStage {
     /// "Instant notifications · step 1 of 2": what Instant needs.
     Intro,
+    /// Step 2 of 2's first way: a one-time link another device sends the key through.
+    Upload,
     /// "step 2 of 2": the guide and the key field.
     Guide,
     /// The key is being checked with Google. Nothing is sent to a phone.
@@ -72,6 +75,8 @@ pub enum Scenario {
     HermesFolders,
     HermesOld,
     TailscaleOffline,
+    /// Step 2 of 2 with its example link.
+    KeyUpload,
 }
 impl Scenario {
     pub fn parse(s: &str) -> Option<Self> {
@@ -83,6 +88,7 @@ impl Scenario {
             "hermes-folders" => Self::HermesFolders,
             "hermes-old" => Self::HermesOld,
             "tailscale-offline" => Self::TailscaleOffline,
+            "key-upload" => Self::KeyUpload,
             _ => return None,
         })
     }
@@ -95,8 +101,27 @@ impl Scenario {
             Self::HermesFolders => Some("Hermes folders can be changed by other users"),
             Self::HermesOld => Some("Update Hermes to continue"),
             Self::TailscaleOffline => Some("Tailscale is offline"),
+            Self::KeyUpload => None,
         }
     }
+}
+
+/// Instant only: the one-time link another device sends the key through, shown on step 2 of 2.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum KeyUpload {
+    /// No link; the screen is not waiting on one.
+    Off,
+    /// A live setup is making its link.
+    Linking,
+    /// The link to open on the other device. It closes at `until`, and with its screen.
+    Waiting {
+        /// What the other device opens.
+        url: String,
+        /// When the link closes by itself.
+        until: std::time::Instant,
+    },
+    /// Ten minutes passed without a key.
+    Expired,
 }
 
 /// Deliberately no Debug/Serialize: secret input must not enter logs or drafts.
@@ -238,6 +263,16 @@ pub enum Event {
             std::result::Result<crate::notifications::KeyVerified, crate::notifications::Refusal>,
         fixture: bool,
     },
+    /// Live only: the one-time link for the key, or `None` when this computer has no Tailscale address.
+    KeyUploadLink {
+        revision: u64,
+        url: Option<String>,
+    },
+    /// The key another device sent through the link (minified JSON, a secret), or why the link closed without one.
+    KeyUploaded {
+        revision: u64,
+        result: Result<Zeroizing<String>, upload::Refused>,
+    },
     /// "Send a test notification"'s answer. `fixture` when nothing was sent
     /// (a preview or a sandbox).
     TestSent {
@@ -294,7 +329,7 @@ pub enum Effect {
 
 /// The most characters the key field holds: a Firebase key file is longer
 /// than the other fields allow, and this is also the store's limit for a key.
-const KEY_FIELD_LIMIT: usize = 4096;
+pub(super) const KEY_FIELD_LIMIT: usize = 4096;
 
 /// The rows of Modules that take the focus, in the order ↑/↓ walks them and as
 /// they are drawn. Core bridge is required and takes no focus.
@@ -361,6 +396,14 @@ pub struct Setup {
     /// Secret: never in a draft, a log or a `Debug` output.
     pub key_input: Input,
     pub instant: InstantStage,
+    /// Instant only: the one-time link another device sends the key through (step 2 of 2).
+    pub upload: KeyUpload,
+    /// Why the last file sent through the link was not taken.
+    pub upload_note: Option<String>,
+    /// The file a key was read from, when it came from one: what the delete offer names.
+    pub key_source: Option<std::path::PathBuf>,
+    /// Chosen at "Key checked". Carried out only after the install saved a checked copy.
+    pub delete_key_source: bool,
     /// The project a staged key was checked for; empty until then.
     pub key_project: String,
     /// Whether the staged key was checked with Google (false for a fixture).
@@ -371,6 +414,7 @@ pub struct Setup {
     key_json: Zeroizing<String>,
     key_revision: u64,
     key_pending: bool,
+    upload_revision: u64,
     /// Rerun: the wizard was entered through "Manage notifications".
     pub manage: bool,
     /// This server can send Instant notifications now (read from its files
@@ -453,7 +497,7 @@ impl Setup {
         }
     }
     pub fn preview(scenario: Scenario) -> Self {
-        Self {
+        let mut s = Self {
             step: Step::Welcome,
             selection: 0,
             dictation: true,
@@ -503,12 +547,17 @@ impl Setup {
             committed_project: None,
             key_input: Input::limited("", true, KEY_FIELD_LIMIT),
             instant: InstantStage::Intro,
+            upload: KeyUpload::Off,
+            upload_note: None,
+            key_source: None,
+            delete_key_source: false,
             key_project: String::new(),
             key_verified: false,
             confirm_off: false,
             key_json: Zeroizing::new(String::new()),
             key_revision: 0,
             key_pending: false,
+            upload_revision: 0,
             manage: false,
             instant_ready: false,
             phones: Vec::new(),
@@ -517,7 +566,17 @@ impl Setup {
             test_fixture: false,
             test_revision: 0,
             test_pending: false,
+        };
+        if scenario == Scenario::KeyUpload {
+            // Step 2 of 2 with its example link; nothing listens on it.
+            s.step = Step::NotificationsInstant;
+            s.instant = InstantStage::Upload;
+            s.upload = KeyUpload::Waiting {
+                url: upload::PREVIEW_URL.into(),
+                until: std::time::Instant::now() + upload::LIFETIME,
+            };
         }
+        s
     }
     fn go(&mut self, step: Step) {
         self.step = step;
@@ -570,6 +629,10 @@ impl Setup {
     }
     /// Forgets a key entered in this session. The committed key is not touched.
     fn discard_staged_key(&mut self) {
+        // A link under way closes with the key it was for.
+        self.upload = KeyUpload::Off;
+        self.upload_note = None;
+        self.upload_revision += 1;
         self.key_json.zeroize();
         self.key_input = Input::limited("", true, KEY_FIELD_LIMIT);
         self.key_project.clear();
@@ -585,7 +648,8 @@ impl Setup {
             && self.key_json.is_empty()
             && !matches!(
                 self.instant,
-                InstantStage::Guide
+                InstantStage::Upload
+                    | InstantStage::Guide
                     | InstantStage::Checking
                     | InstantStage::Refused(_)
                     | InstantStage::ProjectChange
@@ -629,6 +693,14 @@ impl Setup {
             Step::Notifications | Step::NotificationsTime => 3,
             Step::NotificationsInstant => match self.instant {
                 InstantStage::ProjectChange => 2,
+                // The field, or a key sent from another device.
+                InstantStage::Guide => 2,
+                // "Key checked" offers to delete the file the key came from.
+                InstantStage::Verified if self.key_source.is_some() => 2,
+                InstantStage::Upload => match &self.upload {
+                    KeyUpload::Expired => 2,
+                    _ => 1,
+                },
                 _ => 1,
             },
             _ => 1,
@@ -636,7 +708,11 @@ impl Setup {
     }
     pub fn input(&self) -> Option<&Input> {
         match self.step {
-            Step::NotificationsInstant if self.instant == InstantStage::Guide => Some(&self.key_input),
+            Step::NotificationsInstant
+                if self.instant == InstantStage::Guide && self.selection == 0 =>
+            {
+                Some(&self.key_input)
+            }
             Step::Speech => self.fields.get(self.selection),
             Step::Cleanup if self.cleanup_editing && self.selection != 2 => {
                 Some(&self.cleanup_model)
@@ -646,7 +722,9 @@ impl Setup {
     }
     fn input_mut(&mut self) -> Option<&mut Input> {
         match self.step {
-            Step::NotificationsInstant if self.instant == InstantStage::Guide => {
+            Step::NotificationsInstant
+                if self.instant == InstantStage::Guide && self.selection == 0 =>
+            {
                 Some(&mut self.key_input)
             }
             Step::Speech => self.fields.get_mut(self.selection),
@@ -681,9 +759,9 @@ impl Setup {
                 self.go(Step::Notifications);
             }
             b'r' => {
-                // The guide without the introduction; the committed key
-                // stands until Install.
-                self.instant = InstantStage::Guide;
+                // A new key, sent from another device or taken from a file;
+                // the committed key stands until Install.
+                self.open_key_upload();
                 self.go(Step::NotificationsInstant);
             }
             b'x' => self.go(Step::NotificationsRemove),
@@ -820,6 +898,56 @@ impl Setup {
             }
             return vec![];
         }
+        if let Event::KeyUploadLink { revision, url } = event {
+            if revision == self.upload_revision && self.instant == InstantStage::Upload {
+                match url {
+                    Some(url) => {
+                        self.upload = KeyUpload::Waiting {
+                            url,
+                            until: std::time::Instant::now() + upload::LIFETIME,
+                        }
+                    }
+                    // No Tailscale address on this computer: a file on it is the way.
+                    None => {
+                        self.upload = KeyUpload::Off;
+                        self.upload_revision += 1;
+                        self.instant = InstantStage::Guide;
+                        self.notice = Some(
+                            "This computer is not on Tailscale, so there is no link to open. Use a key file on this computer."
+                                .into(),
+                        );
+                    }
+                }
+            }
+            return vec![];
+        }
+        if let Event::KeyUploaded { revision, result } = event {
+            if revision != self.upload_revision || self.instant != InstantStage::Upload {
+                return vec![];
+            }
+            match result {
+                Ok(key) => {
+                    self.upload = KeyUpload::Off;
+                    self.upload_note = None;
+                    self.key_input = Input::limited(key.as_str(), true, KEY_FIELD_LIMIT);
+                    self.key_revision += 1;
+                    self.key_pending = true;
+                    self.instant = InstantStage::Checking;
+                    self.notice = None;
+                    return vec![Effect::CheckFirebaseKey {
+                        revision: self.key_revision,
+                    }];
+                }
+                Err(upload::Refused::Expired) => {
+                    self.upload = KeyUpload::Expired;
+                    self.upload_note = None;
+                    self.selection = 0;
+                }
+                Err(refused) => self.upload_note = Some(refused.line().to_string()),
+            }
+            return vec![];
+        }
+
         if let Event::FirebaseKeyChecked {
             revision,
             result,
@@ -833,6 +961,10 @@ impl Setup {
             match result {
                 Ok(found) => {
                     self.key_verified = !fixture;
+                    // A key read from a file: that file is what the delete offer names.
+                    let typed = self.key_input.value().trim();
+                    self.key_source = (!typed.is_empty() && !typed.starts_with('{'))
+                        .then(|| std::path::PathBuf::from(typed));
                     self.key_project = found.project;
                     self.key_json = Zeroizing::new(found.json);
                     // The secret now lives once: the field is emptied.
@@ -847,7 +979,10 @@ impl Setup {
                         InstantStage::Verified
                     };
                 }
-                Err(refusal) => self.instant = InstantStage::Refused(refusal),
+                Err(refusal) => {
+                    self.key_source = None;
+                    self.instant = InstantStage::Refused(refusal)
+                }
             }
             self.selection = 0;
             return vec![];
@@ -1314,9 +1449,21 @@ impl Setup {
                     self.go(Step::NotificationsInterval);
                 }
                 Step::NotificationsInstant => match self.instant {
-                    InstantStage::Intro => self.instant = InstantStage::Guide,
+                    InstantStage::Intro => self.open_key_upload(),
+                    InstantStage::Upload => {
+                        if self.upload == KeyUpload::Expired && self.selection == 0 {
+                            self.open_key_upload();
+                        } else {
+                            // "Use a file already on this computer": the link closes with the screen.
+                            self.close_key_upload();
+                            self.instant = InstantStage::Guide;
+                            self.selection = 0;
+                        }
+                    }
                     InstantStage::Guide => {
-                        if self.key_input.value().trim().is_empty() {
+                        if self.selection == 1 {
+                            self.open_key_upload();
+                        } else if self.key_input.value().trim().is_empty() {
                             self.notice =
                                 Some("Paste the key file's path, or drop the file here.".into());
                         } else {
@@ -1330,7 +1477,12 @@ impl Setup {
                         }
                     }
                     InstantStage::Checking => {}
-                    InstantStage::Verified => self.stage_instant(),
+                    InstantStage::Verified => {
+                        // The delete offer is the second choice; the install carries it out
+                        // after the save, never here.
+                        self.delete_key_source = self.key_source.is_some() && self.selection == 1;
+                        self.stage_instant();
+                    }
                     InstantStage::Refused(
                         crate::notifications::Refusal::FileNotFound
                         | crate::notifications::Refusal::Unreachable
@@ -1400,6 +1552,206 @@ impl Setup {
             _ => {}
         }
         vec![]
+    }
+}
+
+impl Setup {
+    /// Step 2 of 2's first way: another device sends the key through a one-time link. A live setup asks
+    /// the listener for its link; a preview shows an example, since nothing listens there.
+    fn open_key_upload(&mut self) {
+        self.upload_revision += 1;
+        self.upload_note = None;
+        self.notice = None;
+        self.selection = 0;
+        self.instant = InstantStage::Upload;
+        self.upload = if self.live {
+            KeyUpload::Linking
+        } else {
+            KeyUpload::Waiting {
+                url: upload::PREVIEW_URL.into(),
+                until: std::time::Instant::now() + upload::LIFETIME,
+            }
+        };
+    }
+    /// Whether the upload screen is waiting on a listener that must stay open.
+    pub fn key_upload_open(&self) -> bool {
+        self.instant == InstantStage::Upload
+            && matches!(&self.upload, KeyUpload::Linking | KeyUpload::Waiting { .. })
+    }
+    /// Which link the screen is waiting on; a report carrying another one is late.
+    pub fn key_upload_revision(&self) -> u64 {
+        self.upload_revision
+    }
+    /// The link closes with its screen.
+    fn close_key_upload(&mut self) {
+        self.upload = KeyUpload::Off;
+        self.upload_note = None;
+        self.upload_revision += 1;
+    }
+    /// A preview's link has no listener to close it: its ten minutes end here.
+    pub fn expire_preview_upload(&mut self) {
+        if let KeyUpload::Waiting { until, .. } = self.upload {
+            if std::time::Instant::now() >= until {
+                self.upload = KeyUpload::Expired;
+                self.selection = 0;
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod key_upload_tests {
+    use super::*;
+
+    fn live() -> Setup {
+        let mut s = Setup::live();
+        s.step = Step::NotificationsInstant;
+        s.instant = InstantStage::Intro;
+        s
+    }
+
+    #[test]
+    fn intro_opens_the_link_and_the_field_offers_it_too() {
+        let mut s = live();
+        s.update(Event::Enter);
+        assert_eq!(s.instant, InstantStage::Upload);
+        assert_eq!(s.upload, KeyUpload::Linking);
+        assert!(s.key_upload_open());
+        assert_eq!(s.choices(), 1);
+        // "Use a file already on this computer": the link is gone and the field is selected.
+        s.update(Event::Enter);
+        assert_eq!(s.instant, InstantStage::Guide);
+        assert_eq!(s.upload, KeyUpload::Off);
+        assert!(!s.key_upload_open());
+        assert_eq!(s.choices(), 2);
+        assert_eq!(s.selection, 0);
+        s.update(Event::Down);
+        assert_eq!(s.selection, 1);
+        s.update(Event::Enter);
+        assert_eq!(s.instant, InstantStage::Upload);
+        assert_eq!(s.upload, KeyUpload::Linking);
+    }
+
+    #[test]
+    fn a_key_sent_through_the_link_goes_to_the_check_and_is_not_saved_before_it() {
+        let mut s = live();
+        s.update(Event::Enter);
+        let revision = s.key_upload_revision();
+        let effects = s.update(Event::KeyUploadLink {
+            revision,
+            url: Some("http://100.64.0.1:8243/k-example".into()),
+        });
+        assert!(effects.is_empty());
+        assert!(
+            matches!(&s.upload, KeyUpload::Waiting { url, .. } if url == "http://100.64.0.1:8243/k-example")
+        );
+        // A file that is not a key is refused, and the link stays open.
+        s.update(Event::KeyUploaded {
+            revision,
+            result: Err(upload::Refused::NotAServiceAccount),
+        });
+        assert_eq!(s.instant, InstantStage::Upload);
+        assert_eq!(
+            s.upload_note.as_deref(),
+            Some(upload::Refused::NotAServiceAccount.line())
+        );
+        assert!(s.key_upload_open());
+        assert!(s.key_json.as_str().is_empty());
+        // The key: into the field, and to Google.
+        let effects = s.update(Event::KeyUploaded {
+            revision,
+            result: Ok(Zeroizing::new("{\"type\":\"service_account\"}".into())),
+        });
+        assert_eq!(effects, vec![Effect::CheckFirebaseKey { revision: 1 }]);
+        assert_eq!(s.instant, InstantStage::Checking);
+        assert!(!s.key_upload_open());
+        assert_eq!(s.key_input.value(), "{\"type\":\"service_account\"}");
+        assert!(s.key_json.as_str().is_empty());
+        assert_eq!(s.upload_note, None);
+    }
+
+    #[test]
+    fn a_report_about_an_earlier_link_cannot_touch_the_screen() {
+        let mut s = live();
+        s.update(Event::Enter);
+        let stale = s.key_upload_revision();
+        s.update(Event::Enter);
+        s.instant = InstantStage::Intro;
+        s.update(Event::Enter);
+        s.update(Event::KeyUploadLink {
+            revision: stale,
+            url: Some("http://100.64.0.1:1/k-stale".into()),
+        });
+        assert_eq!(s.upload, KeyUpload::Linking);
+        s.update(Event::KeyUploaded {
+            revision: stale,
+            result: Ok(Zeroizing::new("{}".into())),
+        });
+        assert_eq!(s.instant, InstantStage::Upload);
+        assert_eq!(s.key_input.value(), "");
+        // Nor can a report arrive once the screen is gone.
+        let current = s.key_upload_revision();
+        s.update(Event::Escape);
+        assert_eq!(s.upload, KeyUpload::Off);
+        assert!(!s.key_upload_open());
+        s.update(Event::KeyUploaded {
+            revision: current,
+            result: Ok(Zeroizing::new("{}".into())),
+        });
+        assert_eq!(s.key_input.value(), "");
+    }
+
+    #[test]
+    fn without_a_tailscale_address_a_file_on_this_computer_is_the_way() {
+        let mut s = live();
+        s.update(Event::Enter);
+        let revision = s.key_upload_revision();
+        s.update(Event::KeyUploadLink {
+            revision,
+            url: None,
+        });
+        assert_eq!(s.instant, InstantStage::Guide);
+        assert!(!s.key_upload_open());
+        assert_eq!(s.selection, 0);
+        assert!(s.notice.as_deref().unwrap().contains("not on Tailscale"));
+    }
+
+    #[test]
+    fn an_expired_link_offers_a_new_one() {
+        let mut s = live();
+        s.update(Event::Enter);
+        let revision = s.key_upload_revision();
+        s.update(Event::KeyUploaded {
+            revision,
+            result: Err(upload::Refused::Expired),
+        });
+        assert_eq!(s.upload, KeyUpload::Expired);
+        assert_eq!(s.choices(), 2);
+        assert!(!s.key_upload_open());
+        s.update(Event::Enter);
+        assert_eq!(s.upload, KeyUpload::Linking);
+        assert!(s.key_upload_open());
+        assert_eq!(s.key_upload_revision(), revision + 1);
+    }
+
+    #[test]
+    fn a_preview_shows_an_example_link_that_expires() {
+        let mut s = Setup::preview(Scenario::Ready);
+        s.step = Step::NotificationsInstant;
+        s.update(Event::Enter);
+        assert!(matches!(&s.upload, KeyUpload::Waiting { url, .. } if url == upload::PREVIEW_URL));
+        s.expire_preview_upload();
+        assert_ne!(s.upload, KeyUpload::Expired);
+        if let KeyUpload::Waiting { until, .. } = &mut s.upload {
+            *until = std::time::Instant::now() - std::time::Duration::from_secs(1);
+        }
+        s.expire_preview_upload();
+        assert_eq!(s.upload, KeyUpload::Expired);
+        let shown = Setup::preview(Scenario::KeyUpload);
+        assert_eq!(
+            (shown.step, shown.instant),
+            (Step::NotificationsInstant, InstantStage::Upload)
+        );
     }
 }
 
@@ -1909,6 +2261,13 @@ mod notification_tests {
         s.update(Event::Enter);
         assert_eq!(s.instant, InstantStage::Intro);
         s.update(Event::Enter);
+        assert_eq!(
+            s.instant,
+            InstantStage::Upload,
+            "step 2 of 2 opens on the link"
+        );
+        // "Use a file already on this computer" leads to the field.
+        s.update(Event::Enter);
         assert_eq!(s.instant, InstantStage::Guide);
         s
     }
@@ -2174,6 +2533,8 @@ mod notification_tests {
         s.update(Event::Up);
         s.update(Event::Up);
         s.update(Event::Enter);
+        // Step 2 of 2 opens on the link; "use a file already on this computer" leads to the field.
+        s.update(Event::Enter);
         s.update(Event::Enter);
         s.update(Event::Insert("{\"project_id\":\"other-9876\"}".into()));
         s.update(Event::Enter);
@@ -2194,6 +2555,8 @@ mod notification_tests {
         s.notifications = s.committed;
         s.update(Event::Up);
         s.update(Event::Up);
+        s.update(Event::Enter);
+        // Step 2 of 2 opens on the link; "use a file already on this computer" leads to the field.
         s.update(Event::Enter);
         s.update(Event::Enter);
         s.update(Event::Insert("{\"project_id\":\"other-9876\"}".into()));
@@ -2354,8 +2717,15 @@ mod notification_tests {
         assert_eq!(s.update(Event::Insert("r".into())), vec![]);
         assert_eq!(
             (s.step, s.instant),
-            (Step::NotificationsInstant, InstantStage::Guide)
+            (Step::NotificationsInstant, InstantStage::Upload),
+            "a new key starts with the link"
         );
+        assert_eq!(
+            s.update(Event::Enter),
+            vec![],
+            "or a file already on this computer"
+        );
+        assert_eq!(s.instant, InstantStage::Guide);
         s.update(Event::Escape);
         assert_eq!(
             s.step,
@@ -2390,6 +2760,55 @@ mod notification_tests {
         assert_eq!(s.update(Event::Enter), vec![]);
         assert_eq!((s.step, s.notifications.mode), (Step::Modules, Instant));
         assert!(s.key_verified);
+    }
+
+    #[test]
+    fn a_key_from_a_file_offers_to_delete_it_and_only_the_second_choice_does() {
+        let path = "/home/me/Downloads/karga-key.json";
+        // A typed path is remembered as where the key came from.
+        let mut s = guide();
+        s.key_input = Input::limited(path, true, KEY_FIELD_LIMIT);
+        s.update(Event::Enter);
+        assert!(s.key_pending, "the path goes to the check");
+        s.update(answer("karga-1234"));
+        assert_eq!(s.instant, InstantStage::Verified);
+        assert_eq!(s.key_source.as_deref(), Some(std::path::Path::new(path)));
+        assert_eq!(s.selection, 0, "Continue, never the delete choice");
+        assert_eq!(s.choices(), 2);
+        s.update(Event::Enter);
+        assert_eq!(s.step, Step::Modules);
+        assert!(!s.delete_key_source, "Continue keeps the file");
+
+        // The second choice asks for it. The deletion itself waits for the save.
+        let mut s = guide();
+        s.key_input = Input::limited(path, true, KEY_FIELD_LIMIT);
+        s.update(Event::Enter);
+        s.update(answer("karga-1234"));
+        s.update(Event::Down);
+        s.update(Event::Enter);
+        assert_eq!(s.step, Step::Modules);
+        assert!(s.delete_key_source);
+
+        // A pasted key, like one sent from another device, names no file to delete.
+        let mut s = guide();
+        s.key_input = Input::limited("{\"project_id\":\"karga-1234\"}", true, KEY_FIELD_LIMIT);
+        s.update(Event::Enter);
+        s.update(answer("karga-1234"));
+        assert_eq!(s.instant, InstantStage::Verified);
+        assert!(s.key_source.is_none());
+        assert_eq!(s.choices(), 1);
+
+        // A refused check forgets where the key was to come from.
+        let mut s = guide();
+        s.key_input = Input::limited(path, true, KEY_FIELD_LIMIT);
+        s.key_source = Some(std::path::PathBuf::new());
+        s.update(Event::Enter);
+        s.update(Event::FirebaseKeyChecked {
+            revision: s.key_revision,
+            result: Err(crate::notifications::Refusal::FileNotFound),
+            fixture: false,
+        });
+        assert!(s.key_source.is_none());
     }
 
     #[test]

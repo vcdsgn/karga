@@ -152,6 +152,8 @@ fn run_inner(
     let mut key_pending: Option<(Instant, u64)> = None;
     // Which fixture answer a preview or a sandbox owes: it asks Google nothing.
     let mut late: Option<(Instant, u64, Late)> = None;
+    // The key-upload link's flag for closing it, while its screen is open.
+    let mut upload: Option<Arc<AtomicBool>> = None;
     loop {
         if let Some((backend, events)) = &live {
             while let Ok(event) = events.try_recv() {
@@ -168,6 +170,21 @@ fn run_inner(
                 }
             }
         }
+        // The key-upload link starts when its screen asks, and closes with it.
+        if upload.is_some() && !setup.key_upload_open() {
+            if let Some(closed) = upload.take() {
+                closed.store(true, Ordering::Relaxed);
+            }
+        }
+        if setup.live && setup.key_upload_open() && upload.is_none() {
+            if let Some((backend, _)) = &live {
+                upload = Some(backend.await_key_upload(setup.key_upload_revision()));
+            }
+        }
+        if !setup.live {
+            setup.expire_preview_upload();
+        }
+
         if let Some((deadline, revision)) = pending {
             if Instant::now() >= deadline {
                 // Explicit fixture adapter: never calls Hermes, Tailscale or a provider.

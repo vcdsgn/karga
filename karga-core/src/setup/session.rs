@@ -12,6 +12,8 @@ pub struct Session {
     draft: Option<Draft>,
     stale: bool,
     live: bool,
+    /// The file a Firebase key came from, to delete once the install saved a checked copy.
+    pub original_key_file: Option<std::path::PathBuf>,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Exit {
@@ -43,6 +45,7 @@ impl Session {
             draft,
             stale,
             live,
+            original_key_file: None,
         };
         let mut form = session.form(scenario);
         if live {
@@ -147,11 +150,16 @@ impl Session {
             Effect::SaveSettings => {
                 let value = self.settings(s)?;
                 let credentials = self.credentials(s, &value)?;
+                // Asked at "Key checked". The operator carries it out after the install saved
+                // the key, and only for a save that keeps Instant.
+                let delete_original = s.delete_key_source
+                    && value.notifications.mode == crate::config::NotificationMode::Instant;
                 self.store.commit(
                     self.loaded.as_ref().map(|l| l.revision.as_str()),
                     value,
                     &credentials,
                 )?;
+                self.original_key_file = delete_original.then(|| s.key_source.clone()).flatten();
                 return Ok(Some(Exit::SettingsSaved { pair: s.pair }));
             }
             Effect::ResumeDraft => {
@@ -794,6 +802,11 @@ mod tests {
         let (mut a, mut s) = reopen(&f.paths());
         s.dictation = false;
         stage_instant(&mut s, "karga-1234");
+        // "Delete the original once saved" reaches the operator, and as a path only.
+        s.delete_key_source = true;
+        s.key_source = Some(std::path::PathBuf::from(
+            "/home/me/Downloads/karga-key.json",
+        ));
         // A draft made from here asks for the key again and does not carry it.
         let draft = a.capture(&s);
         assert!(draft.firebase_key_needed);
@@ -802,6 +815,10 @@ mod tests {
             a.apply(Effect::SaveSettings, &mut s).unwrap(),
             Some(Exit::SettingsSaved { .. })
         ));
+        assert_eq!(
+            a.original_key_file.as_deref(),
+            Some(std::path::Path::new("/home/me/Downloads/karga-key.json"))
+        );
         let loaded = a.store.load().unwrap().unwrap();
         assert_eq!(loaded.settings.notifications.mode, Instant);
         assert!(loaded.credentials.firebase_key.expose().contains("karga-1234"));
