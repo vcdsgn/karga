@@ -7,12 +7,13 @@ package com.karga.android.domain
  *  - paragraphs (blank-line separated, interior breaks preserved)
  *  - ATX headings `#`..`######` (level kept; the renderer styles per level)
  *  - bullet lists (`- `, `* `, `+ `) and numbered lists (`1. `, `1) `), with
- *    NESTED lists (HQ2-05: two spaces of indentation per level)
+ *    NESTED lists (HQ2-05: two spaces of indentation per level) and with a
+ *    blank line between items (a loose list stays one list)
  *  - fenced code blocks (``` or ~~~, optional language tag; an unclosed
  *    fence runs to end of input, preserving content byte-for-byte)
  *  - pipe tables (a `|`-containing line followed by a `---`-and-`|`
- *    separator row; ragged rows padded/truncated to the header width;
- *    alignment colons accepted and ignored)
+ *    separator row; ragged rows padded to the widest row, so no cell is
+ *    ever dropped; alignment colons accepted and ignored)
  *  - blockquotes (consecutive `>` lines, one block)
  *  - thematic breaks `---` / `***` / `___` (HQ2-05)
  *
@@ -29,45 +30,38 @@ object MessageParser {
 
         while (i < lines.size) {
             val line = lines[i]
-
             when {
                 line.isBlank() -> i++
-
                 isFenceStart(line) -> {
                     val (part, next) = parseFence(lines, i)
                     parts += part
                     i = next
                 }
-
                 isTableStart(lines, i) -> {
                     val (part, next) = parseTable(lines, i)
                     parts += part
                     i = next
                 }
-
                 headingLevel(line) != null -> {
                     val level = headingLevel(line)!!
                     parts += MessagePart.Heading(level, line.drop(level + 1).trim())
                     i++
                 }
-
                 isHr(line) -> {
                     parts += MessagePart.HorizontalRule
                     i++
                 }
-
                 isTopLevelItem(line) -> {
-                    val (nodes, next) = parseList(lines, i, bullet = isBulletItem(line), level = 0)
-                    parts += if (isBulletItem(line)) MessagePart.BulletList(nodes) else MessagePart.NumberedList(nodes)
+                    val (tokens, next) = readListRegion(lines, i)
+                    val nodes = buildLevel(tokens, 0, tokens[0].indent).first
+                    parts += if (tokens[0].numbered) MessagePart.NumberedList(nodes, tokens[0].number) else MessagePart.BulletList(nodes)
                     i = next
                 }
-
                 line.startsWith(BLOCKQUOTE) -> {
                     val (part, next) = parseQuote(lines, i)
                     parts += part
                     i = next
                 }
-
                 else -> {
                     val (part, next) = parseParagraph(lines, i)
                     parts += part
@@ -80,18 +74,8 @@ object MessageParser {
 
     // ── line classification ─────────────────────────────────────────────
 
-    private fun isFenceStart(line: String): Boolean = fenceMarker(line) != null
+    private fun isFenceStart(line: String): Boolean = FENCE.matchEntire(line) != null
 
-    private fun fenceMarker(line: String): String? {
-        val trimmed = line.trimEnd()
-        return when {
-            trimmed.startsWith("```") -> "```"
-            trimmed.startsWith("~~~") -> "~~~"
-            else -> null
-        }
-    }
-
-    /** Heading level 1..6, or null. */
     private fun headingLevel(line: String): Int? {
         if (!line.startsWith("#")) return null
         val hashes = line.takeWhile { it == '#' }.length
@@ -104,10 +88,9 @@ object MessageParser {
     /** A thematic break: 3+ of the same `-`, `*` or `_`, alone on the line (HQ2-05). */
     private fun isHr(line: String): Boolean {
         val t = line.trim()
-        if (t.length < 3) return false
-        val c = t[0]
+        val c = t.firstOrNull() ?: return false
         if (c != '-' && c != '*' && c != '_') return false
-        return t.all { it == c }
+        return t.count { it == c } >= 3 && t.all { it == c || it == ' ' || it == '\t' }
     }
 
     /** Leading spaces → nesting depth; every 2 spaces is one level (HQ2-05). */
@@ -128,9 +111,14 @@ object MessageParser {
         return after.startsWith(". ") || after.startsWith(") ")
     }
 
+    private fun isListItem(line: String): Boolean = isBulletItem(line) || isNumberedItem(line)
+
+    /** The number a numbered item was typed with; 1 for a bullet. */
+    private fun itemNumber(line: String): Int =
+        line.dropWhile { it == ' ' }.takeWhile { it.isDigit() }.toIntOrNull() ?: 1
+
     /** A top-level item (no indentation) — these are the list starters the block loop sees. */
-    private fun isTopLevelItem(line: String): Boolean =
-        (isBulletItem(line) || isNumberedItem(line)) && indentLevel(line) == 0
+    private fun isTopLevelItem(line: String): Boolean = isListItem(line) && indentLevel(line) == 0
 
     /** A table starts at [i] when the line has a pipe AND the next line is a separator. */
     private fun isTableStart(lines: List<String>, i: Int): Boolean {
@@ -150,18 +138,16 @@ object MessageParser {
 
     /** Returns the code block and the index after the closing fence (or EOF). */
     private fun parseFence(lines: List<String>, start: Int): Pair<MessagePart.CodeBlock, Int> {
-        val marker = fenceMarker(lines[start])!!
-        val info = lines[start].trim().drop(marker.length).trim()
-        val language = info.takeIf { it.isNotEmpty() }
+        val opening = FENCE.matchEntire(lines[start])!!
+        val marker = opening.groupValues[1]
+        val language = opening.groupValues[2].takeIf { it.isNotBlank() }
         val body = mutableListOf<String>()
         var i = start + 1
-        while (i < lines.size) {
-            val candidate = fenceMarker(lines[i])
-            if (candidate != null && lines[i].trim().drop(candidate.length).isBlank()) break
+        while (i < lines.size && !lines[i].trimStart().startsWith(marker)) {
             body += lines[i]
             i++
         }
-        // content preserved byte-for-byte between the fences (joined with LF)
+        // content preserved byte-for-byte between the fences (joined with LF); an unclosed fence runs to the end
         return MessagePart.CodeBlock(language, body.joinToString("\n")) to (i + 1)
     }
 
@@ -174,9 +160,7 @@ object MessageParser {
                 isTopLevelItem(line) || line.startsWith(BLOCKQUOTE) ||
                 isTableStart(lines, i)
             ) {
-                // a numbered/bulleted item directly after a paragraph line
-                // continues the list only when the paragraph already was one —
-                // handled by the caller; here it ends the paragraph.
+                // a numbered/bulleted item directly after a paragraph line ends the paragraph: the list is its own block
                 break
             }
             body += line
@@ -185,42 +169,72 @@ object MessageParser {
         return MessagePart.Paragraph(body.joinToString("\n").trim()) to i
     }
 
-    /** Parses one list's nodes ([level] items plus their nested children, HQ2-05). */
-    private fun parseList(lines: List<String>, start: Int, bullet: Boolean, level: Int): Pair<List<MessagePart.ListNode>, Int> {
-        val items = mutableListOf<MessagePart.ListNode>()
+    /** One list item as the region was read, before the tree is built: its indentation, its kind and number, its text lines. */
+    private class ItemToken(val indent: Int, val numbered: Boolean, val number: Int, val lines: MutableList<String>)
+
+    /**
+     * Reads one list region from [start]: every item of the list, at every depth, and the indented lines that
+     * continue an item. The region ends at a line that is not part of the list: a paragraph, a dedented item, or,
+     * after a blank line, anything but an item of this list. A blank line between two items does not end it (a
+     * loose list is one list). Items of the other kind (a bullet after numbers) end it too, so each keeps its marker.
+     */
+    private fun readListRegion(lines: List<String>, start: Int): Pair<List<ItemToken>, Int> {
+        val base = indentLevel(lines[start])
+        val numbered = isNumberedItem(lines[start])
+        val items = mutableListOf<ItemToken>()
         var i = start
         while (i < lines.size) {
             val line = lines[i]
-            val lvl = indentLevel(line)
-            val item = if (bullet) isBulletItem(line) else isNumberedItem(line)
-            when {
-                item && lvl == level -> {
-                    // a deeper item directly under this one opens its children
-                    var j = i + 1
-                    val children = mutableListOf<MessagePart.ListNode>()
-                    while (j < lines.size) {
-                        val n = lines[j]
-                        val nlvl = indentLevel(n)
-                        val nItem = isBulletItem(n) || isNumberedItem(n)
-                        if (nItem && nlvl > level) {
-                            val (childNodes, next) = parseList(lines, j, bullet = isBulletItem(n), level = nlvl)
-                            children.addAll(childNodes)
-                            j = next
-                        } else break
-                    }
-                    items += MessagePart.ListNode(stripListMarker(line), children)
-                    i = j
+            if (line.isBlank()) {
+                var k = i
+                while (k < lines.size && lines[k].isBlank()) k++
+                if (k >= lines.size) return items to k
+                val next = lines[k]
+                val depth = indentLevel(next)
+                // a nested list may follow its item after a blank line, so any deeper item continues the region too
+                val continues = if (isListItem(next)) {
+                    depth > base || (depth == base && isNumberedItem(next) == numbered)
+                } else {
+                    depth > base && isListContinuation(next)
                 }
-                line.isBlank() || lvl <= level || !isListContinuation(line) -> break
-                else -> {
-                    // wrapped continuation of the previous item (indented text)
-                    val last = items.removeAt(items.lastIndex)
-                    items += last.copy(text = last.text + "\n" + line.trim())
+                if (!continues) break
+                i = k
+                continue
+            }
+            val depth = indentLevel(line)
+            when {
+                isListItem(line) && depth >= base -> {
+                    if (depth == base && isNumberedItem(line) != numbered) break
+                    items += ItemToken(depth, isNumberedItem(line), itemNumber(line), mutableListOf(stripListMarker(line)))
                     i++
                 }
+                depth > base && isListContinuation(line) && items.isNotEmpty() -> {
+                    // wrapped continuation of the previous item (indented text)
+                    items.last().lines += line.trim()
+                    i++
+                }
+                else -> break
             }
         }
         return items to i
+    }
+
+    /** Siblings at exactly [indent], from token [from]; each takes the deeper tokens that follow it as its children. */
+    private fun buildLevel(tokens: List<ItemToken>, from: Int, indent: Int): Pair<List<MessagePart.ListNode>, Int> {
+        val out = mutableListOf<MessagePart.ListNode>()
+        var i = from
+        while (i < tokens.size && tokens[i].indent == indent) {
+            val item = tokens[i]
+            i++
+            val children = mutableListOf<MessagePart.ListNode>()
+            while (i < tokens.size && tokens[i].indent > indent) {
+                val (nodes, next) = buildLevel(tokens, i, tokens[i].indent)
+                children += nodes
+                i = next
+            }
+            out += MessagePart.ListNode(item.lines.joinToString("\n"), children)
+        }
+        return out to i
     }
 
     private fun isListContinuation(line: String): Boolean =
@@ -256,7 +270,9 @@ object MessageParser {
             rows += splitRow(lines[i])
             i++
         }
-        return MessagePart.Table(normalizeRow(header, header.size), rows.map { normalizeRow(it, header.size) }) to i
+        // every row as wide as the widest one: a row with more cells than the header keeps them (the header grows)
+        val width = maxOf(header.size, rows.maxOfOrNull { it.size } ?: 0)
+        return MessagePart.Table(normalizeRow(header, width), rows.map { normalizeRow(it, width) }) to i
     }
 
     // ── table cell helpers ──────────────────────────────────────────────
@@ -269,9 +285,9 @@ object MessageParser {
         return t.split('|').map { it.trim() }
     }
 
-    /** Pads with "" / truncates so every row matches the header width. */
+    /** Pads with "" to [width]; a row never loses a cell. */
     internal fun normalizeRow(row: List<String>, width: Int): List<String> =
-        if (row.size >= width) row.take(width) else row + List(width - row.size) { "" }
+        if (row.size >= width) row else row + List(width - row.size) { "" }
 
     // ── input normalization ─────────────────────────────────────────────
 
@@ -283,4 +299,8 @@ object MessageParser {
     }
 
     private const val BLOCKQUOTE = ">"
+
+    // groups: 1 the fence itself (3 or more backticks or tildes), 2 its language tag. Up to three spaces of
+    // indentation, as the reply splitter always accepted.
+    private val FENCE = Regex("""^\s{0,3}(```+|~~~+)\s*([^\s`]*)?.*$""")
 }

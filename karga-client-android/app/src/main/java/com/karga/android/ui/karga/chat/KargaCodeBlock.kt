@@ -40,55 +40,6 @@ import com.karga.android.theme.KargaTokenColors
 import com.karga.android.theme.KargaTokenType
 import kotlinx.coroutines.delay
 
-/** One block of a reply as the chat draws it: prose (with its inline marks and tables), or fenced code. */
-internal sealed interface ReplyBlock {
-    data class Prose(val text: String) : ReplyBlock
-    data class Code(val language: String?, val code: String) : ReplyBlock
-}
-
-private val FENCE = Regex("""^\s{0,3}(```+|~~~+)\s*([^\s`]*)?.*$""")
-
-/**
- * A reply split the way it reads: paragraphs at blank lines, except inside a fenced block, which stays whole however
- * many blank lines it holds (a fence cut at a blank line used to show its halves as prose with the backticks typed).
- * An unclosed fence (a reply still streaming) runs to the end.
- */
-internal fun replyBlocks(text: String): List<ReplyBlock> {
-    val blocks = mutableListOf<ReplyBlock>()
-    val prose = StringBuilder()
-    fun flush() {
-        if (prose.isNotBlank()) blocks += ReplyBlock.Prose(prose.toString().trim('\n'))
-        prose.clear()
-    }
-    val lines = text.split('\n')
-    var i = 0
-    while (i < lines.size) {
-        val line = lines[i]
-        val fence = FENCE.matchEntire(line)
-        if (fence != null) {
-            flush()
-            val marker = fence.groupValues[1]
-            val language = fence.groupValues[2].takeIf { it.isNotBlank() }
-            val body = mutableListOf<String>()
-            i++
-            while (i < lines.size && !lines[i].trimStart().startsWith(marker)) {
-                body += lines[i]
-                i++
-            }
-            blocks += ReplyBlock.Code(language, body.joinToString("\n"))
-            i++ // the closing fence, when there is one
-            continue
-        }
-        if (line.isBlank()) flush() else prose.append(line).append('\n')
-        i++
-    }
-    flush()
-    return blocks
-}
-
-/** The paragraphs of a prose block, split at blank lines (the reply's own paragraphs). */
-internal fun ReplyBlock.Prose.paragraphs(): List<String> = text.split("\n\n").filter { it.isNotBlank() }
-
 /** The code with its syntax colours (the Figma code colour tokens), in the code style. */
 internal fun highlighted(code: String, language: String?): AnnotatedString = buildAnnotatedString {
     append(code)

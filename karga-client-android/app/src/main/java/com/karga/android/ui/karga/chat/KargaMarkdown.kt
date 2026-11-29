@@ -1,99 +1,35 @@
 package com.karga.android.ui.karga.chat
 
-import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.LinkAnnotation
-import androidx.compose.ui.text.TextLinkStyles
-import androidx.compose.ui.text.style.TextDecoration
-import androidx.compose.ui.text.withLink
 import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLinkStyles
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.withLink
 import androidx.compose.ui.text.withStyle
-import androidx.compose.ui.unit.dp
+import com.karga.android.domain.InlineMarkdown
+import com.karga.android.domain.InlineStyle
 import com.karga.android.theme.KargaMono
 import com.karga.android.theme.KargaTokenColors
-import com.karga.android.theme.KargaTokenType
-
-/** One inline piece of a reply: plain text, **bold**, `code`, or a link (`[text](url)` or a bare http(s) address). */
-internal sealed interface InlineSpan {
-    data class Plain(val text: String) : InlineSpan
-    data class Bold(val text: String) : InlineSpan
-    data class Code(val text: String) : InlineSpan
-    data class Link(val text: String, val url: String) : InlineSpan
-}
 
 /**
- * A pipe table from a reply: its header and its rows (padded to the header's width). A separator cell's colons
- * (`:---`, `---:`) are accepted and not kept: every column is drawn at its left edge (K73).
+ * A pipe table from a reply, as `domain/MessageParser` reads it: its header and its rows, every row as wide as the
+ * widest. A separator cell's colons (`:---`, `---:`) are accepted and not kept: every column is drawn at its left
+ * edge (K73).
  */
 internal data class MarkdownTable(val header: List<String>, val rows: List<List<String>>)
-
-private val SEPARATOR_CELL = Regex(":?-{3,}:?")
-// groups: 1-2 a markdown link's text and address, 3 bold, 4 code, 5 a bare address
-private val INLINE_MARK = Regex("""\[([^\]\n]+)\]\((https?://[^\s)]+)\)|\*\*(.+?)\*\*|`([^`]+)`|(https?://[^\s<>"'`]+)""")
 
 /** Characters that end a sentence rather than an address: "see https://x.org." links to https://x.org. */
 private const val ADDRESS_TAIL = ".,;:!?)]}'\""
 
-/**
- * Parses a paragraph as a GitHub-style pipe table: a header row, a separator row, then rows. Null when the paragraph is
- * not one, so it is drawn as text.
- */
-internal fun parseMarkdownTable(paragraph: String): MarkdownTable? {
-    val lines = paragraph.lines().map { it.trim() }.filter { it.isNotEmpty() }
-    if (lines.size < 2 || !lines.all { it.startsWith("|") && it.endsWith("|") }) return null
-    val separator = cells(lines[1])
-    if (separator.isEmpty() || !separator.all { SEPARATOR_CELL.matches(it) }) return null
-    val header = cells(lines[0])
-    if (header.size != separator.size) return null
-    val rows = lines.drop(2).map { row -> padded(cells(row), header.size) }
-    return MarkdownTable(header, rows)
-}
-
-private fun cells(line: String): List<String> =
-    line.trim().removePrefix("|").removeSuffix("|").split("|").map { it.trim() }
-
-/** A row cut or padded to the header's width, so every row lines up under its column. */
-private fun padded(row: List<String>, width: Int): List<String> = List(width) { row.getOrElse(it) { "" } }
-
-/** Splits inline markdown into plain, bold and code pieces. A marker without its closing mark stays as plain text. */
-internal fun inlineSpans(text: String): List<InlineSpan> {
-    val spans = mutableListOf<InlineSpan>()
-    var last = 0
-    for (match in INLINE_MARK.findAll(text)) {
-        if (match.range.first < last) continue
-        if (match.range.first > last) spans.add(InlineSpan.Plain(text.substring(last, match.range.first)))
-        var end = match.range.last + 1
-        val g = match.groups
-        when {
-            g[1] != null -> spans.add(InlineSpan.Link(g[1]!!.value, g[2]!!.value))
-            g[3] != null -> spans.add(InlineSpan.Bold(g[3]!!.value))
-            g[4] != null -> spans.add(InlineSpan.Code(g[4]!!.value))
-            else -> {
-                val address = g[5]!!.value.trimEnd { it in ADDRESS_TAIL }
-                end = match.range.first + address.length
-                spans.add(InlineSpan.Link(address, address))
-            }
-        }
-        last = end
-    }
-    if (last < text.length) spans.add(InlineSpan.Plain(text.substring(last)))
-    return spans
-}
+private val BARE_ADDRESS = Regex("""https?://[^\s<>"'`]+""")
 
 /**
  * A link in a reply or a message (Figma `text/link`, F34.01): coloured and underlined, so it stands out in a long reply
@@ -102,14 +38,25 @@ internal fun inlineSpans(text: String): List<InlineSpan> {
 internal val KargaLinkStyles: TextLinkStyles
     get() = TextLinkStyles(style = SpanStyle(color = KargaTokenColors.textLink, textDecoration = TextDecoration.Underline))
 
-/** The text with its bold and code spans styled and its links tappable. */
+/**
+ * The text of a reply paragraph with its inline marks drawn: **bold**, *italic*, ~~strike~~, `code` and links, as
+ * `domain/InlineMarkdown` reads them. Styles nest, so an address written inside bold is bold and still a link, and
+ * `code` keeps its look inside a link. Anything unmatched stays as typed.
+ */
 internal fun inlineAnnotated(text: String): AnnotatedString = buildAnnotatedString {
-    inlineSpans(text).forEach { span ->
-        when (span) {
-            is InlineSpan.Plain -> append(span.text)
-            is InlineSpan.Bold -> withStyle(SpanStyle(fontWeight = FontWeight.SemiBold)) { append(span.text) }
-            is InlineSpan.Code -> withStyle(SpanStyle(fontFamily = KargaMono)) { append(span.text) }
-            is InlineSpan.Link -> withLink(LinkAnnotation.Url(span.url, KargaLinkStyles)) { append(span.text) }
+    for (span in InlineMarkdown.parse(text)) {
+        val marks = span.styles
+        val style = SpanStyle(
+            fontWeight = if (InlineStyle.BOLD in marks) FontWeight.SemiBold else null,
+            fontFamily = if (InlineStyle.CODE in marks) KargaMono else null,
+            fontStyle = if (InlineStyle.ITALIC in marks) FontStyle.Italic else null,
+            textDecoration = if (InlineStyle.STRIKE in marks) TextDecoration.LineThrough else null,
+        )
+        val link = span.href?.let { LinkAnnotation.Url(it, KargaLinkStyles) }
+        when {
+            link != null -> withLink(link) { withStyle(style) { append(span.text) } }
+            marks.isEmpty() -> append(span.text)
+            else -> withStyle(style) { append(span.text) }
         }
     }
 }
@@ -127,11 +74,8 @@ internal fun linkAnnotated(text: String): AnnotatedString = buildAnnotatedString
     append(text.substring(last))
 }
 
-private val BARE_ADDRESS = Regex("""https?://[^\s<>"'`]+""")
-
-/** A reply paragraph: its inline marks styled and its links tappable, in the given text style. */
+/** A paragraph of a reply or of a list item: its inline marks styled and its links tappable, in the given text style. */
 @Composable
 internal fun KargaInlineText(text: String, style: TextStyle, modifier: Modifier = Modifier) {
     BasicText(inlineAnnotated(text), style = style, modifier = modifier)
 }
-

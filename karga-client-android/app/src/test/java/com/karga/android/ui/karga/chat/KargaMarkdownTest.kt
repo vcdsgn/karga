@@ -1,92 +1,85 @@
 package com.karga.android.ui.karga.chat
 
+import androidx.compose.ui.text.LinkAnnotation
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.text.font.FontWeight
+import com.karga.android.theme.KargaMono
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/** Reply markdown: pipe tables (F28.01) and inline bold and code. Plain text stays as it was. */
+/**
+ * Inline marks as the chat draws them. Reading the marks is `domain/InlineMarkdown`'s job (its own suite pins the
+ * grammar); these pin that the styles land on the text and that a link opens its address.
+ */
 class KargaMarkdownTest {
 
-    private val storage = """
-        | Server | Stored (GB) | Share |
-        |:---|---:|---:|
-        | Atlas | 480 | 40% |
-        | Orion | 360 | 30% |
-        | Lyra | 240 | 20% |
-    """.trimIndent()
+    private fun links(text: String) = inlineAnnotated(text).getLinkAnnotations(0, inlineAnnotated(text).length)
 
-    @Test
-    fun `a pipe table parses into its header and rows, whatever its separator's colons said`() {
-        val table = parseMarkdownTable(storage)
-        assertEquals(listOf("Server", "Stored (GB)", "Share"), table?.header)
-        assertEquals(listOf(listOf("Atlas", "480", "40%"), listOf("Orion", "360", "30%"), listOf("Lyra", "240", "20%")), table?.rows)
+    private fun address(text: String) = (links(text).single().item as LinkAnnotation.Url).url
+
+    private fun styled(text: String, mark: (SpanStyle) -> Boolean): List<String> {
+        val drawn = inlineAnnotated(text)
+        return drawn.spanStyles.filter { mark(it.item) }.map { drawn.text.substring(it.start, it.end) }
     }
 
     @Test
-    fun `a row with fewer cells is padded to the header width`() {
-        val table = parseMarkdownTable("| a | b |\n|---|---|\n| 1 |")
-        assertEquals(listOf(listOf("1", "")), table?.rows)
+    fun `bold and code are styled in a line of text`() {
+        val text = "Run `df -h` then **check** the disk."
+        assertEquals("Run df -h then check the disk.", inlineAnnotated(text).text)
+        assertEquals(listOf("df -h"), styled(text) { it.fontFamily == KargaMono })
+        assertEquals(listOf("check"), styled(text) { it.fontWeight == FontWeight.SemiBold })
+        assertEquals(0, links(text).size)
     }
 
     @Test
-    fun `text that is not a table is not parsed as one`() {
-        assertNull(parseMarkdownTable("Atlas holds the most backup data."))
-        assertNull(parseMarkdownTable("| only one row |"))
-        assertNull(parseMarkdownTable("| a | b |\n| not | a separator |"))
-    }
-
-    @Test
-    fun `bold and code are split out of a line of text`() {
-        assertEquals(
-            listOf(
-                InlineSpan.Plain("Run "),
-                InlineSpan.Code("df -h"),
-                InlineSpan.Plain(" then "),
-                InlineSpan.Bold("check"),
-                InlineSpan.Plain(" the disk."),
-            ),
-            inlineSpans("Run `df -h` then **check** the disk."),
-        )
+    fun `italics are drawn italic and lose their marks`() {
+        val text = "a *quiet* word"
+        assertEquals("a quiet word", inlineAnnotated(text).text)
+        assertEquals(listOf("quiet"), styled(text) { it.fontStyle == FontStyle.Italic })
     }
 
     @Test
     fun `an unclosed marker stays as plain text`() {
-        assertEquals(listOf(InlineSpan.Plain("a **b")), inlineSpans("a **b"))
+        val text = "a **b"
+        assertEquals(text, inlineAnnotated(text).text)
+        assertEquals(0, inlineAnnotated(text).spanStyles.size)
+    }
+
+    @Test
+    fun `a link inside bold is bold and still a link`() {
+        val text = "Details: **http://192.0.2.10:8903/report.html**"
+        assertEquals("Details: http://192.0.2.10:8903/report.html", inlineAnnotated(text).text)
+        assertEquals("http://192.0.2.10:8903/report.html", address(text))
+        assertEquals(listOf("http://192.0.2.10:8903/report.html"), styled(text) { it.fontWeight == FontWeight.SemiBold })
     }
 
     @Test
     fun `a bare address is a link and the full stop after it is not`() {
-        assertEquals(
-            listOf(
-                InlineSpan.Plain("The draft is at "),
-                InlineSpan.Link("http://100.64.0.25:8903/landing/", "http://100.64.0.25:8903/landing/"),
-                InlineSpan.Plain("."),
-            ),
-            inlineSpans("The draft is at http://100.64.0.25:8903/landing/."),
-        )
+        assertEquals("http://100.64.0.25:8903/landing/", address("The draft is at http://100.64.0.25:8903/landing/."))
     }
 
     @Test
     fun `a markdown link shows its text and opens its address`() {
-        assertEquals(
-            listOf(InlineSpan.Plain("Open "), InlineSpan.Link("the file", "https://www.figma.com/design/abc?node-id=1-2"), InlineSpan.Plain(" now")),
-            inlineSpans("Open [the file](https://www.figma.com/design/abc?node-id=1-2) now"),
-        )
+        val text = "Open [the file](https://www.figma.com/design/abc?node-id=1-2) now"
+        assertEquals("Open the file now", inlineAnnotated(text).text)
+        assertEquals("https://www.figma.com/design/abc?node-id=1-2", address(text))
     }
 
     @Test
     fun `an address inside code stays code`() {
-        assertEquals(listOf(InlineSpan.Code("curl https://x.org")), inlineSpans("`curl https://x.org`"))
+        val text = "`curl https://x.org`"
+        assertEquals("curl https://x.org", inlineAnnotated(text).text)
+        assertEquals(listOf("curl https://x.org"), styled(text) { it.fontFamily == KargaMono })
+        assertEquals(0, links(text).size)
     }
 
     @Test
     fun `addresses carry a link annotation, in replies and in typed messages`() {
-        val reply = inlineAnnotated("See https://x.org/a?b=1, then **go**.")
-        val links = reply.getLinkAnnotations(0, reply.length)
-        assertEquals(1, links.size)
-        assertEquals("https://x.org/a?b=1", (links.single().item as androidx.compose.ui.text.LinkAnnotation.Url).url)
+        assertEquals("https://x.org/a?b=1", address("See https://x.org/a?b=1, then **go**."))
         val typed = linkAnnotated("paste: https://www.figma.com/design/Jd2X/Karga?node-id=6-10 and **not bold**")
-        assertEquals("https://www.figma.com/design/Jd2X/Karga?node-id=6-10", (typed.getLinkAnnotations(0, typed.length).single().item as androidx.compose.ui.text.LinkAnnotation.Url).url)
-        assertEquals("a typed message keeps its asterisks", true, typed.text.contains("**not bold**"))
+        assertEquals("https://www.figma.com/design/Jd2X/Karga?node-id=6-10", (typed.getLinkAnnotations(0, typed.length).single().item as LinkAnnotation.Url).url)
+        assertTrue("a typed message keeps its asterisks", typed.text.contains("**not bold**"))
     }
 }

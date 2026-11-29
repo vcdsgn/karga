@@ -609,21 +609,8 @@ fun KargaAssistantMessage(
     Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         // a reply can be selected and copied in part (V, 2026-11-26: "links are not selectable")
         androidx.compose.foundation.text.selection.SelectionContainer {
-        Column(verticalArrangement = Arrangement.spacedBy(24.dp)) {
             // the paragraphs joined back are the reply as sent: a fenced block that held blank lines is whole again (F34)
-            replyBlocks(paragraphs.joinToString("\n\n")).forEach { block ->
-                when (block) {
-                    is ReplyBlock.Code -> KargaReplyCode(block.code, block.language)
-                    is ReplyBlock.Prose -> block.paragraphs().forEach { paragraph ->
-                        // a pipe table is drawn as the table style; any other paragraph is text, with **bold**, `code`
-                        // and links styled
-                        val table = parseMarkdownTable(paragraph)
-                        if (table != null) KargaMarkdownTable(table)
-                        else KargaInlineText(paragraph, KargaTokenType.body.copy(color = KargaTokenColors.textPrimary))
-                    }
-                }
-            }
-        }
+            KargaReplyParts(paragraphs.joinToString("\n\n"))
         }
         if (showActions) {
             Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {

@@ -3,6 +3,8 @@ package com.karga.android.ui.karga.chat
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.sp
+import com.karga.android.domain.MessageParser
+import com.karga.android.domain.MessagePart
 import com.karga.android.theme.KargaTokenColors
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -89,7 +91,7 @@ class TableLayoutTest {
 
     @Test
     fun `a separator row's colons are accepted and kept out of the table`() {
-        val table = parseMarkdownTable("| Drive | Size |\n|:---|---:|\n| sda | 512 GB |")!!
+        val table = MessageParser.parse("| Drive | Size |\n|:---|---:|\n| sda | 512 GB |").single() as MessagePart.Table
         assertEquals(listOf("Drive", "Size"), table.header)
         assertEquals(listOf(listOf("sda", "512 GB")), table.rows)
     }

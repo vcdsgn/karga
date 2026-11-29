@@ -205,11 +205,19 @@ class MessageParserTest {
     }
 
     @Test
-    fun `ragged rows pad and truncate to the header width`() {
+    fun `ragged rows are padded to the widest row and no cell is dropped`() {
         val parts = parse("| a | b | c |\n|---|---|---|\n| only-one ||| extra | x |")
         val table = parts.single() as MessagePart.Table
-        assertEquals(3, table.rows[0].size)
-        assertEquals(listOf("only-one", "", ""), table.rows[0])
+        assertEquals(listOf("a", "b", "c", "", ""), table.header)
+        assertEquals(5, table.rows[0].size)
+        assertEquals(listOf("only-one", "", "", "extra", "x"), table.rows[0])
+    }
+
+    @Test
+    fun `a short row is padded to the header width`() {
+        val parts = parse("| a | b | c |\n|---|---|---|\n| only-one |")
+        val table = parts.single() as MessagePart.Table
+        assertEquals(listOf("only-one", "", ""), table.rows.single())
     }
 
     @Test
@@ -308,5 +316,103 @@ class MessageParserTest {
     fun `empty and blank inputs parse to nothing`() {
         assertEquals(emptyList<MessagePart>(), parse(""))
         assertEquals(emptyList<MessagePart>(), parse("\n\n  \n"))
+    }
+
+    // ── what the chat screen needs from the parser (KARGA #3) ───────────
+    //
+    // The chat screen used to split a reply with two helpers of its own, and tuned them on real replies. Those rules
+    // live here now, pinned by the cases below.
+
+    @Test
+    fun `a loose list is one list, a blank line between two items does not end it`() {
+        assertEquals(
+            listOf(
+                MessagePart.BulletList(listOf(MessagePart.ListNode("first"), MessagePart.ListNode("second"))),
+                MessagePart.Paragraph("After."),
+            ),
+            parse("- first\n\n- second\n\nAfter."),
+        )
+    }
+
+    @Test
+    fun `a nested list may follow its item after a blank line`() {
+        assertEquals(
+            listOf(
+                MessagePart.BulletList(
+                    listOf(
+                        MessagePart.ListNode(
+                            "parent",
+                            listOf(MessagePart.ListNode("child"), MessagePart.ListNode("sibling")),
+                        ),
+                    ),
+                ),
+            ),
+            parse("- parent\n\n  - child\n  - sibling"),
+        )
+    }
+
+    @Test
+    fun `a four-backtick fence closes only at four backticks, so it can hold a three-backtick block`() {
+        assertEquals(
+            listOf(MessagePart.CodeBlock(null, "```\ninner\n```")),
+            parse("````\n```\ninner\n```\n````"),
+        )
+    }
+
+    @Test
+    fun `a fenced block keeps its blank lines as one block, between two paragraphs`() {
+        assertEquals(
+            listOf(
+                MessagePart.Paragraph("Intro:"),
+                MessagePart.CodeBlock("text", "line 1\n\nline 3"),
+                MessagePart.Paragraph("Outro."),
+            ),
+            parse("Intro:\n\n```text\nline 1\n\nline 3\n```\n\nOutro."),
+        )
+    }
+
+    @Test
+    fun `an unclosed fence runs to the end and an untagged one has no language`() {
+        assertEquals(listOf(MessagePart.CodeBlock("bash", "echo hi")), parse("```bash\necho hi"))
+        assertEquals(listOf(MessagePart.CodeBlock(null, "plain")), parse("```\nplain"))
+    }
+
+    @Test
+    fun `a fence may be indented and keeps its lines as typed`() {
+        assertEquals(listOf(MessagePart.CodeBlock(null, "  code")), parse("  ```\n  code\n  ```"))
+    }
+
+    @Test
+    fun `a pipe in prose is not a table`() {
+        assertEquals(listOf(MessagePart.Paragraph("a | b\nplain text")), parse("a | b\nplain text"))
+    }
+
+    @Test
+    fun `dashes with spaces between them are a rule too`() {
+        assertEquals(
+            listOf(MessagePart.Paragraph("above"), MessagePart.HorizontalRule, MessagePart.Paragraph("below")),
+            parse("above\n\n- - -\n\nbelow"),
+        )
+    }
+
+    @Test
+    fun `a numbered list keeps the number its first item was typed with`() {
+        // a reply is cut at each tool call and each piece is drawn on its own: the list that resumes keeps its numbers
+        assertEquals(
+            listOf(MessagePart.NumberedList(listOf(MessagePart.ListNode("one"), MessagePart.ListNode("two")))),
+            parse("1. one\n2. two"),
+        )
+        assertEquals(
+            listOf(MessagePart.NumberedList(listOf(MessagePart.ListNode("three")), start = 3)),
+            parse("3. three"),
+        )
+        assertEquals(
+            listOf(MessagePart.NumberedList(listOf(MessagePart.ListNode("five")), start = 5)),
+            parse("5) five"),
+        )
+        // a list that goes on after a paragraph keeps its numbers too
+        val parts = parse("1. one\n\nIn between.\n\n2. two")
+        assertEquals(1, (parts[0] as MessagePart.NumberedList).start)
+        assertEquals(2, (parts[2] as MessagePart.NumberedList).start)
     }
 }

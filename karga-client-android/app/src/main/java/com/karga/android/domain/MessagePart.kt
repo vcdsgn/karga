@@ -28,12 +28,16 @@ sealed interface MessagePart {
 
     data class BulletList(val items: List<ListNode>) : MessagePart
 
-    data class NumberedList(val items: List<ListNode>) : MessagePart
+    /**
+     * Numbered list. [start] is the number its first item was typed with: a reply is cut at each tool call and each
+     * piece is drawn on its own, so a list that resumes as `3.` keeps its number instead of starting over.
+     */
+    data class NumberedList(val items: List<ListNode>, val start: Int = 1) : MessagePart
 
     /** Fenced code; [language] may be null. Content keeps its exact bytes. */
     data class CodeBlock(val language: String?, val code: String) : MessagePart
 
-    /** Pipe table; every row normalized to the header's width. */
+    /** Pipe table; every row padded to the widest row's width, so no cell is dropped. */
     data class Table(val header: List<String>, val rows: List<List<String>>) : MessagePart
 
     /** `>` block; interior line breaks preserved. */
