@@ -35,6 +35,7 @@ import com.karga.android.ui.chat.ContextCompressed
 import com.karga.android.ui.chat.ContextUsage
 import com.karga.android.ui.chat.ModelChoices
 import com.karga.android.ui.chat.ModelSwitch
+import com.karga.android.ui.chat.SettingResult
 import com.karga.android.ui.chat.SteerResult
 import com.karga.android.ui.chat.transcriptTurns
 import com.karga.android.ui.chat.ChatBranchResult
@@ -477,6 +478,31 @@ internal class GatewayChatPort(
         live
     }
 
+    /** The client when its socket is up right now, or null at once — where [awaitOnline] would wait [HISTORY_WAIT_MS]. */
+    private fun onlineNow(): GatewayClient? = clients.value?.takeIf { it.status.value is TransportStatus.Online }
+
+    /**
+     * One setting change (the reasoning switch, the effort pick), answered as what the server did with it. Hermes'
+     * refusal is a refusal. No socket, a lost reply, a dropped connection: unconfirmed — the frame may have landed, so
+     * nothing is claimed, the switch stays where it was put, and the chat sends it again when the connection is back.
+     * A socket that is not up is unconfirmed at once: a toggle held for [HISTORY_WAIT_MS] to learn that reads as frozen.
+     */
+    private suspend fun settingChange(what: String, send: suspend (GatewayClient) -> GatewayFrame.Response): SettingResult {
+        val client = onlineNow() ?: return SettingResult.Unconfirmed
+        return try {
+            send(client).resultAs(kotlinx.serialization.json.JsonElement.serializer())
+            SettingResult.Taken
+        } catch (refused: RpcException) {
+            android.util.Log.w(TAG, "$what: Hermes refused: ${refused.code} ${refused.message}")
+            SettingResult.Refused
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            android.util.Log.w(TAG, "$what: unconfirmed: ${failure.javaClass.simpleName}")
+            SettingResult.Unconfirmed
+        }
+    }
+
     /** A Hermes setting, read only (Settings, F24). Null when it cannot be read. */
     /** Stages a file or photo for the next prompt in this chat (F19). An image has no text reference; a file has one. */
     override suspend fun attach(name: String, mime: String, bytes: ByteArray): AttachedRef? {
@@ -577,9 +603,9 @@ internal class GatewayChatPort(
     override suspend fun setDefaultModel(model: String, providerSlug: String, effort: String?, confirm: Boolean): ModelSwitch? =
         modelSwitch(model, com.karga.android.domain.ModelPicker.defaultSwitchValue(model, providerSlug, effort), confirm)
 
-    /** One `config.set model` for the chat's session, and the server's answer: taken, held until the reply ends, or guarded. */
+    /** One `config.set model` for the chat's session, and the server's answer: taken, held until the reply ends, guarded, or unconfirmed. */
     private suspend fun modelSwitch(model: String, value: String, confirm: Boolean): ModelSwitch? {
-        val client = awaitOnline() ?: return null
+        val client = awaitOnline() ?: return ModelSwitch.Unconfirmed
         return try {
             val sessionId = sessionFor(client)
             val result = client.request("config.set", buildJsonObject {
@@ -596,11 +622,15 @@ internal class GatewayChatPort(
                     deferred = result.deferred == true,
                 )
             }
+        } catch (refused: RpcException) {
+            android.util.Log.w(TAG, "modelSwitch: Hermes refused: ${refused.code} ${refused.message}")
+            null
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (failure: Exception) {
-            android.util.Log.w(TAG, "modelSwitch: failed: ${failure.javaClass.simpleName}")
-            null
+            // no socket or a lost reply: the switch may have landed, so it is not reported as a refusal
+            android.util.Log.w(TAG, "modelSwitch: unconfirmed: ${failure.javaClass.simpleName}")
+            ModelSwitch.Unconfirmed
         }
     }
 
@@ -639,37 +669,31 @@ internal class GatewayChatPort(
     private fun reasoningValue(result: kotlinx.serialization.json.JsonElement?): String? =
         result?.jsonObject?.get("value")?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
 
-    /** Sets this chat's reasoning effort (config.set reasoning, session-scoped). False when the server refused it. */
-    override suspend fun setReasoningEffort(effort: String): Boolean {
-        val client = awaitOnline() ?: return false
-        return try {
-            val sessionId = sessionFor(client)
-            client.request("config.set", buildJsonObject {
-                put("key", "reasoning")
-                put("session_id", sessionId)
-                put("value", effort)
-            }).resultAs(kotlinx.serialization.json.JsonElement.serializer())
-            true
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (failure: Exception) {
-            android.util.Log.w(TAG, "setReasoningEffort: failed: ${failure.javaClass.simpleName}")
-            false
-        }
+    /** Sets this chat's reasoning effort (config.set reasoning, session-scoped): what the server did with it. */
+    override suspend fun setReasoningEffort(effort: String): SettingResult = settingChange("setReasoningEffort") { client ->
+        val sessionId = sessionFor(client)
+        client.request("config.set", buildJsonObject {
+            put("key", "reasoning")
+            put("session_id", sessionId)
+            put("value", effort)
+        })
     }
 
     override suspend fun mediaSessionId(): String? = sessions.own()?.let { it.storedSessionId ?: it.runtimeSessionId }
 
     /**
      * Hermes only streams reasoning to clients when `display.show_reasoning` is on (agent_callbacks
-     * `_emit_reasoning_delta`); a phone-only switch could not show what never arrives. Read from the full config.
+     * `_emit_reasoning_delta`); a phone-only switch could not show what never arrives. Read from the full config, with
+     * Hermes' own fallback when the key is absent (agent_factory `_load_show_reasoning`: on, not off).
+     * Null when it cannot be read; an answer without a config is not a setting.
      */
     override suspend fun showReasoning(): Boolean? {
         val client = awaitOnline() ?: return null
         return try {
             val config = client.request("config.get", buildJsonObject { put("key", "full") }).frame.result?.jsonObject
-            config?.get("config")?.jsonObject?.get("display")?.jsonObject?.get("show_reasoning")
-                ?.jsonPrimitive?.contentOrNull?.toBooleanStrictOrNull() ?: false
+                ?.get("config")?.jsonObject ?: return null
+            config["display"]?.jsonObject?.get("show_reasoning")
+                ?.jsonPrimitive?.contentOrNull?.toBooleanStrictOrNull() ?: true
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (failure: Exception) {
@@ -679,21 +703,12 @@ internal class GatewayChatPort(
     }
 
     /** `config.set reasoning show|hide`, as Hermes Desktop's /reasoning does; this chat follows at once. */
-    override suspend fun setShowReasoning(show: Boolean): Boolean {
-        val client = awaitOnline() ?: return false
-        return try {
-            client.request("config.set", buildJsonObject {
-                put("key", "reasoning")
-                put("value", if (show) "show" else "hide")
-                sessions.own()?.runtimeSessionId?.let { put("session_id", it) }
-            }).resultAs(kotlinx.serialization.json.JsonElement.serializer())
-            true
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (failure: Exception) {
-            android.util.Log.w(TAG, "setShowReasoning: failed: ${failure.javaClass.simpleName}")
-            false
-        }
+    override suspend fun setShowReasoning(show: Boolean): SettingResult = settingChange("setShowReasoning") { client ->
+        client.request("config.set", buildJsonObject {
+            put("key", "reasoning")
+            put("value", if (show) "show" else "hide")
+            sessions.own()?.runtimeSessionId?.let { put("session_id", it) }
+        })
     }
 
     /** The context counters for this chat (F21, session.usage). Null when they cannot be read; nothing is guessed. */

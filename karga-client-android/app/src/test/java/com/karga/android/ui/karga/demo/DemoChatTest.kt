@@ -17,6 +17,7 @@ import com.karga.android.ui.chat.ConnectionNote
 import com.karga.android.ui.chat.ContextUsage
 import com.karga.android.ui.chat.PromptSource
 import com.karga.android.ui.chat.ScheduleVerdict
+import com.karga.android.ui.chat.SettingResult
 import com.karga.android.ui.chat.SteerResult
 import com.karga.android.ui.chat.ToolCall
 import com.karga.android.ui.chat.TurnApprovalAnswer
@@ -228,8 +229,8 @@ class DemoChatTest {
         assertNull(port.attach("notes.txt", "text/plain", byteArrayOf(1)))
         assertNull(port.switchModel("other", "provider", "high"))
         assertNull(port.setDefaultModel("other", "provider"))
-        assertEquals(false, port.setReasoningEffort("low"))
-        assertEquals(false, port.setShowReasoning(false))
+        assertEquals(SettingResult.Refused, port.setReasoningEffort("low"))
+        assertEquals(SettingResult.Refused, port.setShowReasoning(false))
         assertNull(port.compressContext())
         assertNull(port.runCommand("/goal pause"))
         assertEquals(false, port.setAutomationPaused("job", true))

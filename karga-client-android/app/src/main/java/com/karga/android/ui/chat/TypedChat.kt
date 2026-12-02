@@ -63,6 +63,28 @@ internal sealed interface ModelSwitch {
 
     /** The server asks first (a model with unusually high known pricing). The app shows the server's text and does not switch. */
     data class NeedsConfirmation(val message: String) : ModelSwitch
+
+    /**
+     * No answer: the socket was not there, or the reply was lost. The switch may have landed, so nothing is claimed
+     * (not a refusal either); the chat reads the server again when the connection is back.
+     */
+    data object Unconfirmed : ModelSwitch
+}
+
+/**
+ * The server's answer to a setting change (the reasoning switch, the effort pick). A refusal is a refusal; a reply
+ * that did not come is [Unconfirmed], never a refusal: the frame may have landed, so the switch stays where it was
+ * put and the setting is sent again and read back when the connection is back.
+ */
+internal sealed interface SettingResult {
+    /** The server took it. */
+    data object Taken : SettingResult
+
+    /** The server refused it. */
+    data object Refused : SettingResult
+
+    /** No answer (no socket, a lost reply, a dropped connection). */
+    data object Unconfirmed : SettingResult
 }
 
 /** One scheduled job the server lists for automations (F22): its schedule, its last and next run, and whether it is held. */
@@ -248,8 +270,8 @@ internal fun interface TypedChatPort {
     /** The reasoning effort this chat uses (F18.02), as the server names it. Null when unknown. */
     suspend fun reasoningEffort(): String? = null
 
-    /** Sets this chat's reasoning effort (F18.02). False when the server did not take it. */
-    suspend fun setReasoningEffort(effort: String): Boolean = false
+    /** Sets this chat's reasoning effort (F18.02): what the server did with it. */
+    suspend fun setReasoningEffort(effort: String): SettingResult = SettingResult.Refused
 
     /** The stored session the open chat's `MEDIA:` files are claimed under (karga-core media relay). */
     suspend fun mediaSessionId(): String? = null
@@ -257,8 +279,8 @@ internal fun interface TypedChatPort {
     /** Hermes' `display.show_reasoning`: whether reasoning is streamed to clients at all. Null when unknown. */
     suspend fun showReasoning(): Boolean? = null
 
-    /** Turns reasoning streaming on or off on the server (`/reasoning show|hide`). False when refused. */
-    suspend fun setShowReasoning(show: Boolean): Boolean = false
+    /** Turns reasoning streaming on or off on the server (`/reasoning show|hide`): what the server did with it. */
+    suspend fun setShowReasoning(show: Boolean): SettingResult = SettingResult.Refused
 
     /** Compresses the older turns of an idle chat (F21.03). Null when it was not compressed. */
     suspend fun compressContext(): ContextCompressed? = null
@@ -1052,13 +1074,13 @@ internal open class TypedChatController(
     suspend fun reasoningEffort(): String? = port.reasoningEffort()
 
     /** Sets this chat's reasoning effort (F18.02). */
-    open suspend fun setReasoningEffort(effort: String): Boolean = port.setReasoningEffort(effort)
+    open suspend fun setReasoningEffort(effort: String): SettingResult = port.setReasoningEffort(effort)
 
     suspend fun showReasoning(): Boolean? = port.showReasoning()
 
     suspend fun mediaSessionId(): String? = port.mediaSessionId()
 
-    open suspend fun setShowReasoning(show: Boolean): Boolean = port.setShowReasoning(show)
+    open suspend fun setShowReasoning(show: Boolean): SettingResult = port.setShowReasoning(show)
 
     /** Compresses the older turns of an idle chat (F21.03). */
     open suspend fun compressContext(): ContextCompressed? = port.compressContext()

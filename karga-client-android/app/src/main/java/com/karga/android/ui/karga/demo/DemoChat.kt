@@ -10,6 +10,7 @@ import com.karga.android.ui.chat.ChatExportResult
 import com.karga.android.ui.chat.ChatPinResult
 import com.karga.android.ui.chat.ChatRenameResult
 import com.karga.android.ui.chat.ChatSummary
+import com.karga.android.ui.chat.SettingResult
 import com.karga.android.ui.chat.ContextCompressed
 import com.karga.android.ui.chat.ContextUsage
 import com.karga.android.ui.chat.ModelSwitch
@@ -167,9 +168,9 @@ internal class DemoChatPort(private val ask: () -> Unit) : TypedChatPort {
 
     override suspend fun setDefaultModel(model: String, providerSlug: String, effort: String?, confirm: Boolean): ModelSwitch? = refused(null)
 
-    override suspend fun setReasoningEffort(effort: String): Boolean = refused(false)
+    override suspend fun setReasoningEffort(effort: String): SettingResult = refused(SettingResult.Refused)
 
-    override suspend fun setShowReasoning(show: Boolean): Boolean = refused(false)
+    override suspend fun setShowReasoning(show: Boolean): SettingResult = refused(SettingResult.Refused)
 
     override suspend fun compressContext(): ContextCompressed? = refused(null)
 
@@ -238,9 +239,9 @@ internal class DemoChatController(
 
     override suspend fun setDefaultModel(model: String, providerSlug: String, effort: String?, confirm: Boolean): ModelSwitch? = refused(null)
 
-    override suspend fun setReasoningEffort(effort: String): Boolean = refused(false)
+    override suspend fun setReasoningEffort(effort: String): SettingResult = refused(SettingResult.Refused)
 
-    override suspend fun setShowReasoning(show: Boolean): Boolean = refused(false)
+    override suspend fun setShowReasoning(show: Boolean): SettingResult = refused(SettingResult.Refused)
 
     override suspend fun compressContext(): ContextCompressed? = refused(null)
 

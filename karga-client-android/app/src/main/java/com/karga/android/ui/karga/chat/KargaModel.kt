@@ -11,6 +11,7 @@ import com.karga.android.domain.ModelOptions
 import com.karga.android.ui.chat.ModelChoiceProvider
 import com.karga.android.ui.chat.ModelChoiceRow
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -53,9 +54,11 @@ enum class KargaEffort(val label: String) {
     }
 }
 
-/** Where the app keeps its own chat settings (not Hermes' global display setting). */
+/** Where the app keeps its own chat settings (the reasoning switch's intent among them; Hermes' display setting itself stays on the server). */
 internal const val KARGA_CHAT_PREFS = "karga_chat"
 internal const val KARGA_SHOW_REASONING_KEY = "show_reasoning"
+/** True while a tapped [KARGA_SHOW_REASONING_KEY] got no answer from Hermes: sent again when the connection is back. */
+internal const val KARGA_SHOW_REASONING_PENDING_KEY = "show_reasoning_pending"
 
 /** Copy for the model sheet (Figma F18.02–F18.03). Quoted strings are verbatim from the frames. */
 internal object KargaModelCopy {
@@ -246,7 +249,8 @@ fun KargaModelSheet(
                 }
             }
             if (reasoningSwitch) Row(
-                Modifier.fillMaxWidth().height(56.dp).clickable(role = Role.Switch, onClick = onToggleReasoning).padding(horizontal = 4.dp),
+                // toggleable, not clickable: the row's state (on, off) is what TalkBack reads and what the tests hold it to
+                Modifier.fillMaxWidth().height(56.dp).toggleable(value = showReasoning, role = Role.Switch, onValueChange = { onToggleReasoning() }).padding(horizontal = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 BasicText(KargaModelCopy.SHOW_REASONING, style = KargaTokenType.body.copy(color = KargaTokenColors.textPrimary), modifier = Modifier.weight(1f))

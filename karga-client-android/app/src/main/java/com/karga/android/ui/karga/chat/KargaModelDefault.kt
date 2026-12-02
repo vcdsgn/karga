@@ -101,7 +101,8 @@ internal fun KargaDefaultModelSheet(
                 }
                 is ModelSwitch.NeedsConfirmation ->
                     if (result.message.isBlank()) onToast(KargaModelCopy.DEFAULT_FAILED) else guard = GuardAsk(target, level, result.message)
-                null -> onToast(KargaModelCopy.DEFAULT_FAILED)
+                // unconfirmed keeps the default sheet's word: a default is read again when the sheet opens
+                ModelSwitch.Unconfirmed, null -> onToast(KargaModelCopy.DEFAULT_FAILED)
             }
         }
     }
