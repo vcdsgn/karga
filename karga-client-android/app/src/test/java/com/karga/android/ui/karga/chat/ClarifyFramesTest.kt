@@ -4,8 +4,10 @@ import android.graphics.Bitmap
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.assertHeightIsEqualTo
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.captureToImage
+import androidx.compose.ui.test.getBoundsInRoot
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
@@ -13,6 +15,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.unit.dp
 import com.karga.android.debug.CLARIFY_ANSWER
 import com.karga.android.debug.CLARIFY_OPTIONS
 import com.karga.android.debug.CLARIFY_QUESTION
@@ -21,6 +24,7 @@ import com.karga.android.debug.ClarifyFrame
 import com.karga.android.debug.FrameHostActivity
 import java.io.File
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -138,6 +142,37 @@ class ClarifyFramesTest {
         assertEquals(CLARIFY_ANSWER, other.value)
         compose.onNodeWithText("Confirm and continue").performClick()
         assertEquals(1, confirmed)
+    }
+
+    @Test
+    fun `a long option grows its row instead of running into the next one`() {
+        // V, 2026-12-02: a choice that ran past one line was drawn over the next one, every row held at 56 dp
+        val long = "Everything I can do from here: the sent picture's pill when a chat is reopened, the setup banner " +
+            "pushed off a 24-row terminal, and the installer on clean machines; then comment on and close all six issues"
+        val short = "Keep the last 30 daily"
+        val selection = mutableStateOf<KargaClarifySelection?>(null)
+        compose.setContent {
+            KargaClarifyCard(
+                question = CLARIFY_QUESTION,
+                options = listOf(long, short),
+                selection = selection.value,
+                otherText = "",
+                onSelect = { selection.value = it },
+                onOtherText = {},
+                onSkip = {},
+                onConfirm = {},
+            )
+        }
+        val grown = compose.onNodeWithText(long).getBoundsInRoot()
+        val next = compose.onNodeWithText(short).getBoundsInRoot()
+        val grownHeight = grown.bottom - grown.top
+        // 16 dp of air, two or more lines of 24, 16 dp of air: the frame's one-line geometry, one line taller
+        assertTrue("a wrapped option grows its row ($grownHeight)", grownHeight >= 80.dp)
+        assertTrue("the next option starts below the grown row (${next.top} < ${grown.bottom})", next.top >= grown.bottom)
+        compose.onNodeWithText(short).assertHeightIsEqualTo(56.dp)
+        compose.onNodeWithText(long).performClick()
+        assertEquals(KargaClarifySelection.Option(0), selection.value)
+        save("F12.01-clarify-long-option")
     }
 }
 

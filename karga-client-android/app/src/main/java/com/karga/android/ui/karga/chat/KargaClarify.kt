@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -140,15 +141,19 @@ fun KargaClarifyAnswered(
     }
 }
 
-/** One offered answer: 56 dp, the title, and a 22 dp ring that fills when chosen (Figma `Option`, `Trailing`). */
+/**
+ * One offered answer: at least 56 dp, the title, and a 22 dp ring that fills when chosen (Figma `Option`, `Trailing`).
+ * The frame draws one line with 16 dp of air above and below it (16 + 24 + 16 = 56). A title too long for the row wraps
+ * and the row grows with it, a line at a time, instead of spilling into the next option (V, 2026-12-02).
+ */
 @Composable
 private fun OptionRow(title: String, selected: Boolean, onClick: () -> Unit) {
     Row(
         Modifier
             .fillMaxWidth()
-            .height(56.dp)
+            .heightIn(min = 56.dp)
             .clickable(role = Role.RadioButton, onClick = onClick)
-            .padding(horizontal = 16.dp),
+            .padding(horizontal = 16.dp, vertical = 16.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(14.dp),
     ) {
