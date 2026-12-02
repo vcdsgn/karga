@@ -73,6 +73,8 @@ internal fun KargaDefaultModelSheet(
     var showProviders by remember { mutableStateOf(false) }
     var provider by remember { mutableStateOf<String?>(null) }
     var saving by remember { mutableStateOf<String?>(null) }
+    // K74: an effort pick on its way; its segment spins until the write answers, as in the chat's sheet
+    var savingEffort by remember { mutableStateOf<String?>(null) }
     var guard by remember { mutableStateOf<GuardAsk?>(null) }
     LaunchedEffect(Unit) {
         model = chat.defaultModel()
@@ -86,12 +88,14 @@ internal fun KargaDefaultModelSheet(
         menu?.rows?.firstOrNull { it.model == name }?.let { KargaRecentModel(name, it.providerSlug, it.providerName) }
             ?: KargaModelMenu.recents(prefs).firstOrNull { it.name == name }
     }
-    fun write(target: KargaRecentModel, level: String?, confirm: Boolean) {
+    fun write(target: KargaRecentModel, level: String?, confirm: Boolean, effortPick: Boolean = false) {
         if (saving != null && !confirm) return
         saving = target.name
+        if (effortPick) savingEffort = level
         scope.launch {
             val result = chat.setDefaultModel(target.name, target.providerSlug, level, confirm)
             saving = null
+            savingEffort = null
             when (result) {
                 is ModelSwitch.Switched -> {
                     model = target.name
@@ -136,7 +140,8 @@ internal fun KargaDefaultModelSheet(
             showProviders = showProviders,
             onShowProviders = { showProviders = it },
             onSelect = { row -> opened?.let { write(KargaRecentModel(row.name, it.slug, it.name), effort, confirm = false) } },
-            onEffort = { level -> current?.takeIf { it.providerSlug.isNotBlank() }?.let { write(it, level.wire, confirm = false) } },
+            onEffort = { level -> current?.takeIf { it.providerSlug.isNotBlank() }?.let { write(it, level.wire, confirm = false, effortPick = true) } },
+            effortPending = KargaEffort.fromWire(savingEffort),
             onClose = { onOpen(false) },
             notice = modelsNoticeFor(loading, failed, if (opened == null) providers.size else models.size),
         )

@@ -4,7 +4,15 @@ import android.content.Context
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.assertIsOn
+import androidx.compose.ui.test.assertIsNotSelected
+import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isSelected
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.test.core.app.ApplicationProvider
@@ -47,7 +55,11 @@ import org.robolectric.annotation.Config
  * server confirms it. A toggle that got no answer used to wait up to 15 s for the socket and 30 s for the reply, then
  * snap back and say Hermes had not changed the display — even when it had. Now: no answer keeps the switch where it
  * was put, says nothing, and is sent again when the connection is back; only a refusal puts it back; a read that
- * began before a tap cannot overwrite it. The effort pick in the same sheet follows the same rule.
+ * began before a tap cannot overwrite it.
+ *
+ * The effort pick in the same sheet (K74, V 2026-12-02) goes its own way: Hermes' own `/reasoning`, scoped to the chat,
+ * never a model switch; the sheet stays open and the segment settles on the answer; a refusal is said in the sheet;
+ * a lost answer is never replayed. A model pick carries the chat's level over.
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], application = android.app.Application::class, qualifiers = "w412dp-h915dp-xxxhdpi")
@@ -68,7 +80,16 @@ class ReasoningSwitchReconcileTest {
         val sets = mutableListOf<Boolean>()
         var answer: () -> SettingResult = { SettingResult.Taken }
         val switches = mutableListOf<String>()
-        var switchAnswer: () -> ModelSwitch? = { ModelSwitch.Switched(MODEL, deferred = false) }
+        var switchAnswer: (String) -> ModelSwitch? = { ModelSwitch.Switched(it, deferred = false) }
+
+        /** The chat's reasoning level as Hermes holds it (K74); a pick Hermes takes writes it, as Hermes does. */
+        var level: String? = "medium"
+        var levelFails = false
+        val effortSets = mutableListOf<String>()
+        var effortAnswer: () -> SettingResult = { SettingResult.Taken }
+        var effortReads = 0
+        /** An effort read waits here when set, and answers the value it saw when it began. */
+        var effortGate: CompletableDeferred<Unit>? = null
 
         override fun send(text: String) = emptyFlow<TypedChatUpdate>()
         override suspend fun chats() = emptyList<ChatSummary>()
@@ -81,14 +102,26 @@ class ReasoningSwitchReconcileTest {
             if (result == SettingResult.Taken) server = show
             return result
         }
+        override suspend fun reasoningEffort(): String? {
+            effortReads++
+            val seen = level
+            effortGate?.await()
+            return if (levelFails) null else seen
+        }
+        override suspend fun setReasoningEffort(effort: String): SettingResult {
+            effortSets += effort
+            val result = effortAnswer()
+            if (result == SettingResult.Taken) level = effort
+            return result
+        }
         override suspend fun modelChoices() = ModelChoices(
             current = MODEL, provider = SLUG,
-            rows = listOf(ModelChoiceRow(MODEL, SLUG, PROVIDER)),
-            providers = listOf(ModelChoiceProvider(SLUG, PROVIDER, listOf(MODEL), isCurrent = true)),
+            rows = listOf(ModelChoiceRow(MODEL, SLUG, PROVIDER), ModelChoiceRow(OTHER, SLUG, PROVIDER)),
+            providers = listOf(ModelChoiceProvider(SLUG, PROVIDER, listOf(MODEL, OTHER), isCurrent = true)),
         )
         override suspend fun switchModel(model: String, providerSlug: String, effort: String?, confirm: Boolean): ModelSwitch? {
             switches += "$model/$effort"
-            return switchAnswer()
+            return switchAnswer(model)
         }
     }
 
@@ -112,7 +145,15 @@ class ReasoningSwitchReconcileTest {
         port.note.value = ConnectionNote.Online
         compose.waitForIdle()
     }
-    private fun line(level: String) = compose.onNodeWithText(KargaModelCopy.effortSetLine(level))
+    private fun segment(level: String) = compose.onNodeWithText(level)
+    private fun awaitSegment(level: String) = compose.waitUntil(5_000) { compose.onAllNodesWithText(level).fetchSemanticsNodes().isNotEmpty() }
+    private fun awaitNotice() = compose.waitUntil(5_000) { compose.onAllNodesWithTag(KARGA_EFFORT_NOTICE_TAG).fetchSemanticsNodes().isNotEmpty() }
+    /** The model in use opens its provider; the other model there is one tap. */
+    private fun pickOtherModel() {
+        compose.onNodeWithText(MODEL).performClick()
+        compose.waitUntil(5_000) { compose.onAllNodesWithText(OTHER).fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithText(OTHER).performClick()
+    }
 
     @Test
     fun `a toggle the server takes stays where it was put and saves the intent`() {
@@ -212,54 +253,139 @@ class ReasoningSwitchReconcileTest {
         assertEquals(true, prefs().getBoolean(KARGA_SHOW_REASONING_KEY, false))
     }
 
+    // ── the effort pick (K74): Hermes' own /reasoning, scoped to the chat; the sheet stays open ──────────────────
+
     @Test
-    fun `an effort pick that gets no answer keeps the level and its line, and is sent again when the connection is back`() {
-        port.switchAnswer = { ModelSwitch.Unconfirmed }
+    fun `an effort pick is scoped to the chat, settles on Hermes' answer, and leaves nothing in the transcript`() {
         openChat()
         openSheet()
-        compose.onNodeWithText("High").performClick()
-        assertEquals(listOf("$MODEL/high"), port.switches)
-        assertEquals("high", prefs().getString(KargaModelMenu.effortKey(SLUG, MODEL), null))
-        line("high").assertIsDisplayed()
-        compose.onNodeWithText(KargaModelCopy.EFFORT_FAILED).assertDoesNotExist()
-
-        port.switchAnswer = { ModelSwitch.Switched(MODEL, deferred = false) }
-        reconnect()
-
-        assertEquals(listOf("$MODEL/high", "$MODEL/high"), port.switches)
-        line("high").assertIsDisplayed()
+        awaitSegment("Medium")
+        segment("Medium").assertIsSelected()
+        segment("High").performClick()
+        compose.waitUntil(5_000) { port.effortSets.isNotEmpty() }
+        compose.waitForIdle()
+        assertEquals("Hermes' own session-scoped set, once", listOf("high"), port.effortSets)
+        assertEquals("never a model switch", emptyList<String>(), port.switches)
+        segment("High").assertIsSelected()
+        compose.onNodeWithTag(KARGA_EFFORT_PENDING_TAG).assertDoesNotExist()
+        // K54: the sheet stays open; K74: no line in the transcript and no toast
+        compose.onNodeWithText(KargaModelCopy.TITLE).assertIsDisplayed()
+        compose.onNodeWithText("Reasoning effort set to high", substring = true).assertDoesNotExist()
+        compose.onAllNodesWithText(KargaModelCopy.EFFORT_FAILED).assertCountEquals(0)
     }
 
     @Test
-    fun `an effort pick the server refuses puts the level and the line back, with the word`() {
-        port.switchAnswer = { null }
+    fun `an effort pick Hermes refuses keeps the old level and says so in the sheet, with no toast`() {
+        port.effortAnswer = { SettingResult.Refused }
         openChat()
         openSheet()
-        compose.onNodeWithText("High").performClick()
-        assertEquals(null, prefs().getString(KargaModelMenu.effortKey(SLUG, MODEL), null))
-        line("high").assertDoesNotExist()
+        awaitSegment("Medium")
+        segment("High").performClick()
+        awaitNotice()
+        compose.waitForIdle()
+        assertEquals(listOf("high"), port.effortSets)
+        segment("Medium").assertIsSelected()
+        segment("High").assertIsNotSelected()
+        compose.onNodeWithTag(KARGA_EFFORT_PENDING_TAG).assertDoesNotExist()
         compose.onNodeWithText(KargaModelCopy.EFFORT_FAILED).assertIsDisplayed()
+        // the sheet's line is the only place the words stand: no toast rose over the chat
+        compose.onAllNodesWithText(KargaModelCopy.EFFORT_FAILED).assertCountEquals(1)
     }
 
     @Test
-    fun `an effort pick refused when the connection returns retracts the line without a word`() {
-        port.switchAnswer = { ModelSwitch.Unconfirmed }
+    fun `an effort pick that gets no answer is not sent again, and the server's value settles it`() {
+        port.effortAnswer = { SettingResult.Unconfirmed }
         openChat()
         openSheet()
-        compose.onNodeWithText("High").performClick()
-        line("high").assertIsDisplayed()
+        awaitSegment("Medium")
+        segment("High").performClick()
+        awaitNotice()
+        compose.waitForIdle()
+        assertEquals("sent once", listOf("high"), port.effortSets)
+        // the level is read again after the lost answer, and the server's value settles the segment
+        segment("Medium").assertIsSelected()
+        compose.onNodeWithTag(KARGA_EFFORT_PENDING_TAG).assertDoesNotExist()
 
-        port.switchAnswer = { null }
+        port.effortAnswer = { SettingResult.Taken }
         reconnect()
 
-        assertEquals("sent once more when the connection returned", listOf("$MODEL/high", "$MODEL/high"), port.switches)
-        line("high").assertDoesNotExist()
-        assertEquals(null, prefs().getString(KargaModelMenu.effortKey(SLUG, MODEL), null))
-        compose.onNodeWithText(KargaModelCopy.EFFORT_FAILED).assertDoesNotExist()
+        assertEquals("never replayed", listOf("high"), port.effortSets)
+        segment("Medium").assertIsSelected()
+    }
+
+    @Test
+    fun `a model pick carries the chat's level over, as Hermes' own model --reasoning does`() {
+        // Hermes derives a switched model's reasoning from its config again; only a level that travels with the pick survives
+        port.level = "high"
+        openChat()
+        openSheet()
+        awaitSegment("High")
+        segment("High").assertIsSelected()
+        pickOtherModel()
+        compose.waitUntil(5_000) { port.switches.isNotEmpty() }
+        compose.waitForIdle()
+        assertEquals(listOf("$OTHER/high"), port.switches)
+        assertEquals("the level was not sent on its own", emptyList<String>(), port.effortSets)
+        // the sheet stays open: the check moved and the level stayed
+        compose.onNodeWithText(OTHER).assertIsSelected()
+        segment("High").assertIsSelected()
+    }
+
+    @Test
+    fun `a model pick goes alone while no level is known, or when the chat's level is not one of Hermes' words`() {
+        port.level = null
+        openChat()
+        openSheet()
+        pickOtherModel()
+        compose.waitUntil(5_000) { port.switches.isNotEmpty() }
+        assertEquals("nothing known: the model alone", listOf("$OTHER/null"), port.switches)
+    }
+
+    @Test
+    fun `a model pick goes alone when the chat's level is a word Hermes' model --reasoning refuses`() {
+        // a bespoke tier a provider's config names: Hermes would refuse the whole switch for it
+        port.level = "thinking"
+        openChat()
+        openSheet()
+        pickOtherModel()
+        compose.waitUntil(5_000) { port.switches.isNotEmpty() }
+        assertEquals(listOf("$OTHER/null"), port.switches)
+    }
+
+    @Test
+    fun `the sheet shows the last known level at once, and the read refreshes it`() {
+        openChat() // the chat's first read answers medium
+        compose.waitForIdle()
+        port.level = "high"
+        port.effortGate = CompletableDeferred() // the sheet's own read waits
+
+        openSheet()
+        awaitSegment("Medium")
+        segment("Medium").assertIsSelected() // at once, from the last known value
+
+        port.effortGate!!.complete(Unit)
+        compose.waitUntil(5_000) { compose.onAllNodes(hasText("High") and isSelected()).fetchSemanticsNodes().isNotEmpty() }
+        segment("High").assertIsSelected()
+    }
+
+    @Test
+    fun `a read that brings nothing keeps the last known level`() {
+        openChat()
+        openSheet()
+        awaitSegment("Medium")
+        val readsBefore = port.effortReads
+        port.levelFails = true
+
+        reconnect()
+
+        compose.waitForIdle()
+        assertTrue("read again when the connection returned", port.effortReads > readsBefore)
+        segment("Medium").assertIsSelected()
     }
 
     private companion object {
         const val MODEL = "glm-4.6"
+        const val OTHER = "glm-4.7"
         const val SLUG = "zai"
         const val PROVIDER = "Z.ai"
         fun prefs() = ApplicationProvider.getApplicationContext<Context>().getSharedPreferences(KARGA_CHAT_PREFS, Context.MODE_PRIVATE)

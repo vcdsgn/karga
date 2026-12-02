@@ -1,34 +1,37 @@
 package com.karga.android.ui.karga.chat
 
-import androidx.compose.ui.semantics.selected
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.foundation.layout.size
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.foundation.background
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
-import com.karga.android.domain.ModelOptions
-import com.karga.android.ui.chat.ModelChoiceProvider
-import com.karga.android.ui.chat.ModelChoiceRow
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.text.BasicText
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import com.karga.android.domain.ModelOptions
 import com.karga.android.theme.KargaShapes
 import com.karga.android.theme.KargaTokenColors
 import com.karga.android.theme.KargaTokenType
+import com.karga.android.ui.chat.ModelChoiceProvider
+import com.karga.android.ui.chat.ModelChoiceRow
 import com.karga.android.ui.karga.kit.KargaSheetFrame
 import com.karga.android.ui.karga.kit.KargaSheetHeader
 
@@ -79,6 +82,7 @@ internal object KargaModelCopy {
     const val SHOW_REASONING = "Show reasoning in chat"
     /** Shown when the server refuses a model switch or an effort change. Decision to confirm: the words. */
     const val SWITCH_FAILED = "Could not switch the model. Try again."
+    /** The sheet's own line under the segments (K74): Hermes refused the pick, or never answered it. */
     const val EFFORT_FAILED = "Could not change the reasoning effort. Try again."
     /** Shown in the menu while the list loads, when it cannot load, and when the server reports no models. Decision to confirm: the words. */
     const val MODELS_LOADING = "Loading models\u2026"
@@ -100,21 +104,6 @@ internal object KargaModelCopy {
     /** How many models a provider offers, in words. */
     fun modelsCaption(count: Int): String = if (count == 1) "1 model" else "$count models"
     fun switchedToast(name: String): String = "$name for this chat"
-    /**
-     * The in-chat line that confirms a reasoning-effort change (the way Telegram confirms a slash
-     * command): the sheet closes at once and this stands in the transcript as the record of it.
-     */
-    fun effortSetLine(level: String): String = "\uD83E\uDDE0 \u2713 Reasoning effort set to ${level.lowercase()}"
-    const val EFFORT_TAKES_EFFECT = "Takes effect on your next message."
-
-    /**
-     * What the UI does the moment a reasoning level is picked. Telegram's shape: the sheet closes at
-     * once and the transcript carries the confirmation. A refusal arrives later and retracts the line
-     * (see [EffortPick.retracted]), so the transcript never claims a change that did not happen.
-     */
-    internal data class EffortPick(val sheetOpen: Boolean, val line: String?)
-    internal fun effortPicked(level: String): EffortPick = EffortPick(sheetOpen = true, line = effortSetLine(level))
-    internal fun effortRefused(): EffortPick = EffortPick(sheetOpen = true, line = null)
 
     /* Set as default for new chats (F18.02, F18.05–F18.07). Quoted strings are verbatim from the frames. */
     const val DEFAULT_TITLE = "Make this your default?"
@@ -128,17 +117,27 @@ internal object KargaModelCopy {
     const val EFFORT_UNKNOWN = "Not reported"
 }
 
+/** The sheet's line under the effort segments when a pick did not land (K74); tagged so a test can tell it from a toast. */
+internal const val KARGA_EFFORT_NOTICE_TAG = "karga-effort-notice"
+
+/** The segment waiting on Hermes (K74): it spins where its label is read, the others wait. */
+internal const val KARGA_EFFORT_PENDING_TAG = "karga-effort-pending"
+
 /**
  * The model sheet (Figma F18.02, `List sheet`): the models with their provider and context, the reasoning effort
  * segments, and the switch that shows reasoning in the chat. Choosing a model sends nothing; it changes the chat's model.
  * [footer] is the action under the sections that makes this chat's model and effort the default for new chats (F18.05).
+ *
+ * The effort (K54, K74): [effort] is the level the server last reported, shown at once; [effortPending] is the pick on
+ * its way, drawn in its segment until Hermes answers; [effortNotice] is the sheet's own word when the pick did not land.
+ * The sheet stays open through all of it.
  */
 @Composable
 fun KargaModelSheet(
     models: List<KargaModel>,
     /** Null when the model in use is not in the list (nothing is checked). */
     selected: KargaModel?,
-    /** Null when the server has not reported the effort; no segment is then chosen (DG6 §24). */
+    /** The level the server last reported for this chat; null until it has (DG6 §24: no segment is then chosen). */
     effort: KargaEffort?,
     /** The efforts this model supports. Preview values are not proof of a setting. */
     efforts: List<KargaEffort> = KargaEffort.entries,
@@ -173,6 +172,10 @@ fun KargaModelSheet(
     /** The first level was left for every provider ("More models"). */
     showProviders: Boolean = false,
     onShowProviders: (Boolean) -> Unit = {},
+    /** The level picked and waiting on Hermes (K74): its segment spins and is the chosen one until the answer. */
+    effortPending: KargaEffort? = null,
+    /** The sheet's line under the segments when the last pick did not land (K74). Null when there is nothing to say. */
+    effortNotice: String? = null,
 ) {
     KargaSheetFrame(modifier) {
         KargaSheetHeader(title = title, subtitle = null, onClose = onClose)
@@ -239,14 +242,25 @@ fun KargaModelSheet(
                 Modifier.fillMaxWidth().height(40.dp).clip(KargaShapes.pill).background(KargaTokenColors.bgSurface, KargaShapes.pill).padding(horizontal = 4.dp, vertical = 4.dp),
                 horizontalArrangement = Arrangement.spacedBy(2.dp),
             ) {
+                // K74: the pick on its way is the chosen segment and spins; the others wait (dimmed, not clickable)
                 efforts.forEach { level ->
+                    val pending = level == effortPending
                     EffortSegment(
                         label = level.label,
-                        selected = level == effort,
-                        modifier = Modifier.weight(1f),
-                        onClick = { if (switching == null) onEffort(level) },
+                        selected = pending || (effortPending == null && level == effort),
+                        pending = pending,
+                        waiting = effortPending != null && !pending,
+                        modifier = Modifier.weight(1f).then(if (pending) Modifier.testTag(KARGA_EFFORT_PENDING_TAG) else Modifier),
+                        onClick = { if (switching == null && effortPending == null) onEffort(level) },
                     )
                 }
+            }
+            effortNotice?.let {
+                BasicText(
+                    it,
+                    style = KargaTokenType.body.copy(color = KargaTokenColors.textSecondary),
+                    modifier = Modifier.padding(start = 4.dp, top = 8.dp, end = 4.dp).testTag(KARGA_EFFORT_NOTICE_TAG),
+                )
             }
             if (reasoningSwitch) Row(
                 // toggleable, not clickable: the row's state (on, off) is what TalkBack reads and what the tests hold it to
@@ -348,23 +362,35 @@ private fun NavRow(text: String, enabled: Boolean, onClick: () -> Unit) {
 }
 
 
-/** One segment of the effort control (Figma `Segment`): the chosen one is filled with the raised surface; the others read as secondary text. */
+/**
+ * One segment of the effort control (Figma `Segment`): the chosen one is filled with the raised surface; the others read as
+ * secondary text. A pick on its way (K74) keeps its segment filled and spins beside its dimmed label; the others wait,
+ * dimmed, until Hermes answers.
+ */
 @Composable
-private fun EffortSegment(label: String, selected: Boolean, modifier: Modifier, onClick: () -> Unit) {
+private fun EffortSegment(label: String, selected: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier, pending: Boolean = false, waiting: Boolean = false) {
     Box(
         modifier
             .fillMaxWidth()
             .height(32.dp)
             .clip(KargaShapes.pill)
             .background(if (selected) KargaTokenColors.bgSurfaceRaised else KargaTokenColors.bgSurface, KargaShapes.pill)
-            .clickable(role = Role.RadioButton, onClick = onClick),
+            .graphicsLayer { alpha = if (waiting) 0.4f else 1f }
+            .semantics { this.selected = selected }
+            .clickable(enabled = !waiting, role = Role.RadioButton, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
-        BasicText(
-            label,
-            style = KargaTokenType.captionStrong.copy(color = if (selected) KargaTokenColors.textPrimary else KargaTokenColors.textSecondary),
-            maxLines = 1,
-        )
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            BasicText(
+                label,
+                style = KargaTokenType.captionStrong.copy(color = if (selected && !pending) KargaTokenColors.textPrimary else KargaTokenColors.textSecondary),
+                maxLines = 1,
+            )
+            if (pending) {
+                Spacer(Modifier.width(6.dp))
+                com.karga.android.ui.karga.kit.KargaSpinner(size = 14.dp)
+            }
+        }
     }
 }
 

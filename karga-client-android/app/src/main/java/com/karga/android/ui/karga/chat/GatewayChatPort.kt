@@ -623,7 +623,8 @@ internal class GatewayChatPort(
 
     /**
      * Switches this chat's model (F18.03). Session-scoped (config.set model with the session id), so other chats keep
-     * theirs. Null when the server did not take it.
+     * theirs. [effort] is the chat's reasoning level, carried over so the chat keeps it across the switch (K74: Hermes
+     * derives a switched model's reasoning from its own config again). Null when the server did not take it.
      */
     override suspend fun switchModel(model: String, providerSlug: String, effort: String?, confirm: Boolean): ModelSwitch? =
         modelSwitch(model, com.karga.android.domain.ModelPicker.switchValue(model, providerSlug, effort), confirm)
@@ -703,7 +704,12 @@ internal class GatewayChatPort(
     private fun reasoningValue(result: kotlinx.serialization.json.JsonElement?): String? =
         result?.jsonObject?.get("value")?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
 
-    /** Sets this chat's reasoning effort (config.set reasoning, session-scoped): what the server did with it. */
+    /**
+     * Sets this chat's reasoning effort: Hermes' own `/reasoning <level>` (`config.set key=reasoning`), scoped to the chat
+     * through its session id. Never a model switch, and never the profile default: a frame without a live session id would
+     * write Hermes' config for every chat, so [sessionFor] names (or opens) the chat's session first. A stale session is
+     * Hermes' 4001, a refusal here. What the server did with it.
+     */
     override suspend fun setReasoningEffort(effort: String): SettingResult = settingChange("setReasoningEffort") { client ->
         val sessionId = sessionFor(client)
         client.request("config.set", buildJsonObject {

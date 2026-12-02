@@ -7,7 +7,8 @@ import kotlinx.serialization.json.put
 
 /**
  * The model menu's rules, in one place (F18.02, Telegram's picker): which providers the menu shows, how many models a
- * provider lists, what the request asks for, and where a reasoning level is kept for each model.
+ * provider lists, and what the request asks for. The reasoning level is not kept here: it is the chat's, and Hermes
+ * holds it (K74).
  */
 internal object KargaModelMenu {
 
@@ -35,12 +36,6 @@ internal object KargaModelMenu {
     fun optionsParams(sessionId: String?): JsonObject = buildJsonObject {
         sessionId?.let { put("session_id", it) }
     }
-
-    /** The key the reasoning level of one model is kept under on this phone. */
-    fun effortKey(slug: String, model: String): String = "effort:$slug/$model"
-
-    /** The level kept for one model, or null when none has been chosen for it. */
-    fun effortFor(memory: Map<String, String>, slug: String, model: String): String? = memory[effortKey(slug, model)]
 
     /** How many recent models the sheet offers (V, 2026-11-26: one tap back to what was used). */
     const val RECENT_COUNT = 3

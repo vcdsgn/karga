@@ -128,6 +128,7 @@ The executable specification is the fixture set in `testdata/contracts/` (regene
   - Sessions: `session.create` (with `source: "karga"` and `idempotency_key`), `session.resume`, `session.list`, `session.history`, `session.events.since`, `session.title`, `session.mutate`.
   - Turns and requests: `prompt.submit`, `session.interrupt`, `session.steer`, `approval.respond`.
   - Unknown notifications are ignored.
+  - Settings for the chat (F18, K54, K74): `config.set key=model value="<model> --provider <slug> --session [--reasoning <level>]"` and `config.set key=reasoning value=<level>`, each with the chat's `session_id`; a reasoning set must never go out without a live session, since Hermes then writes the level as the profile default for every chat. `config.get key=reasoning` reads the chat's level. The Default model sheet writes `--global` instead of `--session`.
 - **Profile (K68):** the server answers for one Hermes profile, the one `karga setup` saved (`profile` in `karga.toml`); its dashboard runs in it (`hermes --profile <name> dashboard`, plus `--isolated` for a named profile).
   - A request's `params.profile` is set to that profile, whatever the phone sent; `profiles.describe|configure|get_asset|set_asset` get it as `name`.
   - Refused with Hermes' own `4001 profile_mismatch`: every other `profiles.*` verb, any other parameter key naming a profile (at any depth), and a `cron.manage` delivery to another profile's Bot Chat.

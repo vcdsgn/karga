@@ -60,8 +60,24 @@ object ModelPicker {
     fun configValue(model: String, providerSlug: String): String = "$model --provider $providerSlug --session"
 
     /**
-     * The switch value for a model with the reasoning level chosen for it: Hermes applies the level with the model, on the
-     * live session and on the next turn (`/model X --session --reasoning <level>`). No level: the model alone.
+     * The reasoning words Hermes' `/model --reasoning` takes (`hermes_constants.VALID_REASONING_EFFORTS`, and `none` for
+     * thinking off). Anything else a chat may report (a bespoke tier a provider's config names) is left out on purpose:
+     * Hermes refuses the whole switch for a word it does not know.
+     */
+    val HERMES_REASONING_WORDS: Set<String> = setOf("none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra")
+
+    /**
+     * The chat's level as a model pick carries it over (K74). Hermes derives a switched model's reasoning from its own
+     * config again (`agent.switch_model` re-resolves `reasoning_config`; the session's `/reasoning` pin survives but is
+     * not applied to the live agent), so the pick has to name the level for the chat to keep it, as `/model X
+     * --reasoning <level>` does. Null when no level is known or the word is not Hermes': the model then goes alone.
+     */
+    fun carriedEffort(level: String?): String? = level?.trim()?.lowercase()?.takeIf { it in HERMES_REASONING_WORDS }
+
+    /**
+     * The switch value for a model with the chat's reasoning level carried over ([carriedEffort]): Hermes applies the
+     * level with the model, on the live session and on the next turn (`/model X --session --reasoning <level>`).
+     * No level: the model alone.
      */
     fun switchValue(model: String, providerSlug: String, effort: String?): String {
         val level = effort?.trim()?.takeIf { it.isNotEmpty() }

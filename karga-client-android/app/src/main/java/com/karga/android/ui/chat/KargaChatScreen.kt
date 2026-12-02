@@ -146,8 +146,8 @@ internal fun KargaChatScreen(
     onKeepRefined: () -> Unit = {},
     onReviewClose: () -> Unit = {},
     /**
-     * An app-local confirmation line shown after the newest turn, the way Telegram confirms a slash
-     * command (e.g. "🧠 ✓ Reasoning effort set to medium"). Not a server message: never sent, never replayed.
+     * An app-local line shown after the newest turn: a slash command's own output as Hermes answered it (F20.03).
+     * Not a server message: never sent, never replayed. An effort change leaves nothing here (K74).
      */
     localNotice: String? = null,
     localNoticeDetail: String? = null,

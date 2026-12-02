@@ -11,8 +11,8 @@ import org.junit.Test
 
 /**
  * The model menu as the user sees it (Telegram's picker): the providers the user logged in to or set up in Hermes, with
- * no extra button; a provider lists its models (at most 50, as Telegram does); and a reasoning level travels with the
- * model switch, so the next reply uses it.
+ * no extra button; a provider lists its models (at most 50, as Telegram does); and a model pick carries the chat's
+ * reasoning level over (K74), in Hermes' own words, so the chat keeps it across the switch.
  */
 class KargaModelMenuTest {
 
@@ -42,12 +42,27 @@ class KargaModelMenuTest {
     }
 
     @Test
-    fun `a switch value carries the chosen reasoning level, or none when there is no choice`() {
+    fun `a switch value carries the chat's level, or none when there is none to carry`() {
         assertEquals(
             "glm-5.3 --provider zai --session --reasoning max",
             ModelPicker.switchValue("glm-5.3", "zai", "max"),
         )
         assertEquals("glm-5.3 --provider zai --session", ModelPicker.switchValue("glm-5.3", "zai", null))
+    }
+
+    @Test
+    fun `a model pick carries the chat's level only in the words Hermes' model --reasoning takes`() {
+        // Hermes (hermes_constants.parse_reasoning_effort): none, minimal, low, medium, high, xhigh, max, ultra
+        assertEquals("high", ModelPicker.carriedEffort("high"))
+        assertEquals("the word as Hermes spells it", "high", ModelPicker.carriedEffort(" High "))
+        assertEquals("none", ModelPicker.carriedEffort("none"))
+        assertEquals("xhigh", ModelPicker.carriedEffort("xhigh"))
+        assertEquals("no level known", null, ModelPicker.carriedEffort(null))
+        assertEquals("blank", null, ModelPicker.carriedEffort("  "))
+        // a bespoke tier a provider's config names: Hermes would refuse the whole switch for it (bad_reasoning)
+        assertEquals(null, ModelPicker.carriedEffort("thinking"))
+        // and the four segments' words are all Hermes'
+        KargaEffort.entries.forEach { assertEquals(it.wire, ModelPicker.carriedEffort(it.wire)) }
     }
 
     @Test
@@ -69,13 +84,5 @@ class KargaModelMenuTest {
         assertNull(withSession["explicit_only"])
         assertNull(KargaModelMenu.optionsParams(null)["session_id"])
         assertNull(KargaModelMenu.optionsParams(null)["explicit_only"])
-    }
-
-    @Test
-    fun `the effort is kept per model and provider`() {
-        assertTrue(KargaModelMenu.effortKey("zai", "glm-5.3") != KargaModelMenu.effortKey("anthropic", "glm-5.3"))
-        assertTrue(KargaModelMenu.effortKey("zai", "glm-5.3") != KargaModelMenu.effortKey("zai", "glm-4.6"))
-        assertNull(KargaModelMenu.effortFor(emptyMap(), "zai", "glm-5.3"))
-        assertEquals("max", KargaModelMenu.effortFor(mapOf(KargaModelMenu.effortKey("zai", "glm-5.3") to "max"), "zai", "glm-5.3"))
     }
 }

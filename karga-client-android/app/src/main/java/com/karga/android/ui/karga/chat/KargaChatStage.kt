@@ -21,7 +21,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.snapshots.SnapshotStateMap
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalClipboardManager
@@ -206,9 +205,9 @@ internal fun KargaChatStage(
     var modelSheet by rememberSaveable { mutableStateOf(false) }
     var modelChoices by remember { mutableStateOf<ModelChoices?>(null) }
     var chatModel by remember { mutableStateOf<String?>(null) }
-    var effort by remember { mutableStateOf<KargaEffort?>(null) }
+    // K74: the chat's reasoning level as Hermes holds it; the sheet's segments and the top bar read it
+    val effort = remember { KargaEffortState(scope, karga.chat) }
     val prefs = remember { context.getSharedPreferences(KARGA_CHAT_PREFS, android.content.Context.MODE_PRIVATE) }
-    var effortWire by remember { mutableStateOf<String?>(null) }
     // "Show reasoning in chat" is this phone's intent for Hermes' display setting (Hermes streams reasoning only
     // while the setting is on). The intent is saved on the tap; the server confirms it. A tap that got no answer
     // is kept and sent again when the connection is back — never put back as if Hermes had refused it.
@@ -218,19 +217,11 @@ internal fun KargaChatStage(
     var serverReasoning by remember { mutableStateOf<Boolean?>(null) }
     // counts the taps, so a read of the switch that began before a tap cannot overwrite it
     var reasoningEpoch by remember { mutableIntStateOf(0) }
-    // the Telegram-style in-chat line confirming a reasoning-effort change (KargaModelCopy.effortSetLine)
-    var effortLine by remember { mutableStateOf<String?>(null) }
     // the menu's load state, so the sheet can say why the list is not there (loading, failed, or no models)
     var modelsLoading by remember { mutableStateOf(false) }
     var modelsFailed by remember { mutableStateOf(false) }
     // the provider the menu is showing the models of (null: the providers)
     var modelProvider by remember { mutableStateOf<String?>(null) }
-    // the reasoning level kept for each model on this phone (KargaModelMenu.effortKey), loaded from the preferences
-    val effortMemory = remember {
-        mutableStateMapOf<String, String>().apply { prefs.all.forEach { (k, v) -> if (v is String) put(k, v) } }
-    }
-    // the last effort pick sent with its model: kept while it is on its way, and after an answer that did not come
-    var effortOutstanding by remember { mutableStateOf<EffortPick?>(null) }
     // the switch on screen and the saved intent follow one value: what the server last confirmed
     val followReasoning: (Boolean) -> Unit = { server ->
         showReasoning = server
@@ -268,58 +259,36 @@ internal fun KargaChatStage(
         prefs.edit().putBoolean(KARGA_SHOW_REASONING_KEY, wanted).putBoolean(KARGA_SHOW_REASONING_PENDING_KEY, true).apply()
         sendReasoning(wanted, reasoningEpoch, tap = true)
     }
-    // Sends a picked effort with its model (the level travels with the model, as Hermes' /model takes it). A refusal
-    // puts the level and the line back (a word only when a pick just asked); no answer keeps both, and the next
-    // connection sends the pick again. A newer pick owns the level: an older answer does not touch it.
-    fun sendEffort(pick: EffortPick, tap: Boolean) {
-        effortOutstanding = pick
-        scope.launch {
-            val result = if (pick.model.isBlank()) null else karga.chat.switchModel(pick.model, pick.slug, pick.level.wire)
-            if (result is ModelSwitch.Switched) {
-                if (effortOutstanding == pick) effortOutstanding = null
-                return@launch
-            }
-            if (result == ModelSwitch.Unconfirmed) return@launch
-            if (effortOutstanding != pick) return@launch
-            effortOutstanding = null
-            val key = KargaModelMenu.effortKey(pick.slug, pick.model)
-            if (pick.before == null) effortMemory.remove(key) else effortMemory[key] = pick.before
-            prefs.edit().apply { if (pick.before == null) remove(key) else putString(key, pick.before) }.apply()
-            effort = KargaEffort.fromWire(pick.before)
-            // the line must not claim a change that did not happen
-            effortLine = KargaModelCopy.effortRefused().line
-            if (tap) onToast(KargaModelCopy.EFFORT_FAILED)
-        }
-    }
     LaunchedEffect(modelSheet) {
         if (modelSheet) {
+            effort.opened()
+            // the sheet shows the last known level at once; this read refreshes it, and does not wait for the model list
+            launch { effort.read() }
             modelsLoading = true
             // bounded: a list that never comes back ends as "could not load", not as an endless "Loading models"
             val load = loadModelMenu(MODEL_MENU_TIMEOUT_MS) { karga.chat.modelChoices() }
             modelChoices = (load as? ModelMenuLoad.Loaded)?.choices
             modelsFailed = load is ModelMenuLoad.Failed
             modelsLoading = false
-            effortWire = karga.chat.reasoningEffort()
-            effort = KargaEffort.fromWire(effortWire)
         }
     }
     // a chat that is opened or started fresh shows its own model again
     LaunchedEffect(openId) {
         chatModel = null
-        // an effort pick still on its way belonged to the chat that was left; the switch is Hermes' own setting and keeps its
-        effortOutstanding = null
+        // an effort pick still on its way belonged to the chat that was left; its answer must not settle on this one
+        effort.left()
         // K58: the demo answers the context for the chat on screen, so it is told which one before the read
         demo?.showing(openId)
         usage = karga.chat.contextUsage()
-        // the top bar names the effort
-        effortWire = karga.chat.reasoningEffort()
     }
     // The reasoning switch follows the server: read when a chat opens and again whenever the connection is back.
     // A toggle that got no answer goes out once more first, so the switch catches up without being touched again.
+    // The chat's effort level is read on the same occasions (K74), so the top bar and the sheet name it: a pick that got
+    // no answer is never sent again, the server's value settles it.
     LaunchedEffect(openId, connection) {
         if (connection == ConnectionNote.Online) {
             if (reasoningPending) sendReasoning(showReasoning, reasoningEpoch, tap = false)
-            effortOutstanding?.let { sendEffort(it, tap = false) }
+            effort.read()
         }
         val epoch = reasoningEpoch
         val server = karga.chat.showReasoning() ?: return@LaunchedEffect
@@ -399,7 +368,7 @@ internal fun KargaChatStage(
     }
     KargaChatScreen(
         state = if (showReasoning) state else state.copy(turns = state.turns.map { it.copy(reasoning = null) }),
-        model = topBarModelLabel(chatModel ?: usage?.model, configuredModel, effortWire)
+        model = topBarModelLabel(chatModel ?: usage?.model, configuredModel, effort.wire)
             .takeUnless { it == com.karga.android.ui.karga.kit.KARGA_NOT_SHARED && !modelRead }.orEmpty(),
         subtitle = statusLabel ?: topBarStatusLabel(connection),
         // K58: "Demo" is not a connection, so its dot is neutral rather than the online green
@@ -421,9 +390,7 @@ internal fun KargaChatStage(
         },
         dictationOn = dictationOn,
         onDraftChange = karga.chat::edit,
-        // the confirmation says "takes effect on your next message": once that message is sent, it has
         onSend = {
-            effortLine = null
             commandNotice = null
             val typed = state.draft.trim()
             // DG6 §27: with the palette open, a half-typed name is completed, exactly as a tap does; it never runs
@@ -436,8 +403,8 @@ internal fun KargaChatStage(
                 else -> karga.chat.send()
             }
         },
-        localNotice = commandNotice ?: effortLine,
-        localNoticeDetail = effortLine?.let { KargaModelCopy.EFFORT_TAKES_EFFECT },
+        // a command's own output stands above the composer; an effort change leaves nothing in the transcript (K74)
+        localNotice = commandNotice,
         onNewChat = {
             karga.chat.newChat()
             onOpenId(null)
@@ -540,25 +507,17 @@ internal fun KargaChatStage(
         usage = usage,
         configuredModel = configuredModel,
         effort = effort,
-        onEffort = { effort = it },
-        onEffortWire = { effortWire = it },
-        effortMemory = effortMemory,
         showReasoning = showReasoning,
         onToggleReasoning = toggleReasoning,
-        onSendEffort = { sendEffort(it, tap = true) },
-        onEffortLine = { effortLine = it },
         onToast = onToast,
     )
 }
 
-/** An effort pick on its way (F18.02): the level, the model it travels with, and the level it puts back on a refusal. */
-private data class EffortPick(val model: String, val slug: String, val level: KargaEffort, val before: String?)
-
 /**
- * The model sheet (F18.02–F18.03): the providers Hermes reports, the models of the one opened, the reasoning level
- * kept for the model in use, and the reasoning switch. The model, reasoning and context state that the top bar also
- * reads stays in [KargaChatStage]; the sheet changes it through its callbacks, and the stage owns every answer the
- * server gives (DG6 §30: the sheet only requests).
+ * The model sheet (F18.02–F18.03): the providers Hermes reports, the models of the one opened, the chat's reasoning
+ * level, and the reasoning switch. The model, reasoning and context state that the top bar also reads stays in
+ * [KargaChatStage]; the sheet changes it through its callbacks, and the stage owns every answer the server gives
+ * (DG6 §30: the sheet only requests).
  */
 @Composable
 private fun KargaModelSheetHost(
@@ -580,19 +539,12 @@ private fun KargaModelSheetHost(
     usage: ContextUsage?,
     /** The model Hermes is set to use. */
     configuredModel: String?,
-    effort: KargaEffort?,
-    onEffort: (KargaEffort?) -> Unit,
-    onEffortWire: (String?) -> Unit,
-    /** The reasoning level kept for each model on this phone (KargaModelMenu.effortKey). */
-    effortMemory: SnapshotStateMap<String, String>,
+    /** The chat's reasoning level as the stage holds it (K74): the sheet shows it, a pick goes through it. */
+    effort: KargaEffortState,
     /** The reasoning switch as the stage holds it: this phone's intent, which the server confirms. */
     showReasoning: Boolean,
     /** The switch was tapped; the stage keeps the intent and asks Hermes. */
     onToggleReasoning: () -> Unit,
-    /** A picked effort with its model, sent by the stage: it owns the answer (taken, refused, or none). */
-    onSendEffort: (EffortPick) -> Unit,
-    /** The Telegram-style in-chat line confirming a reasoning-effort change (KargaModelCopy.effortSetLine). */
-    onEffortLine: (String?) -> Unit,
     onToast: (String?) -> Unit,
 ) {
     val scope = rememberCoroutineScope()
@@ -605,8 +557,10 @@ private fun KargaModelSheetHost(
     val startModelSwitch: (PendingModelSwitch, Boolean) -> Unit = { pick, confirmed ->
         if (switching == null) {
             switching = pick.model
-            // the model's own reasoning level travels with the switch, so the next reply uses it
-            val level = KargaModelMenu.effortFor(effortMemory, pick.slug, pick.model)
+            // K74: the chat's level travels with the switch, as Hermes' /model --reasoning carries it; without it Hermes
+            // would derive the new model's reasoning from its config again and the chat would lose the level. A pick still
+            // waiting counts: it was sent first, so Hermes would otherwise apply the switch over it with the older level.
+            val level = com.karga.android.domain.ModelPicker.carriedEffort(effort.pending?.wire ?: effort.wire)
             val leaving = chatModel
             scope.launch {
                 val result = chat.switchModel(pick.model, pick.slug, level, confirm = confirmed)
@@ -630,6 +584,8 @@ private fun KargaModelSheetHost(
                         ModelSwitch.Unconfirmed, null -> KargaModelCopy.SWITCH_FAILED
                     },
                 )
+                // no level travelled with the switch: Hermes derived the new model's own, and the top bar names it
+                if (level == null && result is ModelSwitch.Switched && !result.deferred) effort.read()
             }
         }
     }
@@ -646,9 +602,8 @@ private fun KargaModelSheetHost(
                 .take(KargaModelMenu.MODELS_PER_PROVIDER)
             val models = openedModels.map { KargaModel(name = it, detail = opened?.name.orEmpty()) }
             val inUse = chatModel ?: usage?.model?.takeIf { it.isNotBlank() } ?: configuredModel ?: menu?.current
-            // the model in use and its provider; the reasoning level shown is the one kept for that model
+            // the model in use and its provider
             val inUseSlug = menu?.rows?.firstOrNull { it.model == inUse }?.providerSlug ?: menu?.provider.orEmpty()
-            val shownEffort = KargaEffort.fromWire(KargaModelMenu.effortFor(effortMemory, inUseSlug, inUse.orEmpty())) ?: effort
             val inUseProvider = menu?.rows?.firstOrNull { it.model == inUse }?.providerName ?: providers.firstOrNull { it.slug == inUseSlug }?.name
             var recentsVersion by remember { mutableStateOf(0) }
             val recents = remember(recentsVersion, inUse) { KargaModelMenu.recents(prefs).filterNot { it.name == inUse }.take(KargaModelMenu.RECENT_COUNT) }
@@ -678,25 +633,14 @@ private fun KargaModelSheetHost(
                 onOpenProvider = { onProvider(it.slug) },
                 onBackToProviders = { onProvider(null); showProviders = true },
                 selected = models.firstOrNull { it.name == inUse },
-                effort = shownEffort,
+                // K74: the level the server last reported, at once; the pick on its way; the sheet's own line
+                effort = effort.level,
+                effortPending = effort.pending,
+                effortNotice = effort.notice,
                 showReasoning = showReasoning,
                 onSelect = { row -> switchTo(row.name, opened?.slug.orEmpty(), opened?.name.orEmpty()) },
-                onEffort = { level ->
-                    // the level is kept for the model in use and sent with it; a refused switch puts the old level back
-                    val model = inUse.orEmpty()
-                    val key = KargaModelMenu.effortKey(inUseSlug, model)
-                    val before = KargaModelMenu.effortFor(effortMemory, inUseSlug, model)
-                    effortMemory[key] = level.wire
-                    prefs.edit().putString(key, level.wire).apply()
-                    onEffort(level)
-                    onEffortWire(level.wire)
-                    // Telegram's shape: the sheet closes at once and the transcript carries the confirmation.
-                    val pick = KargaModelCopy.effortPicked(level.wire)
-                    onOpen(pick.sheetOpen)
-                    onEffortLine(pick.line)
-                    // the stage sends it and owns the answer: a refusal puts the level and the line back, no answer keeps both
-                    onSendEffort(EffortPick(model, inUseSlug, level, before))
-                },
+                // the stage sends it and owns the answer (K74): the sheet stays open, the segment settles on the answer
+                onEffort = { level -> effort.pick(level) },
                 onToggleReasoning = onToggleReasoning,
                 onClose = { onOpen(false) },
                 notice = modelsNoticeFor(loading, failed, if (opened == null) providers.size else models.size),
