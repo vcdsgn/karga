@@ -45,7 +45,9 @@ fn console_guide(t: Theme, width: usize) -> Vec<Line<'static>> {
     )
 }
 
-pub fn content(s: &Setup, t: Theme, width: usize) -> Vec<Line<'static>> {
+/// The lines of the setup screen's body. [without_welcome] leaves out the first screen's crow and wordmark: a short
+/// terminal keeps the checks and the choices instead (see [draw]).
+pub fn content(s: &Setup, t: Theme, width: usize, without_welcome: bool) -> Vec<Line<'static>> {
     let mut lines = t.header(match s.step {
         Step::Welcome => "setup › checks",
         Step::Resume => "setup › resume draft",
@@ -160,8 +162,10 @@ pub fn content(s: &Setup, t: Theme, width: usize) -> Vec<Line<'static>> {
             choices = vec!["Pair now", "Later"];
         }
         Step::Welcome => {
-            lines.extend(t.welcome(width, s.live));
-            lines.push(Line::default());
+            if !without_welcome {
+                lines.extend(t.welcome(width, s.live));
+                lines.push(Line::default());
+            }
             lines.push(t.title("Let's get started."));
             lines.push(Line::default());
             if let Some(error) = s.scenario.error() {
@@ -1226,17 +1230,28 @@ pub fn draw(f: &mut Frame, s: &Setup, t: Theme) {
         Paragraph::new(t.text(setup_banner(s).unwrap_or(""), Tone::Warning)),
         regions[0],
     );
-    let lines = content(s, t, regions[1].width as usize);
-    let total: usize = lines
-        .iter()
-        .map(|l| l.width().max(1).div_ceil(regions[1].width as usize))
-        .sum();
+    let content_width = regions[1].width as usize;
+    let content_height = regions[1].height as usize;
+    let mut lines = content(s, t, content_width, false);
+    let wrapped = |lines: &[Line<'static>]| -> usize {
+        lines
+            .iter()
+            .map(|l| l.width().max(1).div_ceil(content_width))
+            .sum()
+    };
+    let mut total = wrapped(&lines);
+    // A short terminal keeps the first screen's checks and choices, not its crow: on 80×24 a refused check pushed
+    // the welcome block off the top (issue #2). The block goes first, then the body scrolls as before.
+    if s.step == Step::Welcome && total > content_height {
+        lines = content(s, t, content_width, true);
+        total = wrapped(&lines);
+    }
     let mut scroll = 0;
     // On small terminals keep the active input visible rather than the banner.
     if s.step == Step::Speech {
         let target = (13 + s.selection * 5).min(total);
         scroll = target
-            .saturating_sub(regions[1].height as usize)
+            .saturating_sub(content_height)
             .min(u16::MAX as usize) as u16;
     } else if s.step == Step::NotificationsInstant
         && s.instant == InstantStage::Guide
@@ -1244,8 +1259,8 @@ pub fn draw(f: &mut Frame, s: &Setup, t: Theme) {
     {
         // A short terminal shows the console steps first; the field once something is in it.
         scroll = 0;
-    } else if total > regions[1].height as usize {
-        scroll = (total - regions[1].height as usize).min(u16::MAX as usize) as u16;
+    } else if total > content_height {
+        scroll = (total - content_height).min(u16::MAX as usize) as u16;
     }
     f.render_widget(
         Paragraph::new(lines)
@@ -1306,6 +1321,22 @@ mod tests {
         assert!(out.contains("· installed"), "{out}");
         assert!(out.contains("Switch to large-v3-turbo · Most accurate"), "{out}");
         assert!(out.contains("1620 MB download"), "{out}");
+    }
+
+    #[test]
+    fn a_refused_check_on_an_80x24_terminal_keeps_its_title_and_choices_instead_of_the_crow() {
+        // issue #2: the panel's length pushed the welcome block, and with it the title, off the top of a 24-row terminal
+        let out = render_setup(&Setup::preview(Scenario::HermesAuth), 80, 24);
+        assert!(out.contains("Let's get started."), "{out}");
+        assert!(out.contains("Hermes rejected the connection"), "{out}");
+        assert!(out.contains("Check again") && out.contains("Quit preview"), "{out}");
+        assert!(
+            !out.contains('█'),
+            "the crow gives its rows to the panel on a short terminal\n{out}"
+        );
+        // the frame's size keeps everything, the crow included
+        let roomy = render_setup(&Setup::preview(Scenario::HermesAuth), 120, 40);
+        assert!(roomy.contains('█') && roomy.contains("Let's get started."), "{roomy}");
     }
     fn render_selected(step: Step, selection: usize, w: u16, h: u16) -> String {
         let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
@@ -1433,7 +1464,7 @@ mod tests {
     }
     /// The screens' text, as one string, for a form in any state.
     fn text_of(s: &Setup) -> String {
-        content(s, Theme { color: false, ascii: true }, 80)
+        content(s, Theme { color: false, ascii: true }, 80, false)
             .iter()
             .map(|line| line.to_string())
             .collect::<Vec<_>>()
