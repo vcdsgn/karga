@@ -63,6 +63,8 @@ class AudioRecordCapture(
     private val scope: CoroutineScope,
     micOpener: MicOpener? = null,
     hasPermission: (() -> Boolean)? = null,
+    /** K75: the capture gain, one fresh instance per take. Tests inject a scripted one. */
+    private val agcFactory: () -> SpeechAgc = { SpeechAgc() },
 ) : VoiceCapture {
 
     constructor(context: Context, scope: CoroutineScope) : this(context, scope, null, null)
@@ -177,6 +179,8 @@ class AudioRecordCapture(
             ) {
                 try {
                     val buffer = ShortArray(FRAME_SAMPLES)
+                    // K75: every take starts from unity, and the gain belongs to this session alone
+                    val agc = agcFactory()
                     // loop on THIS coroutine's liveness — a stop() from any
                     // thread cancels the job; the field can be nulled freely
                     while (isActive) {
@@ -186,11 +190,14 @@ class AudioRecordCapture(
                             break
                         }
                         if (read == 0) break
-                        val samples = buffer.copyOf(read)
+                        // K75: one gained frame is what every consumer sees — the upload, the kept
+                        // take and the meter read the same bytes, and the level is measured from
+                        // them, never from what the mic happened to deliver
+                        val gained = agc.process(buffer.copyOf(read))
                         _frames.tryEmit(
                             VoiceCapture.Frame(
-                                pcm = samples.toLittleEndianBytes(),
-                                level = rmsOf(samples),
+                                pcm = gained.toLittleEndianBytes(),
+                                level = rmsOf(gained),
                             ),
                         )
                     }

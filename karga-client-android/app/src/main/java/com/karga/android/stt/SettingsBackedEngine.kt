@@ -1,6 +1,7 @@
 package com.karga.android.stt
 
 import com.karga.android.net.SttSettings
+import java.util.Locale
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flowOf
 
@@ -13,8 +14,16 @@ import kotlinx.coroutines.flow.flowOf
  * unconfigured the engine reports not-ready ([isReady]) and any session it
  * is forced to open immediately errors — the recording UI shows an error
  * state instead of pretending to record. `StubEngine` stays tests-only.
+ *
+ * K75: [languageHint] is asked for the phone's locale on every take, and sent
+ * only while the dictation language is Auto (a fixed language needs no hint).
+ * It comes first so that `SettingsBackedEngine { … }` keeps binding its
+ * trailing lambda to the settings.
  */
-class SettingsBackedEngine(private val settings: () -> SttSettings) : SttEngine {
+class SettingsBackedEngine(
+    private val languageHint: () -> String? = { null },
+    private val settings: () -> SttSettings,
+) : SttEngine {
 
     override fun isReady(): Boolean = settings().isEnabled
 
@@ -26,11 +35,18 @@ class SettingsBackedEngine(private val settings: () -> SttSettings) : SttEngine 
     private fun session(takeId: String): SttSession {
         val current = settings()
         return if (current.isEnabled) {
-            HttpSttEngine(current.baseUrl, current.token, current.language).startTake(takeId)
+            engineFor(current).startTake(takeId)
         } else {
             UnconfiguredSession()
         }
     }
+
+    private fun engineFor(current: SttSettings): HttpSttEngine = HttpSttEngine(
+        baseUrl = current.baseUrl,
+        token = current.token,
+        language = current.language,
+        languageHint = if (current.language == SttSettings.LANGUAGE_AUTO) languageHint() else null,
+    )
 
     /**
      * ST4-4: a configured engine can always replay a saved take; an unconfigured
@@ -38,7 +54,7 @@ class SettingsBackedEngine(private val settings: () -> SttSettings) : SttEngine 
      */
     override fun wholeFile(): WholeFileStt? {
         val current = settings()
-        return if (current.isEnabled) HttpSttEngine(current.baseUrl, current.token, current.language).wholeFile() else null
+        return if (current.isEnabled) engineFor(current).wholeFile() else null
     }
 
     /** Always errors — a defensive backstop; the controller blocks begin() earlier. */
@@ -48,4 +64,18 @@ class SettingsBackedEngine(private val settings: () -> SttSettings) : SttEngine 
         override fun stop() = Unit
         override fun cancel() = Unit
     }
+}
+
+/** The three ISO 639-1 codes Java still reports for Hebrew, Indonesian and Yiddish. */
+private val MODERN_ISO_CODES = mapOf("iw" to "he", "in" to "id", "ji" to "yi")
+
+/**
+ * K75: the phone's locale as a Whisper language code ("en", "de", "tr", "yue"), or null when
+ * the locale says nothing useful. A hint, not a setting: it is sent only while the dictation
+ * language is Auto, and karga-whisper acts on it only when its own detection is unsure.
+ */
+fun systemLanguageHint(locale: Locale = Locale.getDefault()): String? {
+    val code = locale.language.lowercase()
+    val modern = MODERN_ISO_CODES[code] ?: code
+    return modern.takeIf { it.length in 2..3 && it.all { c -> c in 'a'..'z' } }
 }

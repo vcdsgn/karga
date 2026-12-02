@@ -29,7 +29,10 @@ import java.util.concurrent.TimeUnit
  * ## Wire contract (as implemented, verified by contract tests)
  *
  * `POST {baseUrl}/v1/stt`
- *   - `Authorization: Bearer <token>` — 401 maps to [SttResult.Error]
+ *   - `X-Karga-Language: auto|<code>` — "auto" lets the server detect it once per take.
+ *   - `X-Karga-Language-Hint: <code>` (K75) — optional, only while the language is Auto: the
+ *     phone's locale. karga-core forwards it to karga-whisper, which uses it when its own
+ *     detection is unsure; a confident detection still wins.
  *     with [AUTH_ERROR_MARKER] (settings hint, never a crash)
  *   - `Content-Type: application/octet-stream` — one chunked body; every
  *     request chunk is raw PCM16LE mono 16 kHz exactly as [feed] got it.
@@ -53,12 +56,18 @@ class HttpSttEngine(
     /** F25.06: sent as [LANGUAGE_HEADER]; "auto" lets the server detect it once per take. */
     private val language: String = "auto",
     private val client: OkHttpClient = defaultClient(),
+    /** K75: the phone's locale, sent as [LANGUAGE_HINT_HEADER] when not null (Auto takes only). */
+    private val languageHint: String? = null,
 ) : SttEngine {
 
     override fun start(): SttSession = HttpSession("")
 
     /** ST4-4: the take id rides every request so the phone's log and the journal share one id. */
     override fun startTake(takeId: String): SttSession = HttpSession(takeId)
+
+    /** K75: the hint on every request this engine makes, when there is one. */
+    private fun Request.Builder.withHint(): Request.Builder =
+        languageHint?.takeIf { it.isNotBlank() }?.let { header(LANGUAGE_HINT_HEADER, it) } ?: this
 
     /**
      * ST4-4: the B9 one-shot — the whole take in ONE `application/octet-stream`
@@ -80,6 +89,7 @@ class HttpSttEngine(
                     .header("Authorization", "Bearer $token")
                     .header(TAKE_HEADER, takeId)
                     .header(LANGUAGE_HEADER, language)
+                    .withHint()
                     .post(pcm.toRequestBody(OCTET_STREAM.toMediaType()))
                     .build()
                 try {
@@ -158,6 +168,7 @@ class HttpSttEngine(
                 .header("Authorization", "Bearer $token")
                 .apply { if (takeId.isNotEmpty()) header(TAKE_HEADER, takeId) }
                 .header(LANGUAGE_HEADER, language)
+                .withHint()
                 .post(pcmBody())
                 .build()
             client.newCall(request).also { c ->
@@ -356,6 +367,8 @@ class HttpSttEngine(
         const val STT_PATH = "/v1/stt"
         /** MUST match `karga-core/src/dictation/route.rs` LANGUAGE_HEADER. */
         const val LANGUAGE_HEADER = "X-Karga-Language"
+        /** MUST match `karga-core/src/dictation/route.rs` LANGUAGE_HINT_HEADER (K75). */
+        const val LANGUAGE_HINT_HEADER = "X-Karga-Language-Hint"
         const val OCTET_STREAM = "application/octet-stream"
 
         /** MUST match `karga-core/src/dictation/route.rs` TAKE_HEADER (it read `x-karga-take` while this sent the old name). */

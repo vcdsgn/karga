@@ -20,6 +20,10 @@ HTTP contract:
   GET /health
     {"ok": true, "service": "karga-whisper", "streams": <active>}
 
+  Query string (both optional): ?language=auto|<code> fixes or detects the
+  language (the configured one otherwise); ?language_hint=<code> is the
+  phone's locale, used under "auto" when the detector is unsure.
+
 Behavior (B12): partials decode the WHOLE prefix so far on a growing
 cadence (default 2 s, then >= t/6 — bounded total work for long streams),
 so the visible text converges toward the final text instead of being a
@@ -47,13 +51,18 @@ import logging
 import math
 import os
 import re
+import sys
 import time
 import tomllib
 import wave
+from array import array
 from pathlib import Path
-from typing import Protocol
+from typing import TYPE_CHECKING, Protocol
 
 from aiohttp import BodyPartReader, web
+
+if TYPE_CHECKING:  # faster-whisper returns np arrays; the import stays out of the server's own paths
+    import numpy as np
 
 log = logging.getLogger("karga-whisper")
 
@@ -106,18 +115,38 @@ DEFAULT_LANGUAGE = "auto"
 # take locks, each decode (and the final one, over all the audio) detects again.
 LANGUAGE_LOCK_S = 4.0   # seconds of audio before a detected language is trusted for the take
 LANGUAGE_LOCK_P = 0.8   # and the detector's confidence it needs
+# 2026-12-02: a very quiet take is a low-SNR take, and low-SNR audio detects the wrong language
+# with confidence. A detection is never trusted to lock a take whose speech level is under this
+# (int16 RMS of the frames that are not silence; ~-37 dBFS).
+LOW_SPEECH_RMS = 450.0
+# Each decode's audio is raised to this speech RMS first (a linear gain, capped): a phone's
+# VOICE_RECOGNITION source has no gain of its own, so far-field speech can arrive very quiet
+# (the app pre-gains it in software since K75; a client from before that, or another client,
+# does not). Whisper's log-mel is normalised to each window's maximum, so the gain changes
+# little for the model itself; it is what the detector, the VAD and a raw-level client are
+# given. Already-loud audio is left exactly as it is, and so is silence and a noise floor:
+# nothing is raised.
+TARGET_SPEECH_RMS = 0.08   # -22 dBFS
+PEAK_CAP = 0.95           # a raised sample never passes -0.4 dBFS
+LEVEL_SAMPLES = int(SR * 0.02)  # the level is measured over 20 ms frames
+# The detector hears the first 30 s window, so that is the span the level is judged over: the
+# same answer for a partial and for a 15-minute final, and a bounded cost.
+LEVEL_SECONDS = 30.0
 DEFAULT_CPU_THREADS = 8
 
 
 # ── Transcription backends ──────────────────────────────────────────────────
 
 class WhisperBackend(Protocol):
-    """What a take or a finalizer needs from a transcriber: a name for its log line and one
-    decode. WhisperTranscriber provides it with a resident model; the tests with a script."""
+    """What a take or a finalizer needs from a transcriber: a name for its log line, one
+    decode, and the language over the detector's own window. WhisperTranscriber provides it
+    with a resident model; the tests with a script."""
 
     name: str
 
     def run(self, pcm: bytes, language: str | None) -> tuple[str, str, float]: ...
+
+    def detect(self, pcm: bytes) -> tuple[str, float]: ...
 
 
 class WhisperTranscriber:
@@ -142,9 +171,7 @@ class WhisperTranscriber:
     def transcribe_pcm(self, pcm: bytes, language: str | None = None) -> str:
         return self.run(pcm, language)[0]
 
-    def run(self, pcm: bytes, language: str | None) -> tuple[str, str, float]:
-        """One decode. `language` None detects it (an extra encoder pass); returns
-        (text, language, its probability)."""
+    def _audio(self, pcm: bytes) -> np.ndarray:
         import numpy as np
 
         # ST3-1: an odd trailing byte (a fractional cadence-tick slice or an
@@ -153,6 +180,19 @@ class WhisperTranscriber:
         if len(pcm) % 2:
             pcm = pcm[:-1]
         audio = np.frombuffer(pcm, dtype=np.int16).astype(np.float32) / 32768.0
+        peak = float(np.abs(audio).max()) if audio.size else 0.0
+        return normalise_level(pcm, audio, peak)
+
+    def detect(self, pcm: bytes) -> tuple[str, float]:
+        """The language and its probability over the detector's own window (the first 30 s):
+        one encoder pass and no decode, the same answer `transcribe` would detect by itself."""
+        language, probability, _ = self._model.detect_language(audio=self._audio(pcm))
+        return language, float(probability)
+
+    def run(self, pcm: bytes, language: str | None) -> tuple[str, str, float]:
+        """One decode. `language` None detects it (an extra encoder pass); returns
+        (text, language, its probability)."""
+        audio = self._audio(pcm)
         if language is None and self.language != "auto":
             language = self.language
         segments, info = self._model.transcribe(
@@ -168,30 +208,53 @@ class WhisperTranscriber:
         settings as windows; the model sees full word context."""
         return self.transcribe_pcm(pcm, language)
 
-    def for_take(self, language: str | None = None) -> "WhisperTake":
-        return WhisperTake(self, language or self.language)
+    def for_take(self, language: str | None = None, hint: str | None = None) -> WhisperTake:
+        return WhisperTake(self, language or self.language, hint)
 
 
 class WhisperTake:
     """One recording's view of the model. With a fixed language every decode uses it. With
-    "auto" the first confident decode of at least LANGUAGE_LOCK_S fixes the language for the
-    rest of the take, so partials and the final pay for detection once, not on every pass,
-    and a take never flips language halfway."""
+    "auto" the first confident decode of at least LANGUAGE_LOCK_S, at a speech level that
+    carries a language, fixes the language for the rest of the take, so partials and the final
+    pay for detection once, not on every pass, and a take never flips language halfway.
 
-    def __init__(self, base: WhisperBackend, language: str):
+    With a `hint` (the phone's locale, 2026-12-02) a detection that is not trusted decodes in
+    the hint's language instead of its own guess: low-SNR takes used to open as the wrong
+    language. A confident detection still wins, and locks the take as before."""
+
+    def __init__(self, base: WhisperBackend, language: str, hint: str | None = None):
         self._base = base
         self.language: str | None = None if language == "auto" else language
+        self.hint: str | None = None
+        if self.language is None and hint and hint != "auto":
+            self.hint = hint
         self.name = base.name
+        self._level: float | None = None  # the speech level, once the buffer covers the detector's window
 
     def transcribe_pcm(self, pcm: bytes) -> str:
-        text, lang, prob = self._base.run(pcm, self.language)
-        if (self.language is None and len(pcm) >= LANGUAGE_LOCK_S * BYTES_PER_SEC
-                and prob >= LANGUAGE_LOCK_P):
+        if self.language is not None:
+            return self._base.run(pcm, self.language)[0]
+        if self.hint is not None:
+            detected, prob = self._base.detect(pcm)
+            if not self.trusted(pcm, prob):
+                return self._base.run(pcm, self.hint)[0]
+            self.language = detected
+            return self._base.run(pcm, detected)[0]
+        text, lang, prob = self._base.run(pcm, None)
+        if self.trusted(pcm, prob):
             self.language = lang
         return text
 
     def transcribe_full(self, pcm: bytes) -> str:
         return self.transcribe_pcm(pcm)
+
+    def trusted(self, pcm: bytes, prob: float) -> bool:
+        """Whether this decode's detection may fix the take's language."""
+        if len(pcm) < LEVEL_SECONDS * BYTES_PER_SEC:
+            return detection_trusted(pcm, prob)
+        if self._level is None:  # the first 30 s are all the detector hears, and they are complete now
+            self._level = speech_level(pcm)
+        return detection_trusted(pcm, prob, level=self._level)
 
 
 class StubTranscriber:
@@ -266,6 +329,70 @@ def stable_partial(prev: str | None, candidate: str) -> str | None:
     return None
 
 
+# ── Level (2026-12-02) ──────────────────────────────────────────────────────
+
+def pcm_samples(pcm: bytes) -> array:
+    """PCM16 little-endian bytes as int16 samples in native order (a trailing odd byte dropped)."""
+    samples = array("h")
+    samples.frombytes(pcm[: (len(pcm) // 2) * 2])
+    if sys.byteorder == "big":
+        samples.byteswap()
+    return samples
+
+
+def speech_level(pcm: bytes) -> float:
+    """The speech level of a take: the int16 RMS of its 20 ms frames that are not silence
+    (under SILENCE_RMS), over the first LEVEL_SECONDS. 0.0 when no frame is above the floor.
+
+    The loud parts set it and the pauses do not pull it down, so it says how loud the speech
+    is, not how much of the take was speech. Pure Python and bounded by the detector's window:
+    the same cost for a 2-second partial and a 15-minute final."""
+    samples = pcm_samples(pcm)[: int(SR * LEVEL_SECONDS)]
+    quiet = SILENCE_RMS ** 2 * LEVEL_SAMPLES  # a whole frame's energy at the silence floor
+    energy = 0.0
+    count = 0
+    for start in range(0, len(samples) - LEVEL_SAMPLES + 1, LEVEL_SAMPLES):
+        frame_energy = sum(v * v for v in samples[start:start + LEVEL_SAMPLES])
+        if frame_energy >= quiet:
+            energy += frame_energy
+            count += LEVEL_SAMPLES
+    return math.sqrt(energy / count) if count else 0.0
+
+
+def level_gain(level: float, peak: float) -> float:
+    """The gain quiet speech is raised by before a decode: what brings its RMS to
+    TARGET_SPEECH_RMS, and never so much that a sample passes PEAK_CAP.
+
+    1.0 (nothing is touched) for audio that is already at the target or louder, and for
+    silence, a noise floor and very low speech (a level under LOW_SPEECH_RMS, the same line
+    that decides whether a language may be trusted). So the gain runs from unity up to
+    TARGET_SPEECH_RMS over LOW_SPEECH_RMS (about 5.8, +15 dB); the phone's own capture gain
+    (K75) is what lifts far-field speech above that line. Whenever the peak cap would want
+    less than unity the gain is 1.0 as well: a take is never attenuated."""
+    if level < LOW_SPEECH_RMS / 32768.0:
+        return 1.0
+    gain = TARGET_SPEECH_RMS / level
+    if peak > 0.0:
+        gain = min(gain, PEAK_CAP / peak)
+    return max(1.0, gain)
+
+
+def normalise_level(pcm: bytes, audio: np.ndarray, peak: float) -> np.ndarray:
+    """A decode's float audio with [level_gain] applied; the same array when the gain is 1."""
+    gain = level_gain(speech_level(pcm) / 32768.0, peak)
+    return audio if gain == 1.0 else audio * gain
+
+
+def detection_trusted(pcm: bytes, prob: float, min_seconds: float = LANGUAGE_LOCK_S,
+                      level: float | None = None) -> bool:
+    """Whether a language detection may be believed: the detector's confidence, over enough
+    audio, and at a speech level that carries one. `level` is a cached [speech_level]; None
+    measures it."""
+    if len(pcm) < min_seconds * BYTES_PER_SEC or prob < LANGUAGE_LOCK_P:
+        return False
+    return (speech_level(pcm) if level is None else level) >= LOW_SPEECH_RMS
+
+
 # ── Finals ──────────────────────────────────────────────────────────────────
 
 def vocabulary_prompt(vocabulary: list[str] | None) -> str | None:
@@ -286,16 +413,22 @@ class FinalModelFinalizer:
         self._transcriber = transcriber
         self.name = transcriber.name
 
-    def finalize(self, pcm: bytes, language: str | None = None) -> str:
+    def finalize(self, pcm: bytes, language: str | None = None, hint: str | None = None) -> str:
         # a take that locked its language with confidence skips the detection pass (an encoder
-        # pass of its own: about a third of a short take's final); otherwise detect over all of it
+        # pass of its own: about a third of a short take's final); otherwise the model detects
+        # over its 30-second window. With the phone's hint, a detection that is not trusted
+        # decodes in the hint instead (2026-12-02); the whole take is heard here, so the
+        # partials' minimum length does not apply.
+        if language is None and hint and hint != "auto":
+            detected, prob = self._transcriber.detect(pcm)
+            language = detected if detection_trusted(pcm, prob, min_seconds=0.0) else hint
         return self._transcriber.run(pcm, language)[0]
 
 
 def final_call(finalizer, take, pcm: bytes) -> str:
-    """The finalizer on a take's audio, with the take's locked language when it can use one."""
+    """The finalizer on a take's audio, with the take's locked language (and its hint) when it has them."""
     if isinstance(finalizer, FinalModelFinalizer):
-        return finalizer.finalize(pcm, getattr(take, "language", None))
+        return finalizer.finalize(pcm, getattr(take, "language", None), getattr(take, "hint", None))
     return finalizer.finalize(pcm)
 
 
@@ -472,7 +605,9 @@ def build_app(cfg: dict, transcriber, finalizer=None) -> web.Application:
         if hasattr(transcriber, "for_take"):
             asked = request.query.get("language")
             lang = normalize_language(asked) if asked is not None else None
-            transcriber = transcriber.for_take(lang)
+            # 2026-12-02: ?language_hint=<code> is the phone's locale (karga-core forwards
+            # x-karga-language-hint); under "auto" an unsure detection decodes in it
+            transcriber = transcriber.for_take(lang, normalize_language(request.query.get("language_hint")))
         # B0: one log line per request — status, duration, audio seconds.
         # NEVER the transcript text.
         # B0: one log line per request — status, duration, audio seconds.

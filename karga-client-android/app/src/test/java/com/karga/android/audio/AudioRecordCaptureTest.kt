@@ -14,6 +14,9 @@ import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import java.util.concurrent.CountDownLatch
+import kotlin.math.abs
+import kotlin.math.sin
+import kotlin.math.sqrt
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
@@ -182,5 +185,114 @@ class AudioRecordCaptureTest {
             awaitTrue(5_000) { errors.any { it.contains("microphone failed") } },
         )
         assertTrue("broken mic released", awaitTrue(5_000) { mic.closed.get() })
+    }
+
+    // ---- K75: the capture gain -----------------------------------------------------------------
+
+    /** A mic playing a 200 Hz tone at the given RMS for [seconds], then nothing (read: 0). */
+    private fun toneMic(rms: Float, seconds: Int): FakeMic {
+        val source = ShortArray(16_000 * seconds) { i ->
+            (rms * sqrt(2f) * sin(2.0 * Math.PI * 200 * i / 16_000.0).toFloat() * Short.MAX_VALUE).toInt().toShort()
+        }
+        var position = 0
+        return FakeMic { buffer ->
+            if (position >= source.size) {
+                0
+            } else {
+                val n = minOf(buffer.size, source.size - position)
+                System.arraycopy(source, position, buffer, 0, n)
+                position += n
+                n
+            }
+        }
+    }
+
+    private fun samplesOf(pcm: ByteArray): ShortArray = ShortArray(pcm.size / 2) { i ->
+        ((pcm[2 * i].toInt() and 0xFF) or (pcm[2 * i + 1].toInt() shl 8)).toShort()
+    }
+
+    private fun rmsOf(pcm: ByteArray): Float {
+        val samples = samplesOf(pcm)
+        var sum = 0.0
+        for (sample in samples) sum += (sample.toDouble() / Short.MAX_VALUE) * (sample.toDouble() / Short.MAX_VALUE)
+        return sqrt(sum / samples.size).toFloat()
+    }
+
+    /** Runs one take of [seconds] from [mic] and returns the frames the consumers were given. */
+    private fun take(mic: FakeMic, seconds: Int): List<VoiceCapture.Frame> {
+        val capture = AudioRecordCapture(context = null, scope = scope, micOpener = { mic }, hasPermission = { true })
+        val frames = CopyOnWriteArrayList<VoiceCapture.Frame>()
+        val subscribed = CountDownLatch(1)
+        scope.launch {
+            capture.frames.onSubscription { subscribed.countDown() }.collect { frames.add(it) }
+        }
+        assertTrue(subscribed.await(5, TimeUnit.SECONDS))
+        capture.start()
+        try {
+            awaitTrue(10_000) { frames.size >= seconds * 50 }
+        } finally {
+            capture.stop()
+        }
+        return frames.toList()
+    }
+
+    @Test
+    fun `the level is measured from the gained bytes every consumer gets the same frame`() {
+        val frames = take(toneMic(0.01f, 3), seconds = 3)
+        assertTrue("${frames.size} frames", frames.size >= 150)
+        frames.forEachIndexed { i, frame ->
+            assertEquals("frame $i: level must be the RMS of the very bytes uploaded", rmsOf(frame.pcm), frame.level, 2e-5f)
+        }
+    }
+
+    @Test
+    fun `a take starts at unity and quiet speech rises to the target`() {
+        val frames = take(toneMic(0.01f, 3), seconds = 3)
+        assertEquals("the first frame goes out as it came", 0.01f, frames.first().level, 0.001f)
+        // x8 is the bound: 0.01 lands at 0.08, and stays there
+        assertEquals(SpeechAgc.TARGET_RMS, frames.last().level, SpeechAgc.TARGET_RMS * 0.05f)
+        // the rise is monotonic and gradual: no frame jumps by more than 20%
+        frames.zipWithNext().forEachIndexed { i, (before, after) ->
+            assertTrue("frame $i: $before -> $after", after.level >= before.level * 0.999f && after.level <= before.level * 1.2f)
+        }
+    }
+
+    @Test
+    fun `loud speech is left alone and every take gets its own gain`() {
+        // loud: nothing to do, and the samples come out exactly as they went in (peak 0.42)
+        val loud = take(toneMic(0.3f, 1), seconds = 1)
+        assertEquals(0.3f, loud.first().level, 0.003f)
+        assertEquals(0.3f, loud.last().level, 0.003f)
+        val inputPeak = (0.3f * sqrt(2f) * Short.MAX_VALUE).toInt()
+        assertTrue(loud.all { frame -> samplesOf(frame.pcm).all { abs(it.toInt()) <= inputPeak } })
+
+        // two takes through one capture: the gain is made per take, so the second starts at unity
+        // however far the first one climbed
+        val made = AtomicInteger()
+        val gains = CopyOnWriteArrayList<SpeechAgc>()
+        val capture = AudioRecordCapture(
+            context = null,
+            scope = scope,
+            micOpener = { toneMic(0.01f, 1) },
+            hasPermission = { true },
+            agcFactory = { made.incrementAndGet(); SpeechAgc().also { gains.add(it) } },
+        )
+        val frames = CopyOnWriteArrayList<VoiceCapture.Frame>()
+        val subscribed = CountDownLatch(1)
+        scope.launch {
+            capture.frames.onSubscription { subscribed.countDown() }.collect { frames.add(it) }
+        }
+        assertTrue(subscribed.await(5, TimeUnit.SECONDS))
+        capture.start()
+        assertTrue(awaitTrue(5_000) { gains.size == 1 && gains[0].gain > 1.5f })
+        capture.stop()
+        val firstTake = frames.size
+
+        capture.start()
+        assertTrue(awaitTrue(5_000) { frames.size >= firstTake + 5 })
+        capture.stop()
+        assertEquals("one gain per take", 2, made.get())
+        val secondTake = frames.drop(firstTake)
+        assertEquals("the second take starts at unity again", 0.01f, secondTake.first().level, 0.001f)
     }
 }

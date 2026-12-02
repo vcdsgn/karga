@@ -336,7 +336,10 @@ class ClientRuntime(
             // A6b: per-utterance engine selection — HttpSttEngine against
             // the B9 contract when configured. B0: unconfigured is an error
             // state, never a silent stub; readiness drives mic availability.
-            engine = com.karga.android.stt.SettingsBackedEngine { latestStt.value },
+            // K75: under Auto, every take also carries the phone's locale as a hint.
+            engine = com.karga.android.stt.SettingsBackedEngine(
+                languageHint = { com.karga.android.stt.systemLanguageHint() },
+            ) { latestStt.value },
             scope = scope,
             hasMicrophonePermission = {
                 appContext.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == android.content.pm.PackageManager.PERMISSION_GRANTED

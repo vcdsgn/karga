@@ -6,10 +6,13 @@ Slow model smoke (deselected by default):  -m slow
 import asyncio
 import json
 import logging
+import math
 import sys
 import time
+from array import array
 from itertools import pairwise
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -1326,20 +1329,31 @@ class _FakeWhisper:
     def __init__(self, detections):
         self.detections = list(detections)
         self.asked = []
+        self.detects: list[int] = []  # the bytes each detect() was given
 
     def run(self, pcm, language):
         self.asked.append(language)
         lang, prob = self.detections.pop(0) if language is None else (language, 1.0)
         return "text", lang, prob
 
+    def detect(self, pcm):
+        self.detects.append(len(pcm))
+        return self.detections.pop(0)
+
+
+def tone(seconds: float, level: int = 8000) -> bytes:
+    """A take's seconds of ±`level` samples: every 20 ms frame has exactly `level` for RMS, so it
+    is speech at that level and never silence."""
+    return array("h", [level, -level] * int(server.SR * seconds / 2)).tobytes()
+
 
 def test_auto_locks_the_language_after_a_confident_four_seconds():
     base = _FakeWhisper([("tr", 0.9), ("tr", 0.95), ("de", 0.99)])
     take = server.WhisperTake(base, "auto")
-    take.transcribe_pcm(b"\0" * int(server.BYTES_PER_SEC * 2.0))  # too short to trust
-    take.transcribe_pcm(b"\0" * int(server.BYTES_PER_SEC * 4.0))  # locks tr
-    take.transcribe_pcm(b"\0" * int(server.BYTES_PER_SEC * 5.0))
-    take.transcribe_full(b"\0" * int(server.BYTES_PER_SEC * 5.0))
+    take.transcribe_pcm(tone(2.0))  # too short to trust
+    take.transcribe_pcm(tone(4.0))  # locks tr
+    take.transcribe_pcm(tone(5.0))
+    take.transcribe_full(tone(5.0))
     assert base.asked == [None, None, "tr", "tr"]
 
 
@@ -1347,10 +1361,10 @@ def test_an_early_wrong_guess_does_not_lock_an_english_take():
     # 2026-11-26: English takes opened as Nynorsk at 0.60-0.74 and were decoded as Nynorsk to the end
     base = _FakeWhisper([("nn", 0.74), ("nn", 0.74), ("en", 0.9)])
     take = server.WhisperTake(base, "auto")
-    take.transcribe_pcm(b"\0" * int(server.BYTES_PER_SEC * 2.0))
-    take.transcribe_pcm(b"\0" * int(server.BYTES_PER_SEC * 4.0))  # still unsure: no lock
+    take.transcribe_pcm(tone(2.0))
+    take.transcribe_pcm(tone(4.0))  # still unsure: no lock
     assert take.language is None
-    take.transcribe_pcm(b"\0" * int(server.BYTES_PER_SEC * 6.0))  # confident English locks
+    take.transcribe_pcm(tone(6.0))  # confident English locks
     assert take.language == "en"
 
 
@@ -1358,11 +1372,11 @@ def test_an_unsure_detection_does_not_lock_and_a_fixed_language_never_detects():
     base = _FakeWhisper([("en", 0.4), ("en", 0.5)])
     take = server.WhisperTake(base, "auto")
     for _ in range(2):
-        take.transcribe_pcm(b"\0" * int(server.BYTES_PER_SEC * 3.0))
+        take.transcribe_pcm(tone(3.0))
     assert take.language is None
     fake = _FakeWhisper([])
     fixed = server.WhisperTake(fake, "tr")
-    fixed.transcribe_pcm(b"\0" * 10)
+    fixed.transcribe_pcm(tone(0.01))
     assert fake.asked == ["tr"]
 
 
@@ -1409,3 +1423,231 @@ def test_the_final_model_reuses_a_language_the_take_locked():
     take.language = "tr"
     assert server.final_call(final, take, b"\0" * 32000) == "text"
     assert base.asked == ["tr"]
+
+
+# ── 2026-12-02: far-field takes — the level, the phone's hint, and what a detection may fix ──────
+
+def test_speech_level_is_the_loud_frames_and_zero_on_silence():
+    assert server.speech_level(b"") == 0.0
+    assert server.speech_level(pcm(3.0)) == 0.0  # digital silence
+    assert server.speech_level(tone(3.0, 250)) == 0.0  # a noise floor under SILENCE_RMS
+    assert server.speech_level(tone(3.0, 1000)) == 1000.0
+    # the pauses do not pull the level down; two loud levels combine as an RMS
+    mixed = tone(1.0, 1000) + pcm(2.0) + tone(1.0, 3000)
+    assert server.speech_level(mixed) == pytest.approx(math.sqrt((1000.0 ** 2 + 3000.0 ** 2) / 2))
+    # judged over the detector's window only, so a 15-minute final costs what a partial does
+    assert server.speech_level(tone(30.0, 1000) + tone(60.0, 3000)) == 1000.0
+    # an odd trailing byte and a short tail are tolerated
+    assert server.speech_level(tone(1.0, 1000) + b"\x01") == 1000.0
+    assert server.speech_level(tone(0.5, 1000) + tone(0.013, 3000)) == 1000.0
+
+
+def test_level_gain_raises_quiet_speech_to_the_target_never_loud_audio_or_silence():
+    low = server.LOW_SPEECH_RMS / 32768.0
+    target = server.TARGET_SPEECH_RMS
+    # silence, a noise floor or very low speech: nothing is raised
+    assert server.level_gain(0.0, 0.0) == 1.0
+    assert server.level_gain(low * 0.999, 0.1) == 1.0
+    # quiet speech reaches the target: the gain is what that takes, and the
+    # most it can be is the target over the gate (about 5.8), by construction
+    assert server.level_gain(target / 4, 0.1) == pytest.approx(4.0)
+    assert server.level_gain(low, 0.1) == pytest.approx(target / low)
+    assert server.level_gain(low, 0.1) < 8.0
+    # already at the target or louder: a no-op
+    assert server.level_gain(target, 0.5) == 1.0
+    assert server.level_gain(0.3, 0.99) == 1.0
+    # the peak cap holds the gain down, and a take is never attenuated
+    assert server.level_gain(target / 4, 0.3) == pytest.approx(server.PEAK_CAP / 0.3)
+    assert server.level_gain(target / 4, 0.99) == 1.0
+    assert server.level_gain(low, 0.0) == pytest.approx(target / low)  # no peak: the gain stands
+
+
+def test_normalise_level_raises_a_quiet_take_and_leaves_silence_and_loud_audio_alone():
+    np = pytest.importorskip("numpy")
+
+    def run(raw: bytes):
+        audio = np.frombuffer(raw, dtype=np.int16).astype(np.float32) / 32768.0
+        return audio, server.normalise_level(raw, audio, float(np.abs(audio).max()))
+
+    def rms(audio) -> float:
+        return float(np.sqrt((audio.astype(np.float64) ** 2).mean()))
+
+    for untouched in (pcm(1.0), tone(1.0, 250), tone(1.0, 8000)):
+        before, after = run(untouched)
+        assert after is before, "silence, a noise floor and loud audio reach the model as they came"
+    quiet, raised = run(tone(1.0, 1000))
+    assert raised is not quiet
+    assert rms(raised) == pytest.approx(server.TARGET_SPEECH_RMS, rel=1e-5)
+    assert float(np.abs(raised).max()) <= server.PEAK_CAP
+    # a quiet take with one loud sample: the cap holds the gain to what that sample allows
+    clicked = tone(1.0, 1000)[:-2] + array("h", [16384]).tobytes()
+    _, raised = run(clicked)
+    assert float(np.abs(raised).max()) == pytest.approx(server.PEAK_CAP, rel=1e-5)
+    assert rms(raised) < server.TARGET_SPEECH_RMS
+
+
+class _Model:
+    """faster-whisper's WhisperModel without the weights: what run() and detect() hand it."""
+
+    def __init__(self, language="en", probability=0.9):
+        self.language, self.probability = language, probability
+        self.decoded: list[tuple[Any, dict]] = []
+        self.detected: list[Any] = []
+
+    def transcribe(self, audio, **options):
+        self.decoded.append((audio.copy(), options))
+        return iter([SimpleNamespace(text=" hello ")]), SimpleNamespace(
+            language=self.language, language_probability=self.probability)
+
+    def detect_language(self, audio=None, **_options):
+        assert audio is not None, "the server always passes audio="
+        self.detected.append(audio.copy())
+        return self.language, self.probability, []
+
+
+def _transcriber(model) -> server.WhisperTranscriber:
+    t = server.WhisperTranscriber.__new__(server.WhisperTranscriber)
+    t.name, t.language, t.prompt, t._model = "fake", "auto", None, model
+    return t
+
+
+def test_each_decode_hands_the_model_audio_at_the_target_level():
+    np = pytest.importorskip("numpy")
+    model = _Model(language="tr", probability=0.6)
+    t = _transcriber(model)
+    raw = tone(1.0, 1000)
+    assert t.run(raw, "en") == ("hello", "tr", 0.6)
+    audio, options = model.decoded[-1]
+    assert float(np.sqrt((audio.astype(np.float64) ** 2).mean())) == pytest.approx(server.TARGET_SPEECH_RMS, rel=1e-5)
+    assert options["language"] == "en" and options["vad_filter"] is False and options["beam_size"] == 1
+    # the detector is given the same raised audio, in one pass of its own
+    assert t.detect(raw) == ("tr", 0.6)
+    assert float(np.sqrt((model.detected[-1].astype(np.float64) ** 2).mean())) == pytest.approx(
+        server.TARGET_SPEECH_RMS, rel=1e-5)
+    # loud audio reaches the model as it came
+    t.run(tone(1.0, 8000), None)
+    assert float(np.sqrt((model.decoded[-1][0].astype(np.float64) ** 2).mean())) == pytest.approx(
+        8000 / 32768.0, rel=1e-5)
+    # an odd trailing byte is dropped before the model sees it
+    t.run(tone(1.0, 8000) + b"\x01", "en")
+    assert model.decoded[-1][0].shape == (server.SR,)
+
+
+def test_an_unsure_detection_with_a_hint_decodes_in_the_hint_and_never_locks():
+    base = _FakeWhisper([("nn", 0.7)] * 2)
+    take = server.WhisperTake(base, "auto", hint="en")
+    assert (take.language, take.hint) == (None, "en")
+    assert take.transcribe_pcm(tone(6.0)) == "text"
+    take.transcribe_pcm(tone(8.0))
+    assert base.detects == [len(tone(6.0)), len(tone(8.0))]  # detected first, every time: nothing is fixed
+    assert base.asked == ["en", "en"]  # and decoded in the hint, never in its own guess
+    assert take.language is None
+
+
+def test_a_confident_detection_wins_over_the_hint_and_locks_the_take():
+    base = _FakeWhisper([("tr", 0.9)])
+    take = server.WhisperTake(base, "auto", hint="en")
+    take.transcribe_pcm(tone(4.0))
+    assert base.asked == ["tr"] and take.language == "tr"
+    take.transcribe_pcm(tone(6.0))
+    assert base.asked == ["tr", "tr"] and len(base.detects) == 1  # locked: no more detection passes
+
+
+def test_a_confident_detection_on_very_quiet_speech_locks_nothing_with_or_without_a_hint(monkeypatch):
+    # (c): a very quiet take is a low-SNR take, and 2026-11-26's wrong languages came at 0.85-0.96.
+    # With a hint the decode goes to the hint; without one the detector's own guess is all there
+    # is, but it still fixes nothing: the next decode detects again.
+    for hint, asked in ((None, [None, None]), ("en", ["en", "en"])):
+        base = _FakeWhisper([("nn", 0.95)] * 2)
+        take = server.WhisperTake(base, "auto", hint)
+        take.transcribe_pcm(tone(6.0, 200))
+        take.transcribe_pcm(tone(8.0, 200))
+        assert take.language is None, hint
+        assert base.asked == asked
+    # digital silence and a noise floor are not a language either, however confident
+    for quiet in (pcm(5.0), tone(5.0, 290)):
+        base = _FakeWhisper([("nn", 0.99)])
+        take = server.WhisperTake(base, "auto")
+        take.transcribe_pcm(quiet)
+        assert take.language is None
+    # the level is measured once the detector's window is complete, not again on every decode
+    measured = []
+    original = server.speech_level
+    monkeypatch.setattr(server, "speech_level", lambda pcm: (measured.append(len(pcm)), original(pcm))[1])
+    base = _FakeWhisper([("tr", 0.9)] * 4)
+    take = server.WhisperTake(base, "auto", hint="en")
+    for seconds in (30.0, 40.0, 50.0):
+        take.transcribe_pcm(tone(seconds, 200))
+    assert measured == [len(tone(30.0))]
+    assert take.language is None and base.asked == ["en"] * 3
+
+
+def test_the_final_model_follows_the_hint_unless_its_own_detection_is_trusted():
+    base = _FakeWhisper([("nn", 0.7)])
+    take = server.WhisperTake(_FakeWhisper([]), "auto", hint="en")
+    assert server.final_call(server.FinalModelFinalizer(base), take, tone(5.0)) == "text"
+    assert base.asked == ["en"] and base.detects == [len(tone(5.0))]
+    # a confident detection is heard even on a take shorter than the partials' minimum...
+    sure = _FakeWhisper([("tr", 0.9)])
+    assert server.FinalModelFinalizer(sure).finalize(tone(2.0), None, "en") == "text"
+    assert sure.asked == ["tr"]
+    # ...but not on very quiet speech
+    quiet = _FakeWhisper([("tr", 0.9)])
+    server.FinalModelFinalizer(quiet).finalize(tone(5.0, 200), None, "en")
+    assert quiet.asked == ["en"]
+    # a locked take is decoded in its language with no detection, hint or not
+    locked = server.WhisperTake(_FakeWhisper([]), "auto", hint="en")
+    locked.language = "tr"
+    plain = _FakeWhisper([])
+    server.final_call(server.FinalModelFinalizer(plain), locked, tone(5.0))
+    assert plain.asked == ["tr"] and plain.detects == []
+    # and without a hint the final keeps detecting for itself, whatever its confidence
+    bare = _FakeWhisper([("nn", 0.6)])
+    assert server.FinalModelFinalizer(bare).finalize(tone(5.0)) == "text"
+    assert bare.asked == [None] and bare.detects == []
+
+
+class _TakeBackend(_FakeWhisper):
+    """The fake as the app meets it: a backend whose takes are the server's own."""
+
+    def __init__(self, detections):
+        super().__init__(detections)
+        self.takes: list[server.WhisperTake] = []
+
+    def for_take(self, language=None, hint=None):
+        take = server.WhisperTake(self, language or "auto", hint)
+        self.takes.append(take)
+        return take
+
+
+@pytest.mark.asyncio
+async def test_the_language_hint_reaches_the_take_and_an_unsure_take_decodes_in_it():
+    backend = _TakeBackend([("nn", 0.7)] * 8)
+    srv = await start_server(backend)
+    async with ClientSession() as client:
+        url = f"http://{srv.host}:{srv.port}/v1/stt"
+        resp, lines = await ndjson_post(client, url + "?language=auto&language_hint=EN-us", tone(4.2))
+        assert resp.status == 200 and lines[-1] == {"final": "text"}
+    await srv.close()
+    (take,) = backend.takes
+    assert (take.hint, take.language) == ("en", None)
+    # every decode (two partials, the stop tail, the final) detected first and then
+    # decoded in the hint, never in its own unsure guess
+    assert len(backend.detects) == 4 and backend.asked == ["en"] * 4
+
+
+@pytest.mark.asyncio
+async def test_a_fixed_language_ignores_the_hint_and_an_unknown_hint_is_dropped():
+    backend = _TakeBackend([("nn", 0.6)] * 8)
+    srv = await start_server(backend)
+    async with ClientSession() as client:
+        url = f"http://{srv.host}:{srv.port}/v1/stt"
+        resp, _ = await ndjson_post(client, url + "?language=tr&language_hint=en", tone(1.0))
+        assert resp.status == 200
+        resp, _ = await ndjson_post(client, url + "?language_hint=klingon", tone(1.0))
+        assert resp.status == 200
+    await srv.close()
+    fixed, unknown = backend.takes
+    assert (fixed.language, fixed.hint) == ("tr", None)
+    assert backend.asked == ["tr", "tr", None, None] and backend.detects == []
+    assert (unknown.language, unknown.hint) == (None, None)

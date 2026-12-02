@@ -128,7 +128,7 @@ The executable specification is the fixture set in `testdata/contracts/` (regene
   - Sessions: `session.create` (with `source: "karga"` and `idempotency_key`), `session.resume`, `session.list`, `session.history`, `session.events.since`, `session.title`, `session.mutate`.
   - Turns and requests: `prompt.submit`, `session.interrupt`, `session.steer`, `approval.respond`.
   - Unknown notifications are ignored.
-  - Settings for the chat (F18, K54, K74): `config.set key=model value="<model> --provider <slug> --session [--reasoning <level>]"` and `config.set key=reasoning value=<level>`, each with the chat's `session_id`; a reasoning set must never go out without a live session, since Hermes then writes the level as the profile default for every chat. `config.get key=reasoning` reads the chat's level. The Default model sheet writes `--global` instead of `--session`.
+  - Settings for the chat (F18, K54, K75): `config.set key=model value="<model> --provider <slug> --session [--reasoning <level>]"` and `config.set key=reasoning value=<level>`, each with the chat's `session_id`; a reasoning set must never go out without a live session, since Hermes then writes the level as the profile default for every chat. `config.get key=reasoning` reads the chat's level. The Default model sheet writes `--global` instead of `--session`.
 - **Profile (K68):** the server answers for one Hermes profile, the one `karga setup` saved (`profile` in `karga.toml`); its dashboard runs in it (`hermes --profile <name> dashboard`, plus `--isolated` for a named profile).
   - A request's `params.profile` is set to that profile, whatever the phone sent; `profiles.describe|configure|get_asset|set_asset` get it as `name`.
   - Refused with Hermes' own `4001 profile_mismatch`: every other `profiles.*` verb, any other parameter key naming a profile (at any depth), and a `cron.manage` delivery to another profile's Bot Chat.
@@ -140,7 +140,7 @@ The executable specification is the fixture set in `testdata/contracts/` (regene
 
 **Dictation (K50):**
 - `GET /v1/stt/config` (signed like the chat handshake) returns `{base_url, token}`: `base_url` is `http://<core bind>/dictation`; `token` is `kd1.<device key>.<hmac>`, bound to the paired device's key, so unpairing revokes it. No `[dictation]` → 404 after auth.
-- `POST /dictation/v1/stt` with `Authorization: Bearer <token>`: raw PCM16 mono 16 kHz in, NDJSON `{"partial"}` / `{"final"}` / `{"error"}` out.
+- `POST /dictation/v1/stt` with `Authorization: Bearer <token>`: raw PCM16 mono 16 kHz in, NDJSON `{"partial"}` / `{"final"}` / `{"error"}` out. Two optional request headers carry the phone's language (each a Whisper code, or `auto`): `X-Karga-Language` (the phone's dictation language setting) and `X-Karga-Language-Hint` (K75: the phone's locale, sent only while the setting is Auto). karga-core forwards both to karga-whisper as `?language=` and `?language_hint=`; on the speech API path the language becomes the multipart `language` field and the hint is dropped, since that API has no such field.
   - **local:** streamed both ways to karga-whisper with core's own key; 503 + `Retry-After` passes through.
   - **api:** core collects the take (15 min cap), sends one WAV to `<url>/audio/transcriptions`, and answers one `final` (or `error`) line.
 - `GET /dictation/health`: local asks karga-whisper; api answers from configuration and sends nothing (K24).

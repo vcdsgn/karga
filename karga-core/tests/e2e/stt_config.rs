@@ -118,6 +118,8 @@ async fn phone_token(addr: SocketAddr) -> String {
 
 /// What a fake provider saw: the Authorization header and the body length.
 type Seen = Arc<Mutex<Vec<(String, usize)>>>;
+/// The query of each `/v1/stt` request the fake karga-whisper was sent, as `Uri::query` gives it (no `?`).
+type Queries = Arc<Mutex<Vec<String>>>;
 
 async fn serve(app: axum::Router) -> SocketAddr {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -126,13 +128,19 @@ async fn serve(app: axum::Router) -> SocketAddr {
     addr
 }
 
-/// A fake karga-whisper: answers `/v1/stt` with one partial and a final naming the byte count.
 async fn fake_whisper(seen: Seen) -> SocketAddr {
+    fake_whisper_asked(seen, Queries::default()).await
+}
+
+/// A fake karga-whisper: answers `/v1/stt` with one partial and a final naming the byte count.
+async fn fake_whisper_asked(seen: Seen, queries: Queries) -> SocketAddr {
     let stt = {
         let seen = seen.clone();
-        move |headers: HeaderMap, body: axum::body::Bytes| async move {
+        let queries = queries.clone();
+        move |uri: axum::http::Uri, headers: HeaderMap, body: axum::body::Bytes| async move {
             let auth = headers.get("authorization").and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
             seen.lock().unwrap().push((auth.clone(), body.len()));
+            queries.lock().unwrap().push(uri.query().unwrap_or("").to_string());
             if auth != format!("Bearer {WHISPER_KEY}") {
                 return (StatusCode::UNAUTHORIZED, String::new());
             }
@@ -203,6 +211,37 @@ async fn local_takes_stream_through_to_karga_whisper_with_cores_key() {
     let (st, body) = call(sc.addr, "GET", "/dictation/health", &auth, b"").await;
     assert_eq!(st, 200, "{body}");
     assert!(body.contains("\"provider\":\"local\""), "{body}");
+}
+
+#[tokio::test]
+async fn the_language_and_the_locale_hint_reach_karga_whisper_as_the_query() {
+    let seen = Seen::default();
+    let queries = Queries::default();
+    let whisper = fake_whisper_asked(seen.clone(), queries.clone()).await;
+    let section = dictation_section("language", crate::config::SpeechProvider::Local, format!("http://{whisper}"), WHISPER_KEY);
+    let sc = spawn_sidecar_full(base_cfg(Some(section))).await;
+    let token = phone_token(sc.addr).await;
+
+    let cases: [(&str, &str); 5] = [
+        // Auto, with the phone's locale as the hint (K75)
+        ("X-Karga-Language: auto\r\nX-Karga-Language-Hint: EN-us\r\n", "language=auto&language_hint=en"),
+        // A fixed language carries no hint
+        ("X-Karga-Language: tr-TR\r\nX-Karga-Language-Hint: en\r\n", "language=tr"),
+        // A hint alone still reaches the server's configured language setting
+        ("X-Karga-Language-Hint: de\r\n", "language_hint=de"),
+        // What is not a code is dropped in karga-core and never forwarded
+        ("X-Karga-Language: klingon\r\nX-Karga-Language-Hint: e&x=1\r\n", ""),
+        // No headers: the query karga-whisper had before
+        ("", ""),
+    ];
+    for (headers, _) in cases {
+        let auth = format!("Authorization: Bearer {token}\r\n{headers}");
+        let (st, body) = call(sc.addr, "POST", "/dictation/v1/stt", &auth, &[0u8; 64]).await;
+        assert_eq!(st, 200, "{headers:?}: {body}");
+    }
+    assert_eq!(queries.lock().unwrap().as_slice(), cases.map(|(_, query)| query.to_string()));
+    // and every one of them was karga-core's own request, with its own key
+    assert!(seen.lock().unwrap().iter().all(|(auth, _)| auth == &format!("Bearer {WHISPER_KEY}")));
 }
 
 #[tokio::test]

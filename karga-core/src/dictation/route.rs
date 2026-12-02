@@ -39,10 +39,23 @@ pub const PREFIX: &str = "/dictation";
 /// Token format version; the HMAC input starts with the same label.
 /// F25.06: the phone's dictation language, "auto" or a Whisper code; forwarded to the provider.
 pub const LANGUAGE_HEADER: &str = "x-karga-language";
+/// 2026-12-02 (K75): the phone's locale, a Whisper code. Forwarded to karga-whisper beside the
+/// language, as a hint for a take that has not detected its own yet. The speech API path has no
+/// such field, so it is read there and not sent.
+pub const LANGUAGE_HINT_HEADER: &str = "x-karga-language-hint";
 
 /// A language code the providers understand: "auto", or 2-3 lowercase letters (region tags trimmed).
 pub fn language_from(headers: &HeaderMap) -> Option<String> {
-    let raw = headers.get(LANGUAGE_HEADER)?.to_str().ok()?.trim().to_ascii_lowercase();
+    code_from(headers.get(LANGUAGE_HEADER))
+}
+
+/// The hint, validated like [language_from]. "auto" is no hint and reads as none.
+pub fn language_hint_from(headers: &HeaderMap) -> Option<String> {
+    code_from(headers.get(LANGUAGE_HINT_HEADER)).filter(|code| code != "auto")
+}
+
+fn code_from(value: Option<&HeaderValue>) -> Option<String> {
+    let raw = value?.to_str().ok()?.trim().to_ascii_lowercase();
     let code = raw.split(['-', '_']).next()?.to_string();
     (code == "auto" || ((2..=3).contains(&code.len()) && code.bytes().all(|b| b.is_ascii_lowercase()))).then_some(code)
 }
@@ -235,8 +248,10 @@ pub async fn stt(
     // The take id is logged; audio and text never are.
     tracing::info!(take = ?take.as_ref().and_then(|t| t.to_str().ok()), provider = ?dictation.provider, "dictation take");
     let language = language_from(&headers);
+    // A fixed language needs no hint: karga-whisper would only ignore it there.
+    let hint = language_hint_from(&headers).filter(|_| language.as_deref().unwrap_or("auto") == "auto");
     match dictation.provider {
-        SpeechProvider::Local => local_stream(&dictation, take, language, body).await,
+        SpeechProvider::Local => local_stream(&dictation, take, language, hint, body).await,
         SpeechProvider::Api => api_take(&dictation, language, body).await,
     }
 }
@@ -276,7 +291,13 @@ pub async fn cleanup(
 }
 
 /// Passes the phone's stream to karga-whisper and its NDJSON answer back, both unbuffered.
-async fn local_stream(dictation: &Dictation, take: Option<HeaderValue>, language: Option<String>, body: Body) -> Response {
+async fn local_stream(
+    dictation: &Dictation,
+    take: Option<HeaderValue>,
+    language: Option<String>,
+    hint: Option<String>,
+    body: Body,
+) -> Response {
     let connect = tokio::net::TcpStream::connect(&dictation.local_authority);
     let stream = match tokio::time::timeout(LOCAL_CONNECT_TIMEOUT, connect).await {
         Ok(Ok(stream)) => stream,
@@ -293,8 +314,15 @@ async fn local_stream(dictation: &Dictation, take: Option<HeaderValue>, language
     tokio::spawn(async move {
         let _ = conn.await;
     });
-    // karga-whisper takes the language as ?language= (auto detects once per take)
-    let query = language.map(|l| format!("?language={l}")).unwrap_or_default();
+    // karga-whisper takes the language as ?language= (auto detects once per take) and the
+    // phone's locale as ?language_hint= (K75). Both are validated codes, never free text.
+    let mut query = String::new();
+    for (name, value) in [("language", language), ("language_hint", hint)].into_iter().filter_map(|(n, v)| v.map(|v| (n, v))) {
+        query.push(if query.is_empty() { '?' } else { '&' });
+        query.push_str(name);
+        query.push('=');
+        query.push_str(&value);
+    }
     let mut request = hyper::Request::post(format!("{}/v1/stt{query}", base_path(&dictation.endpoint.url)))
         .header(header::HOST, dictation.local_authority.as_str())
         .header(header::CONTENT_TYPE, "application/octet-stream")
@@ -448,6 +476,31 @@ mod language_tests {
         assert_eq!(with("klingon"), None);
         assert_eq!(with("e&x=1"), None);
         assert_eq!(language_from(&HeaderMap::new()), None);
+    }
+
+    #[test]
+    fn the_language_hint_is_validated_the_same_way_and_auto_is_no_hint() {
+        let hint = |v: &str| {
+            let mut h = HeaderMap::new();
+            h.insert(LANGUAGE_HINT_HEADER, v.parse().unwrap());
+            language_hint_from(&h)
+        };
+        assert_eq!(hint("en").as_deref(), Some("en"));
+        assert_eq!(hint(" de-DE ").as_deref(), Some("de"));
+        assert_eq!(hint("TR").as_deref(), Some("tr"));
+        assert_eq!(hint("yue").as_deref(), Some("yue"));
+        // what could reach a URL or a provider is refused before that
+        for junk in ["auto", "klingon", "e&x=1", "e?y=2", "en/../../x", "", "e n"] {
+            assert_eq!(hint(junk), None, "{junk:?}");
+        }
+        assert_eq!(language_hint_from(&HeaderMap::new()), None);
+        // the two headers are read apart: a hint is not a language and the other way round
+        let mut h = HeaderMap::new();
+        h.insert(LANGUAGE_HINT_HEADER, "en".parse().unwrap());
+        assert_eq!(language_from(&h), None);
+        h = HeaderMap::new();
+        h.insert(LANGUAGE_HEADER, "en".parse().unwrap());
+        assert_eq!(language_hint_from(&h), None);
     }
 }
 

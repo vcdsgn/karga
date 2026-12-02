@@ -149,7 +149,8 @@ class SttVoiceContractTest {
         scope.runCurrent()
         val recording = stt.state.value as SttController.VoiceState.Recording
         assertEquals(VoiceLevelMeter.WINDOW, recording.levels.size)
-        assertEquals("newest last, normalised", 0.4f, recording.levels.last(), 1e-6f)
+        // K75: the scale follows the take — its first word is its peak, drawn at the target (was a fixed ×4)
+        assertEquals("newest last, normalised", VoiceLevelMeter.TARGET, recording.levels.last(), 1e-6f)
         assertEquals("level keeps A4's meaning: the raw frame RMS", 0.1f, recording.level, 1e-6f)
     }
 
