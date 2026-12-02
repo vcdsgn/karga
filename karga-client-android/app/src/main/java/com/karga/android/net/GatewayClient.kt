@@ -151,6 +151,8 @@ class GatewayClient(
     /** FX1-8 (AUD1 instrumentation): connect-phase marks (connect/ready/online)
      *  feed [ConnectTiming] — one `VxConnect` logcat line per connect. */
     private val onPhase: (String) -> Unit = {},
+    /** Link stability: where the outbound guard's burst lines go (the device log by default; a test's sink otherwise). */
+    private val onLinkWarning: (String) -> Unit = LinkLog::warn,
 ) {
 
     private val ownJobs = SupervisorJob(scope.coroutineContext[Job])
@@ -218,6 +220,33 @@ class GatewayClient(
     private fun emitEvent(frame: GatewayFrame.Event) {
         if (_events.subscriptionCount.value == 0) droppedEvents.incrementAndGet()
         _events.tryEmit(frame)
+    }
+
+    /**
+     * Link stability (BRIEF "Link stability", 2026-12-02): what the outbound guard ([OutboundRateGuard]) held
+     * back, per connection, summed over every connection of this client: QA counters like [malformedFrames].
+     * [outboundBursts] counts the seconds over the limit, [outboundPeakPerSecond] the most frames any one second
+     * presented. The sidecar counts the same frames by connection id (`proxy.rs`, `/health` `connections`).
+     */
+    val outboundWaited = AtomicLong(0)
+    val outboundRefused = AtomicLong(0)
+    val outboundBursts = AtomicLong(0)
+    val outboundPeakPerSecond = AtomicLong(0)
+
+    /** The current connection's guard: a fresh one per attempt ([beginAttempt]), on the client's own clock. */
+    @Volatile
+    internal var outbound: OutboundRateGuard = newOutboundGuard()
+        private set
+
+    private fun newOutboundGuard() = OutboundRateGuard(now = now, warn = onLinkWarning)
+
+    /** The guard is per connection: its totals join the client's before the next connection gets a fresh one. */
+    private fun foldOutbound() {
+        val guard = outbound
+        outboundWaited.addAndGet(guard.waited.toLong())
+        outboundRefused.addAndGet(guard.refused.toLong())
+        outboundBursts.addAndGet(guard.bursts.toLong())
+        outboundPeakPerSecond.updateAndGet { maxOf(it, guard.peakPerSecond.toLong()) }
     }
 
     /**
@@ -323,6 +352,7 @@ class GatewayClient(
      * calls fail with [ClientStoppedException].
      */
     fun stop() {
+        foldOutbound()
         transport.disconnect()
         openGate()
         ownJobs.cancel()
@@ -482,6 +512,8 @@ class GatewayClient(
         gateOpen = false
         gateBuffer.clear()
         replayVerdicts.clear()
+        foldOutbound() // the last connection's guard is summed before this one gets its own
+        outbound = newOutboundGuard()
     }
 
     /** FX1-2: settle the current attempt and drain gated frames in order. */
@@ -760,6 +792,8 @@ class GatewayClient(
         }
         if (queueIfOffline && !socketUp) return parkAndAwait(id, wire)
         val call = PendingCall(CompletableDeferred())
+        noteOutbound(wire)
+        outbound.awaitToken()
         pending[id] = call
         try {
             if (!transport.send(wire)) {
@@ -771,6 +805,9 @@ class GatewayClient(
             pending.remove(id)
         }
     }
+
+    /** Link stability: every frame about to go out is counted; the guard's burst line goes to [onLinkWarning]. */
+    private fun noteOutbound(wire: String) = outbound.onSend(wire)
 
     private suspend fun parkAndAwait(id: Long, wire: String): GatewayFrame.Response {
         val call = PendingCall(CompletableDeferred())
@@ -798,6 +835,8 @@ class GatewayClient(
 
     private suspend fun performRpc(id: Long, wire: String): GatewayFrame.Response {
         val call = PendingCall(CompletableDeferred())
+        noteOutbound(wire)
+        outbound.awaitToken()
         pending[id] = call
         try {
             if (!transport.send(wire)) throw NotConnectedException("send refused, id=$id")
@@ -992,6 +1031,9 @@ class GatewayClient(
         // to throw on the main thread: V, 2026-11-26, a clarify that timed out at 22:23:59 was answered at 22:24:22
         // and the app died. The card is told "not delivered" instead.
         if (!openPromptMap.containsKey(prompt.srqId)) return false
+        // An answer is one tap of the user's, never a flood: it is counted (the burst line names it) but never held
+        // back or refused, so a card is never "not delivered" because of the guard.
+        noteOutbound(wire)
         val sent = transport.send(wire)
         if (sent) openPromptMap.remove(prompt.srqId)
         return sent
@@ -1079,13 +1121,16 @@ class GatewayClient(
         _resync.emit(ResyncSignal.Replayed(sessionId, result.count.toInt(), result.truncated))
     }
 
-    private fun flushOutbox() {
+    /** The parked frames go out in arrival order, each with room from the outbound guard (link stability). */
+    private suspend fun flushOutbox() {
         while (true) {
             val entry = outbox.peekFirst() ?: break
             if (pending[entry.id] == null) {
                 outbox.removeFirst() // caller cancelled while parked
                 continue
             }
+            noteOutbound(entry.wire)
+            outbound.awaitToken()
             if (!transport.send(entry.wire)) break // socket died mid-flush; rest stays parked
             outbox.removeFirst()
         }

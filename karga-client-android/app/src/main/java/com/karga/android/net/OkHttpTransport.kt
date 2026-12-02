@@ -33,33 +33,46 @@ class OkHttpTransport(
     private var socket: WebSocket? = null
     private var state: State = State.IDLE
 
+    /**
+     * Counts connect attempts. A challenge is fetched asynchronously; the attempt that asked for it owns the
+     * socket it opens, so a challenge that answers after [disconnect] (and after a later [connect] has begun) opens
+     * nothing. Before this, `connect → disconnect → connect` inside one challenge round trip could open two
+     * sockets on one transport (link stability, 2026-12-02: the journal shows the phone's push-wake connections
+     * arriving in pairs).
+     */
+    private var generation = 0
+
     private enum class State { IDLE, CONNECTING, OPEN, CLOSED }
 
     override val events: SharedFlow<TransportEvent> = _events
 
     override fun connect() {
-        synchronized(lock) {
+        val attempt = synchronized(lock) {
             when (state) {
                 State.IDLE, State.CLOSED -> Unit
                 else -> return // connecting or open — idempotent
             }
             state = State.CONNECTING
+            ++generation
         }
         fetchChallenge.fetch(config.challengeUrl) { result ->
             result.fold(
                 onSuccess = { nonce ->
                     onPhase("challenge") // FX1-8
-                    openSocket(nonce)
+                    openSocket(nonce, attempt)
                 },
                 onFailure = { cause ->
-                    synchronized(lock) { if (state == State.CONNECTING) state = State.IDLE }
+                    synchronized(lock) {
+                        // a failure of an attempt that is no longer current is not this transport's state
+                        if (state == State.CONNECTING && generation == attempt) state = State.IDLE
+                    }
                     _events.tryEmit(TransportEvent.Failure(cause))
                 },
             )
         }
     }
 
-    private fun openSocket(nonce: String) {
+    private fun openSocket(nonce: String, attempt: Int) {
         // N16 P3b (R4e C7): a broken device key throws inside the signing
         // call — on the OkHttp callback thread, with no catch anywhere =
         // process death. Catch it at the boundary: the failure reaches the
@@ -68,7 +81,7 @@ class OkHttpTransport(
         val headers = try {
             SidecarHandshake.headers(key, nonce)
         } catch (e: DeviceKeyUnavailableException) {
-            synchronized(lock) { if (state == State.CONNECTING) state = State.IDLE }
+            synchronized(lock) { if (state == State.CONNECTING && generation == attempt) state = State.IDLE }
             _events.tryEmit(TransportEvent.Failure(e))
             return
         }
@@ -80,7 +93,8 @@ class OkHttpTransport(
             .header(WsCompression.HEADER, WsCompression.GZIP1)
             .build()
         synchronized(lock) {
-            if (state != State.CONNECTING) return // disconnect() raced us
+            // disconnect() raced us, or a newer connect() owns the attempt: this challenge opens nothing
+            if (state != State.CONNECTING || generation != attempt) return
             client.newWebSocket(request, listener)
         }
     }
@@ -88,6 +102,7 @@ class OkHttpTransport(
     override fun disconnect() {
         synchronized(lock) {
             state = State.CLOSED
+            ++generation // a challenge still in flight belongs to the attempt that just ended
             socket?.close(NORMAL_CLOSE, "client shutdown")
             socket = null
         }

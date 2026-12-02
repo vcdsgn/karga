@@ -36,8 +36,10 @@ use axum::routing::get;
 use axum::{Json, Router};
 use futures_util::{Sink, SinkExt, Stream, StreamExt};
 use std::borrow::Cow;
+use std::collections::{HashMap, VecDeque};
 use std::net::SocketAddr;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::sync::{mpsc, watch};
 use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode as TsCloseCode;
@@ -66,6 +68,21 @@ const SEND_GRACE: Duration = Duration::from_secs(2);
 
 /// Answers to refused frames (K68) waiting for the phone's leg; a phone that keeps sending them waits too.
 const ANSWERS_IN_FLIGHT: usize = 8;
+
+/// Frames in one one-second window from the phone that count as a burst
+/// (BRIEF "Link stability": the floods of 2026-11-26/27 ran at 700–3,200 a
+/// second; a chat's sends wait for their answers and never come near this).
+pub const BURST_FRAMES_PER_SEC: u32 = 200;
+
+/// Method names kept for the burst line: those of the window's first frames.
+pub const BURST_METHODS_KEPT: usize = 8;
+
+/// The window the per-second rates are measured over, and the sampler's period.
+pub const LIVE_WINDOW: Duration = Duration::from_secs(1);
+
+/// A connection with traffic logs its live line every this many windows; the
+/// burst line does not wait for it.
+const LIVE_LOG_EVERY: u32 = 5;
 
 // Per-IP token buckets (AUDIT F4).
 const CHALLENGE_BURST: u32 = 10;
@@ -115,6 +132,338 @@ impl DirStats {
             TM::Binary(b) => b.len() as u64,
             _ => 0,
         };
+    }
+}
+
+// ── Live per-connection counters (BRIEF "Link stability") ──────────────────
+
+/// Which way a frame went. `Up` is the phone's: client → upstream.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Dir {
+    Up,
+    Down,
+}
+
+#[derive(Debug, Default)]
+struct LiveCounters {
+    frames: AtomicU64,
+    bytes: AtomicU64,
+    /// Frames since the sampler's last tick.
+    window: AtomicU64,
+    /// The largest count any one window has had.
+    peak: AtomicU32,
+    /// The last tick's count: the frames a second `/health` shows.
+    rate: AtomicU32,
+    /// Windows over [`BURST_FRAMES_PER_SEC`] so far.
+    bursts: AtomicU32,
+    /// The method names of the current window's first frames, at most [`BURST_METHODS_KEPT`].
+    methods: Mutex<VecDeque<String>>,
+}
+
+impl LiveCounters {
+    fn note(&self, bytes: u64, method: Option<&str>) {
+        self.frames.fetch_add(1, Ordering::Relaxed);
+        self.bytes.fetch_add(bytes, Ordering::Relaxed);
+        let nth = self.window.fetch_add(1, Ordering::Relaxed);
+        // Only the window's first frames are named: a loop repeats one frame, and a line never carries more.
+        if nth < BURST_METHODS_KEPT as u64 {
+            if let Some(name) = method {
+                match self.methods.lock() {
+                    Ok(mut kept) => kept.push_back(name.to_string()),
+                    Err(poisoned) => poisoned.into_inner().push_back(name.to_string()),
+                }
+            }
+        }
+    }
+
+    /// Close the window: its count becomes the rate, the peak keeps the largest, and the first
+    /// method names leave with it.
+    fn close_window(&self) -> (u32, Vec<String>) {
+        let count = self
+            .window
+            .swap(0, Ordering::Relaxed)
+            .min(u64::from(u32::MAX)) as u32;
+        self.rate.store(count, Ordering::Relaxed);
+        self.peak.fetch_max(count, Ordering::Relaxed);
+        let methods = match self.methods.lock() {
+            Ok(mut kept) => std::mem::take(&mut *kept).into_iter().collect(),
+            Err(poisoned) => std::mem::take(&mut *poisoned.into_inner())
+                .into_iter()
+                .collect(),
+        };
+        (count, methods)
+    }
+
+    fn snapshot(&self) -> LiveSnapshot {
+        LiveSnapshot {
+            frames: self.frames.load(Ordering::Relaxed),
+            bytes: self.bytes.load(Ordering::Relaxed),
+            rate: self.rate.load(Ordering::Relaxed),
+            peak: self.peak.load(Ordering::Relaxed),
+            bursts: self.bursts.load(Ordering::Relaxed),
+        }
+    }
+}
+
+/// One direction of a [`LiveConn`] as `/health` and the log lines show it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct LiveSnapshot {
+    pub frames: u64,
+    pub bytes: u64,
+    /// Frames in the last window.
+    pub rate: u32,
+    /// The largest window so far.
+    pub peak: u32,
+    /// Windows over [`BURST_FRAMES_PER_SEC`] so far.
+    pub bursts: u32,
+}
+
+/// What one sampler tick found.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LiveSample {
+    pub up_fps: u32,
+    pub down_fps: u32,
+    /// The phone's window was over [`BURST_FRAMES_PER_SEC`]; this is the count of such windows so far.
+    pub up_bursts: u32,
+    /// The method names the window kept (the phone's frames only).
+    pub methods: Vec<String>,
+}
+
+impl LiveSample {
+    pub fn up_burst(&self) -> bool {
+        self.up_bursts > 0 && self.up_fps >= BURST_FRAMES_PER_SEC
+    }
+}
+
+/// One live connection's counters, lock-free: the frame adapters count, the
+/// sampler reads once a window and `/health` reads whenever. Bytes are the
+/// wire's (a gzipped frame counts its gzip; the end-of-session line counts the
+/// frames as forwarded), control frames are not counted, and no frame content
+/// is kept: the only text here is a handful of method names.
+#[derive(Debug)]
+pub struct LiveConn {
+    pub conn: u64,
+    pub device: String,
+    pub started: Instant,
+    up: LiveCounters,
+    down: LiveCounters,
+}
+
+impl LiveConn {
+    fn counters(&self, dir: Dir) -> &LiveCounters {
+        match dir {
+            Dir::Up => &self.up,
+            Dir::Down => &self.down,
+        }
+    }
+
+    /// Count one frame as it was read. `method` is the name of a phone request, when the frame has one.
+    pub fn note(&self, dir: Dir, bytes: u64, method: Option<&str>) {
+        self.counters(dir).note(bytes, method);
+    }
+
+    fn note_message(&self, dir: Dir, m: &Message) {
+        match m {
+            Message::Text(t) => self.note(dir, t.len() as u64, frame_method(t)),
+            Message::Binary(b) => self.note(dir, b.len() as u64, None),
+            _ => {}
+        }
+    }
+
+    fn note_tm(&self, dir: Dir, m: &TM) {
+        match m {
+            TM::Text(t) => self.note(dir, t.len() as u64, None),
+            TM::Binary(b) => self.note(dir, b.len() as u64, None),
+            _ => {}
+        }
+    }
+
+    /// Close the window and take stock of it. The sampler's unit of work; pure apart from the counters.
+    pub fn sample(&self) -> LiveSample {
+        let (up_fps, methods) = self.up.close_window();
+        let (down_fps, _) = self.down.close_window();
+        if up_fps >= BURST_FRAMES_PER_SEC {
+            self.up.bursts.fetch_add(1, Ordering::Relaxed);
+        }
+        LiveSample {
+            up_fps,
+            down_fps,
+            up_bursts: self.up.bursts.load(Ordering::Relaxed),
+            methods,
+        }
+    }
+
+    pub fn snapshot(&self, dir: Dir) -> LiveSnapshot {
+        self.counters(dir).snapshot()
+    }
+
+    /// The `/health` row: counters only.
+    fn json(&self) -> serde_json::Value {
+        let up = self.snapshot(Dir::Up);
+        let down = self.snapshot(Dir::Down);
+        serde_json::json!({
+            "conn": self.conn,
+            "device": self.device,
+            "age_ms": self.started.elapsed().as_millis() as u64,
+            "frames_up": up.frames,
+            "bytes_up": up.bytes,
+            "frames_down": down.frames,
+            "bytes_down": down.bytes,
+            "up_fps": up.rate,
+            "down_fps": down.rate,
+            "up_peak_fps": up.peak,
+            "down_peak_fps": down.peak,
+            "up_bursts": up.bursts,
+        })
+    }
+}
+
+/// The JSON-RPC method name of a text frame, for the burst line: the name and
+/// nothing else. A scan for the frame's own `"method"` key rather than a parse
+/// — it must come before any `params`, `result` or `error`, which tells a
+/// request from an answer whatever its result holds, and the phone's requests
+/// carry it ahead of their params (kotlinx writes a request as jsonrpc, id,
+/// method, params). The profile guard parses every phone frame properly anyway.
+/// None for anything that is not a request.
+pub fn frame_method(text: &str) -> Option<&str> {
+    let at = text.find("\"method\"")?;
+    for comes_first_in_an_answer in ["\"params\"", "\"result\"", "\"error\""] {
+        if text
+            .find(comes_first_in_an_answer)
+            .is_some_and(|pos| pos < at)
+        {
+            return None;
+        }
+    }
+    let rest = text[at + "\"method\"".len()..]
+        .trim_start()
+        .strip_prefix(':')?
+        .trim_start();
+    let rest = rest.strip_prefix('"')?;
+    let end = rest.find('"')?;
+    let name = &rest[..end];
+    (!name.is_empty() && name.len() <= 64 && !name.contains('\\')).then_some(name)
+}
+
+/// Live connections by id: entered when a session's task starts, left when it
+/// ends. `/health` lists them; the logs cite the same id.
+#[derive(Clone, Default)]
+pub struct LiveConns {
+    inner: Arc<Mutex<HashMap<u64, Arc<LiveConn>>>>,
+}
+
+impl LiveConns {
+    pub fn insert(&self, conn: u64, device: &str) -> Arc<LiveConn> {
+        let live = Arc::new(LiveConn {
+            conn,
+            device: device.to_string(),
+            started: Instant::now(),
+            up: LiveCounters::default(),
+            down: LiveCounters::default(),
+        });
+        self.lock().insert(conn, live.clone());
+        live
+    }
+
+    pub fn remove(&self, conn: u64) {
+        self.lock().remove(&conn);
+    }
+
+    pub fn get(&self, conn: u64) -> Option<Arc<LiveConn>> {
+        self.lock().get(&conn).cloned()
+    }
+
+    pub fn len(&self) -> usize {
+        self.lock().len()
+    }
+
+    /// The `/health` rows, by connection id: counters only, no method names.
+    pub fn json(&self) -> serde_json::Value {
+        let mut rows: Vec<Arc<LiveConn>> = self.lock().values().cloned().collect();
+        rows.sort_by_key(|c| c.conn);
+        serde_json::Value::Array(rows.iter().map(|c| c.json()).collect())
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<u64, Arc<LiveConn>>> {
+        self.inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+}
+
+/// Leaves the registry when the session's task ends, however it ends.
+struct LiveReg {
+    registry: LiveConns,
+    conn: u64,
+}
+
+impl Drop for LiveReg {
+    fn drop(&mut self) {
+        self.registry.remove(self.conn);
+    }
+}
+
+/// The burst line: the window's count, the largest so far, and the methods of the window's first
+/// frames. Names only — no id, no params, no content.
+fn log_burst(live: &LiveConn, s: &LiveSample) {
+    let up = live.snapshot(Dir::Up);
+    tracing::warn!(
+        conn = live.conn,
+        device = %live.device,
+        up_fps = s.up_fps,
+        up_peak_fps = up.peak,
+        frames_up = up.frames,
+        burst_windows = s.up_bursts,
+        first_methods = %s.methods.join(", "),
+        "burst from the phone"
+    );
+}
+
+/// The sampler: once a window, close it and log what it held. A connection
+/// with traffic logs its live line every [`LIVE_LOG_EVERY`] windows; a window
+/// over [`BURST_FRAMES_PER_SEC`] from the phone is a warn line at once, naming
+/// the methods of its first frames, and then one every [`LIVE_LOG_EVERY`] windows
+/// of the burst while it lasts. Ends when dropped, with the session; the
+/// session closes the last window itself ([`proxy`]).
+async fn sample_live(live: Arc<LiveConn>) {
+    let mut busy_windows = 0u32;
+    let mut burst_windows_since_line = 0u32;
+    loop {
+        tokio::time::sleep(LIVE_WINDOW).await;
+        let s = live.sample();
+        if s.up_fps == 0 && s.down_fps == 0 {
+            continue;
+        }
+        busy_windows += 1;
+        if s.up_burst() {
+            burst_windows_since_line += 1;
+            // the first window of a burst at once, then one line every LIVE_LOG_EVERY windows while it lasts
+            if s.up_bursts == 1 || burst_windows_since_line >= LIVE_LOG_EVERY {
+                burst_windows_since_line = 0;
+                log_burst(&live, &s);
+            }
+        } else {
+            burst_windows_since_line = 0;
+        }
+        if busy_windows >= LIVE_LOG_EVERY {
+            busy_windows = 0;
+            let up = live.snapshot(Dir::Up);
+            let down = live.snapshot(Dir::Down);
+            tracing::info!(
+                conn = live.conn,
+                device = %live.device,
+                age_ms = live.started.elapsed().as_millis() as u64,
+                frames_up = up.frames,
+                bytes_up = up.bytes,
+                frames_down = down.frames,
+                bytes_down = down.bytes,
+                up_fps = s.up_fps,
+                down_fps = s.down_fps,
+                up_peak_fps = up.peak,
+                down_peak_fps = down.peak,
+                "session live"
+            );
+        }
     }
 }
 
@@ -465,6 +814,8 @@ pub struct AppState {
     /// N12: live `/ws` sessions per device fingerprint — the observer's
     /// device-attached suppression input (R4c §2.1).
     pub live: LiveDevices,
+    /// Live per-connection counters (BRIEF "Link stability"): what `/health` lists while sessions run.
+    pub live_conns: LiveConns,
 }
 
 pub struct Limiters {
@@ -575,6 +926,7 @@ pub fn router_with_push(
             std::time::Duration::from_secs(60),
         ),
         live,
+        live_conns: LiveConns::default(),
     });
     Router::new()
         .route("/health", get(health))
@@ -645,14 +997,16 @@ pub fn router_with_push(
         .with_state(state)
 }
 
-/// Liveness, and the Hermes profile this server serves (K68) so a phone can name it: the pairing
-/// contract carries none.
+/// Liveness, the Hermes profile this server serves (K68) so a phone can name it: the pairing
+/// contract carries none. `connections` lists the live sessions' counters while they run (BRIEF
+/// "Link stability"): the `metrics` frame counters move only when a session ends.
 async fn health(State(state): State<Arc<AppState>>) -> impl IntoResponse {
     Json(serde_json::json!({
         "ok": true,
         "service": "karga-core",
         "profile": state.cfg.profile,
         "metrics": state.metrics.snapshot(),
+        "connections": state.live_conns.json(),
     }))
 }
 
@@ -1071,6 +1425,13 @@ async fn proxy(
     let _live = state.live.guard(&device);
     let started = Instant::now();
     let mut shutdown_rx = state.shutdown.subscribe();
+    // BRIEF "Link stability": counted from the moment the session's task starts, upstream dial
+    // included, so a connect that hangs is on /health too; the row leaves with this task.
+    let live = state.live_conns.insert(conn, &device);
+    let _live_reg = LiveReg {
+        registry: state.live_conns.clone(),
+        conn,
+    };
 
     // Raced with SIGTERM during the upgrade handshake — don't even dial.
     if *shutdown_rx.borrow_and_update() {
@@ -1101,6 +1462,19 @@ async fn proxy(
         Ok((upstream, _resp)) => {
             let (us, ur) = upstream.split();
             let (cs, cr) = client.split();
+            // The live counters are kept where each frame is read, so the pumps stay as they are.
+            let live_up = live.clone();
+            let cr = cr.inspect(move |item| {
+                if let Ok(m) = item {
+                    live_up.note_message(Dir::Up, m);
+                }
+            });
+            let live_down = live.clone();
+            let ur = ur.inspect(move |item| {
+                if let Ok(m) = item {
+                    live_down.note_tm(Dir::Down, m);
+                }
+            });
             let (td_tx, td_up) = watch::channel(false);
             let td_down = td_tx.subscribe();
             let shut_up = shutdown_rx.clone();
@@ -1118,10 +1492,25 @@ async fn proxy(
                 let _ = td_tx.send(true);
                 r
             };
-            let ((to_client_reason, s_down), (to_upstream_reason, s_up)) = tokio::join!(up, down);
+            let pumps = async { tokio::join!(up, down) };
+            // The sampler lives exactly as long as the pumps: it never ends on its own, so the
+            // select below is the join, and dropping it is its exit.
+            let ((to_client_reason, s_down), (to_upstream_reason, s_up)) = tokio::select! {
+                r = pumps => r,
+                () = sample_live(live.clone()) => unreachable!("the sampler ends only when dropped"),
+            };
+
+            // The window the sampler did not get to close (under a second long, so its count is a
+            // floor): a short flood still gets its line, and the ended line its peak.
+            let last = live.sample();
+            if last.up_burst() {
+                log_burst(&live, &last);
+            }
 
             state.metrics.add_down(s_down.frames, s_down.bytes); // upstream→client
             state.metrics.add_up(s_up.frames, s_up.bytes); // client→upstream
+            let up_peak = live.snapshot(Dir::Up).peak;
+            let down_peak = live.snapshot(Dir::Down).peak;
             tracing::info!(
                 conn,
                 device = %device,
@@ -1131,6 +1520,8 @@ async fn proxy(
                 bytes_up = s_up.bytes,
                 frames_down = s_down.frames,
                 bytes_down = s_down.bytes,
+                up_peak_fps = up_peak,
+                down_peak_fps = down_peak,
                 dur_ms = started.elapsed().as_millis() as u64,
                 "session ended"
             );
@@ -1154,12 +1545,19 @@ async fn proxy(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use base64::engine::general_purpose::STANDARD as B64;
+    use base64::Engine;
+    use ed25519_dalek::{Signer, SigningKey};
+    use futures_util::{SinkExt, StreamExt};
     use futures_util::stream;
     use std::convert::Infallible;
     use std::io;
     use std::pin::Pin;
     use std::task::{Context, Poll};
+    use tokio::net::TcpListener;
     use tokio::sync::mpsc;
+    use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+    use tokio_tungstenite::tungstenite::http::HeaderValue;
 
     fn watches() -> (
         (watch::Sender<bool>, watch::Receiver<bool>),
@@ -1669,5 +2067,404 @@ mod tests {
         assert_eq!(answer["id"], 4);
         assert_eq!(answer["error"]["code"], 4001);
         assert_eq!(answer["error"]["message"], "profile_mismatch");
+    }
+
+    // ── Link stability: live per-connection counters ───────────────────
+
+    /// One phone request as the app writes it: jsonrpc, id, method, params.
+    fn ping_wire(id: u32) -> TM {
+        TM::Text(ping_text(id))
+    }
+
+    fn ping_text(id: u32) -> String {
+        format!(r#"{{"jsonrpc":"2.0","id":{id},"method":"gateway.ping","params":{{}}}}"#)
+    }
+
+    #[test]
+    fn frame_method_names_a_request_and_nothing_else() {
+        let request = r#"{"jsonrpc":"2.0","id":7,"method":"config.set","params":{"key":"model","value":"a model V picked"}}"#;
+        assert_eq!(frame_method(request), Some("config.set"));
+        // a method inside the params is not the frame's: the first key before params is
+        assert_eq!(
+            frame_method(
+                r#"{"jsonrpc":"2.0","id":1,"method":"cron.manage","params":{"method":"x"}}"#
+            ),
+            Some("cron.manage")
+        );
+        // answers carry no method of their own, whatever their result or error holds
+        assert_eq!(
+            frame_method(r#"{"jsonrpc":"2.0","id":"srq-1","result":{"choice":"once"}}"#),
+            None
+        );
+        assert_eq!(
+            frame_method(r#"{"jsonrpc":"2.0","id":1,"result":{"method":"nested"}}"#),
+            None
+        );
+        assert_eq!(
+            frame_method(
+                r#"{"jsonrpc":"2.0","id":1,"error":{"code":-32601,"message":"no \"method\" here"}}"#
+            ),
+            None
+        );
+        // not a name: missing, empty, too long to be one, or escaped
+        assert_eq!(frame_method(r#"{"jsonrpc":"2.0","id":1}"#), None);
+        assert_eq!(
+            frame_method(r#"{"jsonrpc":"2.0","id":1,"method":""}"#),
+            None
+        );
+        assert_eq!(
+            frame_method(format!(r#"{{"method":"{}"}}"#, "a".repeat(65)).as_str()),
+            None
+        );
+        assert_eq!(frame_method(r#"{"method":"a\"b"}"#), None);
+        assert_eq!(frame_method("not json at all"), None);
+    }
+
+    #[test]
+    fn live_counters_count_data_frames_both_ways_and_name_only_the_phone() {
+        let registry = LiveConns::default();
+        let live = registry.insert(7, "dev");
+        let text = r#"{"jsonrpc":"2.0","id":1,"method":"gateway.ping","params":{}}"#;
+        live.note_message(Dir::Up, &Message::Text(text.to_string()));
+        live.note_message(Dir::Up, &Message::Ping(vec![])); // control frames: hop-local, not counted
+        live.note_message(Dir::Up, &Message::Binary(vec![0x1f, 0x8b, 0x08, 0x00])); // wire bytes, no name
+        live.note_tm(Dir::Down, &TM::Text("an event".into()));
+        live.note_tm(Dir::Down, &TM::Pong(vec![]));
+        let sample = live.sample();
+        assert_eq!(sample.up_fps, 2);
+        assert_eq!(sample.down_fps, 1);
+        assert_eq!(sample.methods, vec!["gateway.ping".to_string()]);
+        assert!(!sample.up_burst());
+        let up = live.snapshot(Dir::Up);
+        assert_eq!(
+            (up.frames, up.bytes, up.rate, up.peak, up.bursts),
+            (2, text.len() as u64 + 4, 2, 2, 0)
+        );
+        let down = live.snapshot(Dir::Down);
+        assert_eq!(
+            (down.frames, down.bytes, down.rate, down.peak),
+            (1, 8, 1, 1)
+        );
+        // the window is closed: the next second starts from zero
+        let quiet = live.sample();
+        assert_eq!((quiet.up_fps, quiet.down_fps), (0, 0));
+        assert!(quiet.methods.is_empty());
+        assert_eq!(
+            live.snapshot(Dir::Up).frames,
+            2,
+            "the totals are the session's"
+        );
+    }
+
+    #[test]
+    fn a_window_over_the_threshold_is_one_burst_and_names_its_first_frames() {
+        let live = LiveConns::default().insert(1, "dev");
+        for id in 0..BURST_FRAMES_PER_SEC {
+            let method = if id % 2 == 0 {
+                "config.set"
+            } else {
+                "gateway.ping"
+            };
+            live.note(Dir::Up, 85, Some(method));
+        }
+        let burst = live.sample();
+        assert!(burst.up_burst());
+        assert_eq!(burst.up_bursts, 1);
+        assert_eq!(burst.up_fps, BURST_FRAMES_PER_SEC);
+        assert_eq!(
+            burst.methods.len(),
+            BURST_METHODS_KEPT,
+            "a line never carries more"
+        );
+        // the window's first frames, in order: the ids alternate, so the names do
+        let expected: Vec<String> = (0..BURST_METHODS_KEPT)
+            .map(|i| {
+                if i % 2 == 0 {
+                    "config.set"
+                } else {
+                    "gateway.ping"
+                }
+                .to_string()
+            })
+            .collect();
+        assert_eq!(burst.methods, expected);
+        // a quiet window ends it; the next flood is a new burst with its own first frames
+        assert!(!live.sample().up_burst());
+        for _ in 0..BURST_FRAMES_PER_SEC {
+            live.note(Dir::Up, 85, Some("model.options"));
+        }
+        let again = live.sample();
+        assert_eq!(again.up_bursts, 2);
+        assert_eq!(
+            again.methods,
+            vec!["model.options".to_string(); BURST_METHODS_KEPT]
+        );
+        assert_eq!(
+            live.snapshot(Dir::Up).peak,
+            BURST_FRAMES_PER_SEC,
+            "the largest window is kept"
+        );
+        // one under the threshold is no burst, and the phone's direction alone decides
+        let live = LiveConns::default().insert(2, "dev");
+        for _ in 0..BURST_FRAMES_PER_SEC {
+            live.note(Dir::Up, 85, Some("session.usage"));
+            live.note(Dir::Down, 3_000, None);
+        }
+        live.note(Dir::Up, 85, None);
+        let s = live.sample();
+        assert_eq!(s.up_fps, BURST_FRAMES_PER_SEC + 1);
+        assert_eq!(s.down_fps, BURST_FRAMES_PER_SEC);
+        assert!(s.up_burst());
+    }
+
+    #[test]
+    fn health_rows_are_by_connection_and_carry_counters_only() {
+        let registry = LiveConns::default();
+        let second = registry.insert(2, "dev-b");
+        let first = registry.insert(1, "dev-a");
+        first.note(Dir::Up, 85, Some("config.set"));
+        let rows = registry.json();
+        let rows = rows.as_array().expect("an array");
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0]["conn"], 1, "by connection id: {rows:?}");
+        assert_eq!(rows[1]["conn"], 2);
+        assert_eq!(rows[0]["device"], "dev-a");
+        assert_eq!(rows[0]["frames_up"], 1);
+        assert_eq!(rows[0]["bytes_up"], 85);
+        assert_eq!(rows[0]["frames_down"], 0);
+        assert_eq!(rows[0]["up_fps"], 0, "no window has closed yet");
+        assert!(rows[0]["age_ms"].as_u64().unwrap() < 60_000);
+        for key in [
+            "conn",
+            "device",
+            "age_ms",
+            "frames_up",
+            "bytes_up",
+            "frames_down",
+            "bytes_down",
+            "up_fps",
+            "down_fps",
+            "up_peak_fps",
+            "down_peak_fps",
+            "up_bursts",
+        ] {
+            assert!(
+                rows[0].get(key).is_some(),
+                "missing {key} in a /health connection row"
+            );
+        }
+        // the names a burst line carries never reach /health
+        assert!(!registry.json().to_string().contains("config.set"));
+        registry.remove(1);
+        assert_eq!(registry.len(), 1);
+        assert!(registry.get(1).is_none());
+        assert!(Arc::ptr_eq(&registry.get(2).unwrap(), &second));
+    }
+
+    // ── Link stability: the real router, one live session on /health ───
+
+    fn pubkey_b64(sk: &SigningKey) -> String {
+        B64.encode(sk.verifying_key().as_bytes())
+    }
+
+    fn sign_nonce(sk: &SigningKey, nonce_b64: &str) -> String {
+        let mut msg = Vec::with_capacity(crate::auth::HS_CONTEXT.len() + nonce_b64.len());
+        msg.extend_from_slice(crate::auth::HS_CONTEXT.as_bytes());
+        msg.extend_from_slice(nonce_b64.as_bytes());
+        B64.encode(sk.sign(&msg).to_bytes())
+    }
+
+    /// `GET path` over a raw connection; the body after the header block.
+    async fn http_get(addr: SocketAddr, path: &str) -> String {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let mut tcp = tokio::net::TcpStream::connect(addr)
+            .await
+            .expect("connect sidecar");
+        tcp.write_all(
+            format!("GET {path} HTTP/1.1\r\nHost: karga-test\r\nConnection: close\r\n\r\n")
+                .as_bytes(),
+        )
+        .await
+        .unwrap();
+        let mut raw = Vec::new();
+        tcp.read_to_end(&mut raw).await.unwrap();
+        let raw = String::from_utf8(raw).expect("utf8");
+        raw.split_once("\r\n\r\n")
+            .map(|(_, body)| body.to_string())
+            .expect("a header block")
+    }
+
+    /// The real router on an ephemeral loopback port, one paired key, a throwaway config path:
+    /// never the daily setup's files (the e2e suite's recipe, in-process). The address, and the
+    /// paired key the test signs with.
+    async fn serve_router(upstream_port: u16, tag: u8) -> (SocketAddr, SigningKey) {
+        let mut seed = [0u8; 32];
+        seed[0] = tag;
+        let sk = SigningKey::from_bytes(&seed);
+        let cfg = crate::config::Config {
+            bind: "127.0.0.1:0".to_string(),
+            upstream: format!("ws://127.0.0.1:{upstream_port}/api/ws"),
+            dashboard_token: "qa-live-counters-token".to_string(),
+            devices: vec![crate::config::DeviceEntry::Named {
+                name: "dev".to_string(),
+                key: pubkey_b64(&sk),
+            }],
+            idle_timeout_secs: 300,
+            dictation: None,
+            locale_file: std::path::PathBuf::from("/nonexistent-locale-en.yaml"),
+            profile: "default".to_string(),
+            hermes_root: std::path::PathBuf::from("/nonexistent-hermes"),
+            media: Default::default(),
+            push: Default::default(),
+            notifications: Default::default(),
+        };
+        let keys = cfg.device_keys().expect("device keys parse");
+        let (tx, _rx) = watch::channel(false);
+        let app = router_with(
+            cfg,
+            crate::config::DeviceStore::new(keys),
+            Arc::new(tx),
+            crate::pairing::PairingSessions::new(std::env::temp_dir().join(format!(
+                "karga-live-pairing-{}-{tag}.json",
+                std::process::id()
+            ))),
+            std::env::temp_dir().join(format!(
+                "karga-live-config-{}-{tag}.toml",
+                std::process::id()
+            )),
+        );
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind sidecar");
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            axum::serve(
+                listener,
+                app.into_make_service_with_connect_info::<SocketAddr>(),
+            )
+            .await
+            .expect("server task");
+        });
+        (addr, sk)
+    }
+
+    /// The real flow: GET /challenge → sign → signed upgrade.
+    async fn signed_connect(
+        addr: SocketAddr,
+        sk: &SigningKey,
+    ) -> tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>
+    {
+        let nonce: serde_json::Value =
+            serde_json::from_str(&http_get(addr, "/challenge").await).unwrap();
+        let nonce = nonce["nonce"].as_str().unwrap();
+        let sig = sign_nonce(sk, nonce);
+        let mut req = format!("ws://{addr}/ws").into_client_request().unwrap();
+        let h = req.headers_mut();
+        h.insert(
+            "x-karga-device",
+            HeaderValue::from_str(&pubkey_b64(sk)).unwrap(),
+        );
+        h.insert("x-karga-nonce", HeaderValue::from_str(nonce).unwrap());
+        h.insert("x-karga-sig", HeaderValue::from_str(&sig).unwrap());
+        tokio_tungstenite::connect_async(req)
+            .await
+            .map(|(ws, _)| ws)
+            .expect("upgrade")
+    }
+
+    async fn health(addr: SocketAddr) -> serde_json::Value {
+        serde_json::from_str(&http_get(addr, "/health").await).unwrap()
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_session_is_counted_on_health_while_it_runs_and_leaves_when_it_ends() {
+        // a fake gateway: one event down, then it drains what the phone sends
+        let gateway = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let gateway_port = gateway.local_addr().unwrap().port();
+        let (drained_tx, mut drained_rx) = mpsc::unbounded_channel::<()>();
+        tokio::spawn(async move {
+            let (stream, _) = gateway.accept().await.unwrap();
+            let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
+            ws.send(TM::Text(
+                r#"{"jsonrpc":"2.0","method":"event","params":{"type":"gateway.ready"}}"#.into(),
+            ))
+            .await
+            .unwrap();
+            while let Some(Ok(TM::Text(_))) = ws.next().await {
+                let _ = drained_tx.send(());
+            }
+        });
+        let (addr, sk) = serve_router(gateway_port, 9).await;
+        let mut cli = signed_connect(addr, &sk).await;
+
+        // live, before anything is sent: the row exists while the metrics have not moved
+        let open = health(addr).await;
+        let rows = open["connections"].as_array().unwrap();
+        assert_eq!(rows.len(), 1, "{open}");
+        assert_eq!(rows[0]["conn"], 1);
+        assert_eq!(rows[0]["device"], device_fingerprint(&pubkey_b64(&sk)));
+        assert_eq!(rows[0]["frames_up"], 0);
+        assert_eq!(
+            open["metrics"]["frames_up"], 0,
+            "the process counters wait for the end"
+        );
+        assert_eq!(open["metrics"]["connections_active"], 1);
+
+        // the flood: well over the threshold inside one window, each frame a named request
+        let flood = BURST_FRAMES_PER_SEC * 3;
+        for id in 0..flood {
+            cli.send(TM::Text(text_of(&ping_wire(id)))).await.unwrap();
+        }
+        // the gateway saw every frame, so the sidecar read every frame before the window closes
+        let mut seen_by_gateway = 0u32;
+        while seen_by_gateway < flood {
+            tokio::time::timeout(Duration::from_secs(5), drained_rx.recv())
+                .await
+                .expect("the gateway drains the flood in time")
+                .expect("the gateway is still reading");
+            seen_by_gateway += 1;
+        }
+
+        // the sampler closes the window within a second, while the session is still open: the
+        // burst is on /health before the session ends, which is the point of the live row
+        let mut seen = None;
+        for _ in 0..80 {
+            let v = health(addr).await;
+            if let Some(row) = v["connections"].as_array().and_then(|r| r.first()) {
+                if row["up_bursts"].as_u64().unwrap_or(0) >= 1 {
+                    seen = Some(row.clone());
+                    break;
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let row = seen.expect("the flood was never counted as a burst");
+        assert!(row["frames_up"].as_u64().unwrap() >= flood as u64, "{row}");
+        assert!(
+            row["up_peak_fps"].as_u64().unwrap() >= u64::from(BURST_FRAMES_PER_SEC),
+            "{row}"
+        );
+        assert!(row["frames_down"].as_u64().unwrap() >= 1, "{row}");
+        assert!(row["bytes_down"].as_u64().unwrap() >= 1, "{row}");
+        assert!(row["age_ms"].as_u64().unwrap() < 60_000);
+
+        // ended: the row leaves, and only now do the process counters move
+        cli.send(TM::Close(None)).await.unwrap();
+        let mut ended = None;
+        for _ in 0..80 {
+            let v = health(addr).await;
+            if v["connections"].as_array().unwrap().is_empty()
+                && v["metrics"]["connections_active"] == 0
+            {
+                ended = Some(v);
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let ended = ended.expect("the session never left /health");
+        assert!(
+            ended["metrics"]["frames_up"].as_u64().unwrap() >= flood as u64,
+            "{ended}"
+        );
     }
 }
