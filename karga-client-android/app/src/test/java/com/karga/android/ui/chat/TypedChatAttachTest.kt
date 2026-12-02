@@ -1,5 +1,6 @@
 package com.karga.android.ui.chat
 
+import com.karga.android.net.SentPicture
 import com.karga.android.ui.karga.chat.KargaAttachKind
 import com.karga.android.ui.karga.chat.KargaAttachState
 import kotlinx.coroutines.Dispatchers
@@ -11,6 +12,10 @@ import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
 
 /**
  * Staged attachments (F19): a ready file's reference goes into the next prompt (todo #128). The tile copy of a
@@ -61,5 +66,77 @@ class TypedChatAttachTest {
         runCurrent()
         assertEquals(listOf("hi"), sent)
         controller.newChat()
+    }
+}
+
+/**
+ * F19.05 (issue #4): the pictures sent with a message are handed to the port with the text, as the small copies the
+ * tiles showed, so the port can keep them with the row the server files the message under. Robolectric's native
+ * graphics make the copy; the test names a dispatcher that runs at once under virtual time.
+ */
+@OptIn(ExperimentalCoroutinesApi::class)
+@RunWith(RobolectricTestRunner::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+@Config(sdk = [34], application = android.app.Application::class)
+class TypedChatPictureSendTest {
+
+    @Test
+    fun `a staged picture is handed to the port with its name and size, as a small copy`() = runTest {
+        val texts = mutableListOf<String>()
+        val handed = mutableListOf<List<SentPicture>>()
+        val controller = TypedChatController(object : TypedChatPort {
+            override fun send(text: String): Flow<TypedChatUpdate> {
+                texts += text
+                return emptyFlow()
+            }
+
+            override fun send(text: String, pictures: List<SentPicture>): Flow<TypedChatUpdate> {
+                texts += text
+                handed += pictures
+                return emptyFlow()
+            }
+
+            // an image has no text reference (F19.03): the server takes the bytes and nothing goes into the prompt
+            override suspend fun attach(name: String, mime: String, bytes: ByteArray): AttachedRef? = AttachedRef(null)
+        }, this, previewDispatcher = Dispatchers.Unconfined)
+        controller.addAttachment("IMG_0004.jpg", "2.4 MB", KargaAttachKind.Image, "image/jpeg", picture(320, 240))
+        runCurrent()
+        assertEquals(KargaAttachState.Ready, controller.state.value.staged.single().attachment.state)
+        controller.edit("Describe the picture.")
+        controller.send()
+        runCurrent()
+        assertEquals(listOf("Describe the picture."), texts)
+        val pictures = handed.single()
+        assertEquals(listOf("IMG_0004.jpg"), pictures.map { it.name })
+        assertEquals(listOf("2.4 MB"), pictures.map { it.size })
+        assertTrue("a small copy of the picture, not the bytes sent to the server", pictures.single().thumbnail.isNotEmpty())
+        assertEquals(listOf("IMG_0004.jpg"), controller.state.value.turns.last().attachments.map { it.name })
+        controller.newChat()
+    }
+
+    @Test
+    fun `a file handed to the port carries no picture`() = runTest {
+        val handed = mutableListOf<List<SentPicture>>()
+        val controller = TypedChatController(object : TypedChatPort {
+            override fun send(text: String): Flow<TypedChatUpdate> = emptyFlow()
+            override fun send(text: String, pictures: List<SentPicture>): Flow<TypedChatUpdate> { handed += pictures; return emptyFlow() }
+            override suspend fun attach(name: String, mime: String, bytes: ByteArray): AttachedRef? = AttachedRef("@file:/tmp/notes.txt")
+        }, this, previewDispatcher = Dispatchers.Unconfined)
+        controller.addAttachment("notes.txt", "1 KB", KargaAttachKind.File, "text/plain", ByteArray(4))
+        runCurrent()
+        controller.edit("summarise")
+        controller.send()
+        runCurrent()
+        assertEquals(listOf(emptyList<SentPicture>()), handed)
+        controller.newChat()
+    }
+
+    /** A JPEG the way a camera writes one. */
+    private fun picture(width: Int, height: Int): ByteArray {
+        val bitmap = android.graphics.Bitmap.createBitmap(width, height, android.graphics.Bitmap.Config.ARGB_8888)
+        bitmap.eraseColor(0xFF3B6BC4.toInt())
+        val out = java.io.ByteArrayOutputStream()
+        bitmap.compress(android.graphics.Bitmap.CompressFormat.JPEG, 92, out)
+        return out.toByteArray()
     }
 }

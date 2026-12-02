@@ -360,6 +360,8 @@ class ClientRuntime(
                 readMemory = { hermesActionsHttp.readMemory() },
                 pins = com.karga.android.net.ChatPinsHttp(config = { activeConfig ?: ConnectionConfig() }, key = key),
                 scope = scope,
+                // F19.05: the pictures sent with a message, kept by its row so the reopened chat shows them again
+                sentPictures = com.karga.android.net.FileSentImageStore.fromContext(appContext),
             ),
         )
     }

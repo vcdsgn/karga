@@ -1,6 +1,9 @@
 package com.karga.android.ui.chat
 
 import com.karga.android.contract.generated.TranscriptMessage
+import com.karga.android.ui.karga.chat.KargaAttachKind
+import com.karga.android.ui.karga.chat.KargaAttachState
+import com.karga.android.ui.karga.chat.KargaAttachment
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import org.junit.Assert.assertEquals
@@ -150,5 +153,34 @@ class TranscriptNoticesTest {
             displayMetadata = buildJsonObject { put("display_text", JsonPrimitive("Background Process Finished: sleep 20")) },
         )
         assertEquals("Background Process Finished: sleep 20", noticeText(message.text.orEmpty(), message.displayKind))
+    }
+
+    @Test
+    fun `a message sent with pictures shows its words and its pills, not the server's paths`() {
+        // F19.05 (issue #4): the row Hermes keeps for a sent picture names a path on the server; the pill is the picture
+        val asked = mutableListOf<Long?>()
+        val turns = transcriptTurns(
+            listOf(
+                TranscriptMessage(
+                    role = "user", rowId = 145011L,
+                    text = "Describe the picture.\n\n[Image attached at: /home/user/.hermes/native-inputs/0a1b/IMG_0004.jpg]\n[screenshot]",
+                ),
+                reply("A kettle."),
+            ),
+        ) { rowId, refs ->
+            asked += rowId
+            refs.map { KargaAttachment(it.name ?: "Photo", "", KargaAttachKind.Image, KargaAttachState.Ready, byteArrayOf(1)) }
+        }
+        assertEquals(listOf(145011L), asked)
+        assertEquals("Describe the picture.", turns.single().prompt)
+        assertEquals(listOf("IMG_0004.jpg"), turns.single().attachments.map { it.name })
+        assertEquals("A kettle.", turns.single().reply)
+    }
+
+    @Test
+    fun `a message with no pictures asks for none`() {
+        val asked = mutableListOf<Long?>()
+        transcriptTurns(listOf(TranscriptMessage(role = "user", rowId = 7L, text = "hello"))) { rowId, _ -> asked += rowId; emptyList<KargaAttachment>() }
+        assertEquals(emptyList<Long?>(), asked)
     }
 }

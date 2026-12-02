@@ -4,6 +4,7 @@ import com.karga.android.domain.SentImage
 import java.io.File
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -98,5 +99,66 @@ class SentImageStoreTest {
         assertTrue(store.read(ref.path).contentEquals(byteArrayOf(5)))
         store.clearSession("st-1")
         assertNull(store.read(ref.path))
+    }
+
+    // F19.05 (issue #4): the pictures sent with a message, kept by the row the server filed it under
+
+    @Test
+    fun `a kept picture comes back by its row, in the order sent, with the name and size its pill showed`() = runBlocking {
+        val store = FileSentImageStore(tmp.newFolder("sent_images"))
+        val first = SentPicture("IMG_0004.jpg", "2.4 MB", byteArrayOf(1))
+        val second = SentPicture("résumé.final.v2.png", "180 KB", byteArrayOf(2, 3))
+        assertEquals(2, store.keep("chat-7", 145011L, listOf(first, second)))
+        val kept = store.kept("chat-7")[145011L].orEmpty()
+        assertEquals(listOf("IMG_0004.jpg", "résumé.final.v2.png"), kept.map { it.name })
+        assertEquals(listOf("2.4 MB", "180 KB"), kept.map { it.size })
+        assertArrayEquals(byteArrayOf(1), kept[0].thumbnail)
+        assertArrayEquals(byteArrayOf(2, 3), kept[1].thumbnail)
+    }
+
+    @Test
+    fun `a kept picture is read back by its chat only, and dies with it`() = runBlocking {
+        val store = FileSentImageStore(tmp.newFolder("sent_images"))
+        store.keep("chat-7", 145011L, listOf(SentPicture("a.jpg", "1 KB", byteArrayOf(1))))
+        store.keep("chat-8", 145011L, listOf(SentPicture("b.jpg", "1 KB", byteArrayOf(2))))
+        assertEquals(listOf("b.jpg"), store.kept("chat-8")[145011L].orEmpty().map { it.name })
+        store.clearSession("chat-7")
+        assertEquals(emptyMap<Long, List<SentPicture>>(), store.kept("chat-7"))
+        assertEquals(1, store.kept("chat-8").size)
+    }
+
+    @Test
+    fun `the older saved images are never read as kept pictures`() = runBlocking {
+        val store = FileSentImageStore(tmp.newFolder("sent_images"))
+        store.save("chat-7", "m-1", 0, byteArrayOf(9), "old.jpg")
+        assertEquals(emptyMap<Long, List<SentPicture>>(), store.kept("chat-7"))
+    }
+
+    @Test
+    fun `a session id that would escape the layout keeps nothing`() = runBlocking {
+        val store = FileSentImageStore(tmp.newFolder("sent_images"))
+        assertEquals(0, store.keep("../escape", 1L, listOf(SentPicture("a.jpg", "1 KB", byteArrayOf(1)))))
+        assertTrue(!File(tmp.root, "escape").exists())
+    }
+
+    @Test
+    fun `the in-memory store keeps and reads back the same way`() = runBlocking {
+        val store = InMemorySentImageStore()
+        assertEquals(2, store.keep("chat-7", 145011L, listOf(SentPicture("a.jpg", "1 KB", byteArrayOf(1)), SentPicture("b.jpg", "2 KB", byteArrayOf(2)))))
+        assertEquals(listOf("a.jpg", "b.jpg"), store.kept("chat-7")[145011L].orEmpty().map { it.name })
+        assertEquals(emptyMap<Long, List<SentPicture>>(), store.kept("chat-8"))
+        store.clearSession("chat-7")
+        assertEquals(emptyMap<Long, List<SentPicture>>(), store.kept("chat-7"))
+    }
+
+    @Test
+    fun `a kept name parses back to what it was built from, and nothing else parses`() {
+        val name = SentImagePaths.keptName(145011L, 3, "a.b.jpg", "1 KB")
+        assertTrue("$name", name.startsWith("145011.3.") && name.endsWith(".jpg"))
+        assertEquals(KeptName(145011L, 3, "a.b.jpg", "1 KB"), SentImagePaths.parseKept(name))
+        assertEquals(KeptName(1L, 0, "çelik ü.jpg", ""), SentImagePaths.parseKept(SentImagePaths.keptName(1L, 0, "çelik ü.jpg", "")))
+        assertNull("the older saved names", SentImagePaths.parseKept("m-1-0.jpg"))
+        assertNull("an index that is not a number", SentImagePaths.parseKept("145011.x.YQ.ZA.jpg"))
+        assertNull("one part too few", SentImagePaths.parseKept("145011.0.YQ.jpg"))
     }
 }

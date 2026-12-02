@@ -156,7 +156,10 @@ fun KargaSentAttachment(attachment: KargaAttachment, modifier: Modifier = Modifi
             // a long name is cut, so the pill stays a pill and does not stretch across the turn
             Column(Modifier.widthIn(max = 200.dp)) {
                 BasicText(attachment.name, style = KargaTokenType.captionStrong.copy(color = KargaTokenColors.textPrimary), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                BasicText(attachment.size, style = KargaTokenType.caption.copy(color = KargaTokenColors.textSecondary), maxLines = 1)
+                // a picture this phone kept no copy of (another device sent it) has its name and no size to show
+                if (attachment.size.isNotEmpty()) {
+                    BasicText(attachment.size, style = KargaTokenType.caption.copy(color = KargaTokenColors.textSecondary), maxLines = 1)
+                }
             }
         }
     }

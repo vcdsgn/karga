@@ -1,6 +1,7 @@
 package com.karga.android.ui.chat
 
 import com.karga.android.contract.generated.TranscriptMessage
+import com.karga.android.ui.karga.chat.KargaAttachment
 
 /**
  * Labels Hermes gives a `user` row it wrote itself: a finished background process, a subagent batch, a system note, a
@@ -71,8 +72,15 @@ internal fun quietNotice(text: String): QuietNotice {
  * under the turn it followed, as a quiet line, and a reply the agent gives it carries on in that same turn. A notice
  * that arrives before the first message is kept for that message, so it is still shown. Tool and other rows are not
  * shown here.
+ *
+ * The pictures a message was sent with are kept on the server as text plumbing (see [promptWithoutPictures]); the
+ * turn shows what was typed, and [pictures] gives the pills for the row's pictures by its row id. None when the phone
+ * kept none and the row says nothing.
  */
-internal fun transcriptTurns(messages: List<TranscriptMessage>): List<TypedChatTurn> {
+internal fun transcriptTurns(
+    messages: List<TranscriptMessage>,
+    pictures: (rowId: Long?, refs: List<PictureRef>) -> List<KargaAttachment> = { _, _ -> emptyList() },
+): List<TypedChatTurn> {
     val turns = mutableListOf<TypedChatTurn>()
     val early = mutableListOf<String>()
     for (message in messages) {
@@ -81,7 +89,11 @@ internal fun transcriptTurns(messages: List<TranscriptMessage>): List<TypedChatT
             "user" -> {
                 val notice = noticeText(text, message.displayKind)
                 if (notice == null) {
-                    turns += TypedChatTurn(prompt = text, status = TypedChatTurn.Status.Complete, notices = early.toList())
+                    val row = promptWithoutPictures(text)
+                    turns += TypedChatTurn(
+                        prompt = row.text, status = TypedChatTurn.Status.Complete, notices = early.toList(),
+                        attachments = if (row.pictures.isEmpty()) emptyList() else pictures(message.rowId, row.pictures),
+                    )
                     early.clear()
                 } else {
                     val last = turns.lastOrNull()

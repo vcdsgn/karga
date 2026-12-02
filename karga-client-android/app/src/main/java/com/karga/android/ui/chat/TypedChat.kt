@@ -1,6 +1,7 @@
 package com.karga.android.ui.chat
 
 import com.karga.android.domain.SlashCommands
+import com.karga.android.net.SentPicture
 import com.karga.android.ui.karga.chat.KargaAttachKind
 import com.karga.android.ui.karga.chat.KargaCommand
 import com.karga.android.ui.karga.chat.KargaAttachState
@@ -194,7 +195,15 @@ internal sealed interface ChatBranchResult {
 
 /** UI seam only. These events are not Karga Server or Hermes wire DTOs. */
 internal fun interface TypedChatPort {
+    /** Sends the draft as the next message; the reply streams back as updates. */
     fun send(text: String): Flow<TypedChatUpdate>
+
+    /**
+     * Sends the draft with the pictures that go with it (F19.05). The port keeps each picture's thumbnail with the row
+     * the server files the message under, so the reopened chat draws the pill again. A port that keeps none sends the
+     * text alone.
+     */
+    fun send(text: String, pictures: List<SentPicture>): Flow<TypedChatUpdate> = send(text)
 
     /** Answers a pending approval. False when the answer could not be delivered, so the card stays pending. */
     fun answer(requestId: String, answer: TurnApprovalAnswer): Boolean = false
@@ -818,21 +827,26 @@ internal open class TypedChatController(
         val request = ++generation
         val begun = before.begin()
         val ready = before.staged.filter { it.attachment.state == KargaAttachState.Ready }
+        // the pictures go with the text; their thumbnails are kept with the row the server gives the message (F19.05)
+        val pictures = ready.mapNotNull { staged ->
+            val attachment = staged.attachment
+            attachment.takeIf { it.kind == KargaAttachKind.Image }?.preview?.let { SentPicture(attachment.name, attachment.size, it) }
+        }
         mutableState.value = begun.copy(
             staged = emptyList(),
             turns = begun.turns.dropLast(1) + begun.turns.last().copy(attachments = ready.map { it.attachment }),
         )
         // a new message ends the listening for the previous turn, so its late review summary is not shown here
-        stream(composedPrompt(before), request)
+        stream(composedPrompt(before), request, pictures)
     }
 
     /** Follows the reply to [text], the turn just begun in the state. [request] is that turn's, so an older reply never lands on it. */
-    private fun stream(text: String, request: Long) {
+    private fun stream(text: String, request: Long, pictures: List<SentPicture> = emptyList()) {
         turnBegunAt = System.nanoTime()
         active?.cancel()
         active = scope.launch {
             try {
-                port.send(text).takeWhile { update ->
+                port.send(text, pictures).takeWhile { update ->
                     if (request != generation) return@takeWhile false
                     mutableState.value = mutableState.value.apply(update)
                     // keep listening after Complete: Hermes sends its background review summary afterwards

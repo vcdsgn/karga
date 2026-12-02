@@ -36,7 +36,25 @@ interface SentImageStore {
 
     /** Deletes every stored image (E1's one-time purge); returns how many files went. */
     suspend fun clearAll(): Int
+
+    /**
+     * Keeps [pictures] with the message Hermes filed as [rowId] of the chat [storedSessionId]: a reopened chat reads
+     * the row's id back and draws the pill again (F19.05, issue #4). Returns how many were kept.
+     */
+    suspend fun keep(storedSessionId: String, rowId: Long, pictures: List<SentPicture>): Int = 0
+
+    /**
+     * Every picture kept for a chat, by the row of the message it was sent with, in the order sent.
+     * A file that is gone is left out; the older `save` files are never read as kept pictures.
+     */
+    suspend fun kept(storedSessionId: String): Map<Long, List<SentPicture>> = emptyMap()
 }
+
+/** A picture sent with a message, as this phone keeps it for the reopened chat: the thumbnail and the two lines its pill showed. */
+data class SentPicture(val name: String, val size: String, val thumbnail: ByteArray)
+
+/** What a kept picture's file name says. */
+data class KeptName(val rowId: Long, val index: Int, val name: String, val size: String)
 
 /** Pure path rules (JVM-tested): the layout is the store's contract. */
 object SentImagePaths {
@@ -52,11 +70,33 @@ object SentImagePaths {
 
     /** The stored-session directory a reference belongs to (null when malformed). */
     fun sessionDir(path: String): String? = path.substringBefore('/', "").ifEmpty { null }
+
+    /**
+     * A kept picture's name: `<row id>.<index>.<name>.<size>.jpg`, the name and the size as base64 url. The dot
+     * separates: a base64 url text never holds one, and the row id and the index are numbers. The older
+     * `<message id>-<index>.jpg` names never parse as this, so they are left alone.
+     */
+    fun keptName(rowId: Long, index: Int, name: String, size: String): String =
+        "$rowId.$index.${b64(name)}.${b64(size)}$EXTENSION"
+
+    /** What a kept picture's file name says, or null when the file is not one. */
+    fun parseKept(fileName: String): KeptName? = runCatching {
+        val parts = fileName.removeSuffix(EXTENSION).split('.')
+        require(parts.size == 4 && parts[0].isNotEmpty() && parts[1].isNotEmpty())
+        KeptName(parts[0].toLong(), parts[1].toInt(), unb64(parts[2]), unb64(parts[3]))
+    }.getOrNull()
+
+    private fun b64(text: String): String =
+        java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(text.toByteArray(Charsets.UTF_8))
+
+    private fun unb64(text: String): String = String(java.util.Base64.getUrlDecoder().decode(text), Charsets.UTF_8)
 }
 
 /** In-memory [SentImageStore] — tests and UI previews. */
 class InMemorySentImageStore : SentImageStore {
     private val files = mutableMapOf<String, ByteArray>()
+    /** `<stored session id>/<row id>` -> the pictures kept for that row, in the order sent. */
+    private val keptFiles = mutableMapOf<String, List<SentPicture>>()
 
     override suspend fun save(storedSessionId: String, messageId: String, index: Int, bytes: ByteArray, name: String): SentImage? {
         if (!SentImagePaths.safeSegment(storedSessionId) || !SentImagePaths.safeSegment(messageId)) return null
@@ -67,16 +107,28 @@ class InMemorySentImageStore : SentImageStore {
 
     override suspend fun read(path: String): ByteArray? = files[path]
 
+    override suspend fun keep(storedSessionId: String, rowId: Long, pictures: List<SentPicture>): Int {
+        if (!SentImagePaths.safeSegment(storedSessionId)) return 0
+        keptFiles["$storedSessionId/$rowId"] = pictures.toList()
+        return pictures.size
+    }
+
+    override suspend fun kept(storedSessionId: String): Map<Long, List<SentPicture>> =
+        keptFiles.filterKeys { it.startsWith("$storedSessionId/") }.mapKeys { (key, _) -> key.substringAfter('/').toLong() }
+
     override suspend fun clearSession(storedSessionId: String): Int {
         val dir = "$storedSessionId/"
         val hit = files.keys.filter { it.startsWith(dir) }
         hit.forEach { files.remove(it) }
+        val keptHit = keptFiles.keys.filter { it.startsWith(dir) }
+        keptHit.forEach { keptFiles.remove(it) }
         return hit.size
     }
 
     override suspend fun clearAll(): Int {
         val removed = files.size
         files.clear()
+        keptFiles.clear()
         return removed
     }
 }
@@ -108,6 +160,27 @@ class FileSentImageStore(private val root: File) : SentImageStore {
 
     override suspend fun clearAll(): Int = withContext(Dispatchers.IO) {
         if (runCatching { root.deleteRecursively() }.isSuccess) 1 else 0
+    }
+
+    override suspend fun keep(storedSessionId: String, rowId: Long, pictures: List<SentPicture>): Int = withContext(Dispatchers.IO) {
+        if (!SentImagePaths.safeSegment(storedSessionId)) return@withContext 0
+        pictures.mapIndexedNotNull { index, picture ->
+            runCatching {
+                val file = File(File(root, storedSessionId), SentImagePaths.keptName(rowId, index, picture.name, picture.size))
+                file.parentFile?.mkdirs()
+                file.writeBytes(picture.thumbnail)
+                picture
+            }.getOrNull()
+        }.size
+    }
+
+    override suspend fun kept(storedSessionId: String): Map<Long, List<SentPicture>> = withContext(Dispatchers.IO) {
+        if (!SentImagePaths.safeSegment(storedSessionId)) return@withContext emptyMap()
+        val files = runCatching { File(root, storedSessionId).listFiles() }.getOrNull() ?: return@withContext emptyMap()
+        files.mapNotNull { file ->
+            val kept = SentImagePaths.parseKept(file.name) ?: return@mapNotNull null
+            runCatching { SentPicture(kept.name, kept.size, file.readBytes()) }.getOrNull()?.let { kept.rowId to (kept.index to it) }
+        }.groupBy({ it.first }, { it.second }).mapValues { (_, indexed) -> indexed.sortedBy { it.first }.map { it.second } }
     }
 
     companion object {

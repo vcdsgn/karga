@@ -16,6 +16,7 @@ import com.karga.android.contract.generated.ToolCompletePayload
 import com.karga.android.contract.generated.ToolStartPayload
 import kotlinx.serialization.Serializable
 import com.karga.android.contract.generated.SessionResumeParams
+import com.karga.android.contract.generated.SessionResumeResult
 import com.karga.android.contract.payloadAs
 import com.karga.android.contract.resultAs
 import com.karga.android.domain.SlashCommands
@@ -23,6 +24,7 @@ import com.karga.android.net.AgentPrompt
 import com.karga.android.net.GatewayClient
 import com.karga.android.net.SessionStore
 import com.karga.android.net.TransportStatus
+import com.karga.android.net.SentPicture
 import com.karga.android.ui.chat.AttachedRef
 import com.karga.android.ui.chat.ChatResync
 import com.karga.android.ui.chat.AutomationJob
@@ -38,6 +40,7 @@ import com.karga.android.ui.chat.ModelSwitch
 import com.karga.android.ui.chat.SettingResult
 import com.karga.android.ui.chat.SteerResult
 import com.karga.android.ui.chat.transcriptTurns
+import com.karga.android.ui.chat.sentAttachments
 import com.karga.android.ui.chat.ChatBranchResult
 import com.karga.android.ui.chat.ChatRenameResult
 import com.karga.android.ui.chat.ChatSummary
@@ -106,6 +109,8 @@ internal class GatewayChatPort(
     private val pins: com.karga.android.net.ChatPinsHttp? = null,
     /** Where the reconnect watcher runs; null in tests that do not reconnect. */
     scope: kotlinx.coroutines.CoroutineScope? = null,
+    /** The pictures sent with a message, kept by the row the server files it under; null keeps none. */
+    private val sentPictures: com.karga.android.net.SentImageStore? = null,
 ) : TypedChatPort {
 
     // declared before the init below: the reconnect watcher it starts may emit here at once
@@ -149,7 +154,7 @@ internal class GatewayChatPort(
             }
             // the reply's end may have been sent while no socket was attached: the transcript has it either way
             val running = resumed.running == true
-            chatResyncs.tryEmit(ChatResync(transcriptTurns(resumed.messages), running, askedAt))
+            chatResyncs.tryEmit(ChatResync(turnsOf(resumed, stored), running, askedAt))
             android.util.Log.i(TAG, "reconnect: chat re-attached running=$running messages=${resumed.messages.size}")
         } catch (cancelled: CancellationException) {
             throw cancelled
@@ -199,7 +204,9 @@ internal class GatewayChatPort(
     @Volatile
     private var runningSession: String? = null
 
-    override fun send(text: String): Flow<TypedChatUpdate> = channelFlow {
+    override fun send(text: String): Flow<TypedChatUpdate> = send(text, emptyList())
+
+    override fun send(text: String, pictures: List<SentPicture>): Flow<TypedChatUpdate> = channelFlow {
         turnChannel = this
         try {
             val client = clients.value ?: throw IOException("This phone is not connected to the Karga server yet.")
@@ -210,8 +217,13 @@ internal class GatewayChatPort(
             sessionReadyAt = android.os.SystemClock.elapsedRealtime()
             runningSession = sessionId
             var jobs = subscribe(client, sessionId)
+            // the pictures' thumbnails stay with the row the server gives this message, so a reopened chat shows them again
+            suspend fun submit(id: String) {
+                val result = client.promptSubmit(id, text)
+                keepPictures(result.userRowId, pictures)
+            }
             try {
-                client.promptSubmit(sessionId, text)
+                submit(sessionId)
             } catch (stale: RpcException) {
                 jobs.forEach { it.cancel() }
                 if (stale.code != STALE_SESSION) throw IOException(stale.message ?: "The prompt was not accepted.", stale)
@@ -220,7 +232,7 @@ internal class GatewayChatPort(
                 sessionId = sessionFor(client)
                 runningSession = sessionId
                 jobs = subscribe(client, sessionId)
-                client.promptSubmit(sessionId, text)
+                submit(sessionId)
             }
             awaitClose {
                 turnChannel = null
@@ -455,14 +467,16 @@ internal class GatewayChatPort(
         val client = awaitOnline() ?: return emptyList()
         return try {
             val resumed = client.sessionResume(SessionResumeParams(sessionId = id, source = "karga"))
+            val stored = resumed.storedSessionId ?: id
             sessions.save(
                 SessionStore.OwnSession(
-                    storedSessionId = resumed.storedSessionId ?: id,
+                    storedSessionId = stored,
                     runtimeSessionId = resumed.sessionId,
                     mintedShell = false,
                 ),
             )
-            transcriptTurns(resumed.messages)
+            // the pictures this phone kept for the chat's rows go back on their messages (F19.05, issue #4)
+            turnsOf(resumed, stored)
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (failure: Exception) {
@@ -476,6 +490,26 @@ internal class GatewayChatPort(
         val live = clients.filterNotNull().first()
         live.status.first { it is TransportStatus.Online }
         live
+    }
+
+    /**
+     * The resumed transcript as turns, with the pictures this phone kept for the chat's rows back on their messages
+     * (F19.05, issue #4): every path that reads a transcript goes through here, so none shows the server's plumbing.
+     */
+    private suspend fun turnsOf(resumed: SessionResumeResult, storedSessionId: String): List<TypedChatTurn> {
+        val kept = sentPictures?.kept(storedSessionId).orEmpty()
+        return transcriptTurns(resumed.messages) { rowId, refs -> sentAttachments(kept[rowId].orEmpty(), refs) }
+    }
+
+    /**
+     * Keeps the pictures of a sent message with the row the server filed it under (F19.05, issue #4): the transcript
+     * names that row when the chat is reopened, and the pill is drawn again from what was kept here. Nothing is kept
+     * when the server named no row or this phone has no stored session for the chat.
+     */
+    private suspend fun keepPictures(rowId: Long?, pictures: List<SentPicture>) {
+        val store = sentPictures ?: return
+        if (rowId == null || pictures.isEmpty()) return
+        store.keep(sessions.own()?.storedSessionId ?: return, rowId, pictures)
     }
 
     /** The client when its socket is up right now, or null at once — where [awaitOnline] would wait [HISTORY_WAIT_MS]. */
@@ -1165,7 +1199,7 @@ internal class GatewayChatPort(
                 ),
             )
             android.util.Log.i(TAG, "history: resumed messages=${resumed.messages.size}")
-            transcriptTurns(resumed.messages)
+            turnsOf(resumed, resumed.storedSessionId ?: stored.storedSessionId)
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (rejected: RpcException) {
