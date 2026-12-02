@@ -42,7 +42,7 @@ c_compiler_hint() {
 
 # What is missing to build, each with how to get it. Returns 1 when anything is, so that nothing is built before it is.
 build_tools() {
-  local missing=false cargo_home="${CARGO_HOME:-$HOME/.cargo}"
+  local missing=false cargo_home="${CARGA_HOME:-$HOME/.cargo}" rust_missing
   if on_path cargo; then
     :
   elif [ -x "$cargo_home/bin/cargo" ]; then
@@ -58,8 +58,10 @@ build_tools() {
   fi
   # Rust links with `cc` by name, and one dependency (ring) compiles C.
   if ! on_path cc; then
+    rust_missing=$missing
     missing=true
-    echo
+    # the blank line separates the two messages; with Rust found there is nothing to separate (seen on clean containers)
+    $rust_missing && echo
     echo "Karga needs a C compiler named cc to build, and it was not found."
     echo "Install your distribution's build tools yourself, then run this again:"
     echo "  $(c_compiler_hint /etc/os-release)"
