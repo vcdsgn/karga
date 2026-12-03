@@ -101,3 +101,5 @@ jobs:
         run: python -m pytest -q karga-whisper/
       - name: Test fixtures are synthetic
         run: python3 tools/synth_fixtures.py --check
+      - name: No personal network or machine in the tree
+        run: python3 tools/check_private.py

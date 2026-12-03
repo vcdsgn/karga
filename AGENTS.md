@@ -64,6 +64,7 @@ karga-whisper/.venv/bin/python -m pytest -q karga-whisper/
 - Never make a run pass by deleting coverage.
 - Regenerate contract fixtures with `python3 testdata/contracts/<name>/make_fixtures.py`, and brand assets with `tools/gen_karga_brand.py`.
 - Fixtures that keep the shape of a recording are synthetic: never commit a raw capture. After touching one, `python3 tools/synth_fixtures.py --check` must print `clean`.
+- Never copy a real address, machine name, tailnet name or home folder into the tree, not even in a test: use `192.0.2.x` or `100.64.0.x`, `example.ts.net` and `/home/user`. `python3 tools/check_private.py` must print `clean` (CI runs it; K78). Before a push, run it with `--terms <file>`: the maintainer's own terms, one per line, in a file outside the repository.
 - Before a release, scan the tree to be published for secrets and for personal data; both must come back empty (plan Step 1.12):
 
 ```bash

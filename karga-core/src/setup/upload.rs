@@ -35,7 +35,7 @@ pub const LIFETIME: Duration = Duration::from_secs(10 * 60);
 /// The most one request may carry: a service-account key is about 2.5 KB.
 pub const BODY_LIMIT: usize = 16 * 1024;
 /// The link a preview shows. Nothing listens there.
-pub const PREVIEW_URL: &str = "http://100.101.102.103:8243/k-preview-link";
+pub const PREVIEW_URL: &str = "http://100.64.0.103:8243/k-preview-link";
 
 /// Why a link ended without a key, or why what came through it was not taken.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
