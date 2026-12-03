@@ -58,7 +58,7 @@ cd karga-core && cargo test
 karga-whisper/.venv/bin/python -m pytest -q karga-whisper/
 ```
 
-- Count Android results from `karga-client-android/app/build/test-results/**/*.xml`. An up-to-date Gradle run is not a fresh run.
+- Count Android results from `karga-client-android/app/build/test-results/**/*.xml`. An up-to-date Gradle run is not a fresh run. `python3 scripts/android-test-failures.py` names the tests that failed (CI prints them when the job fails; `gradle -q` alone does not).
 - After moving the checkout, Rust subprocess tests can keep stale paths; diagnose with a fresh `--target-dir` before changing code.
 - Kotlin LSP findings are hints; Gradle is the authority.
 - Never make a run pass by deleting coverage.

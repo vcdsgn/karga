@@ -50,6 +50,10 @@ jobs:
       - name: Unit tests and debug builds
         working-directory: karga-client-android
         run: ./gradlew -q test assembleDebug --console=plain
+      # `gradle -q` prints only the count; the names come from the XML reports.
+      - name: The tests that failed
+        if: failure()
+        run: python3 scripts/android-test-failures.py
       - name: No method too large for Android's runtime
         run: python3 scripts/qa-karga-dex.py
       # A source archive has no git folder. The build must still configure:
