@@ -286,6 +286,10 @@ class AudioRecordCaptureTest {
         capture.start()
         assertTrue(awaitTrue(5_000) { gains.size == 1 && gains[0].gain > 1.5f })
         capture.stop()
+        // the first take's last frames may still be on their way to the collector: count them all before the
+        // second take starts, or its first frame would be one of theirs (already gained)
+        var settled = -1
+        assertTrue(awaitTrue(5_000) { val now = frames.size; (now == settled).also { settled = now; Thread.sleep(50) } })
         val firstTake = frames.size
 
         capture.start()
