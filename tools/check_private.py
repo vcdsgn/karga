@@ -31,7 +31,7 @@ TAILNET = ipaddress.ip_network("100.64.0.0/10")
 # the block this repository's examples use, and the range's edges (NetworkMonitorTest)
 TAILNET_ALLOWED = [ipaddress.ip_network("100.64.0.0/24"), ipaddress.ip_network("100.127.255.255/32")]
 TS_NET_ALLOWED = {"example.ts.net", "alt.ts.net", "machine.tail1234.ts.net", "a.b.ts.net", "box.ts.net"}
-HOME_ALLOWED = {"user", "me", "sam", "someone", "test", "u", "v", "x", "you", "..", ".hermes", "runner"}
+HOME_ALLOWED = {"user", "me", "sam", "someone", "test", "u", "x", "you", "..", ".hermes", "runner"}
 
 IPV4 = re.compile(r"(?<![\d.])(\d{1,3}(?:\.\d{1,3}){3})(?![\d.])")
 TS_NET = re.compile(r"(?i)\b[a-z0-9-]+(?:\.[a-z0-9-]+)*\.ts\.net\b")
