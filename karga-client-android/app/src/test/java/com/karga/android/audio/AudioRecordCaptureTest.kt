@@ -32,6 +32,10 @@ import java.util.concurrent.atomic.AtomicInteger
  * hammer the lifecycle with real threads and blocking reads, because that
  * is exactly the interleaving the phone hit.
  */
+
+/** More frames than any take in this file: with it, nothing the scripted mic reads may be dropped. */
+private const val WHOLE_TAKE = 1_024
+
 class AudioRecordCaptureTest {
 
     private val uncaught = CopyOnWriteArrayList<Throwable>()
@@ -218,9 +222,17 @@ class AudioRecordCaptureTest {
         return sqrt(sum / samples.size).toFloat()
     }
 
-    /** Runs one take of [seconds] from [mic] and returns the frames the consumers were given. */
+    /** Runs one take of [seconds] from [mic] and returns every frame the consumers were given. */
     private fun take(mic: FakeMic, seconds: Int): List<VoiceCapture.Frame> {
-        val capture = AudioRecordCapture(context = null, scope = scope, micOpener = { mic }, hasPermission = { true })
+        val capture = AudioRecordCapture(
+            context = null,
+            scope = scope,
+            micOpener = { mic },
+            hasPermission = { true },
+            // the scripted mic hands the whole take out at once: the default buffer would drop what the
+            // collector has not taken yet, and the take would depend on how fast this machine schedules
+            frameBuffer = WHOLE_TAKE,
+        )
         val frames = CopyOnWriteArrayList<VoiceCapture.Frame>()
         val subscribed = CountDownLatch(1)
         scope.launch {
@@ -229,7 +241,10 @@ class AudioRecordCaptureTest {
         assertTrue(subscribed.await(5, TimeUnit.SECONDS))
         capture.start()
         try {
-            awaitTrue(10_000) { frames.size >= seconds * 50 }
+            assertTrue(
+                "the whole take reaches the collector",
+                awaitTrue(10_000) { frames.size >= seconds * 50 },
+            )
         } finally {
             capture.stop()
         }
@@ -276,6 +291,8 @@ class AudioRecordCaptureTest {
             micOpener = { toneMic(0.01f, 1) },
             hasPermission = { true },
             agcFactory = { made.incrementAndGet(); SpeechAgc().also { gains.add(it) } },
+            // nothing of either take may be dropped: where the first ends, the second begins
+            frameBuffer = WHOLE_TAKE,
         )
         val frames = CopyOnWriteArrayList<VoiceCapture.Frame>()
         val subscribed = CountDownLatch(1)
@@ -284,12 +301,11 @@ class AudioRecordCaptureTest {
         }
         assertTrue(subscribed.await(5, TimeUnit.SECONDS))
         capture.start()
-        assertTrue(awaitTrue(5_000) { gains.size == 1 && gains[0].gain > 1.5f })
+        // the first take runs to the end of its one second: nothing is dropped, so the collector gets all
+        // 50 of its frames, and the first frame after them belongs to the second take
+        assertTrue("the first take's 50 frames reach the collector", awaitTrue(5_000) { frames.size == 50 })
         capture.stop()
-        // the first take's last frames may still be on their way to the collector: count them all before the
-        // second take starts, or its first frame would be one of theirs (already gained)
-        var settled = -1
-        assertTrue(awaitTrue(5_000) { val now = frames.size; (now == settled).also { settled = now; Thread.sleep(50) } })
+        assertTrue("the first take's gain climbed", gains.size == 1 && gains[0].gain > 1.5f)
         val firstTake = frames.size
 
         capture.start()

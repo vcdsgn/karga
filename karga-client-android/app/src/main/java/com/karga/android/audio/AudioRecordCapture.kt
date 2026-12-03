@@ -65,11 +65,16 @@ class AudioRecordCapture(
     hasPermission: (() -> Boolean)? = null,
     /** K75: the capture gain, one fresh instance per take. Tests inject a scripted one. */
     private val agcFactory: () -> SpeechAgc = { SpeechAgc() },
+    /**
+     * Frames waiting for their consumers. A full buffer drops the next frame, as a live mic must never
+     * wait to be read. The tests' mic hands a whole take out at once, so they pass a buffer no take fills.
+     */
+    frameBuffer: Int = FRAME_BUFFER,
 ) : VoiceCapture {
 
     constructor(context: Context, scope: CoroutineScope) : this(context, scope, null, null)
 
-    private val _frames = MutableSharedFlow<VoiceCapture.Frame>(extraBufferCapacity = FRAME_BUFFER)
+    private val _frames = MutableSharedFlow<VoiceCapture.Frame>(extraBufferCapacity = frameBuffer)
     override val frames: SharedFlow<VoiceCapture.Frame> = _frames.asSharedFlow()
 
     /** R5a: capture failures mid-utterance (read errors, handler catches). */
@@ -243,6 +248,7 @@ class AudioRecordCapture(
         const val FRAME_MS = 20
         const val FRAME_SAMPLES = SAMPLE_RATE / (1000 / FRAME_MS) // 320
         const val FRAME_BYTES = FRAME_SAMPLES * 2
+        /** Frames that may wait for their consumers: about 1.3 s. */
         private const val FRAME_BUFFER = 64
 
         /** ST4-5: the persisted dictation log's file name (Settings reads the same file). */
