@@ -8,7 +8,7 @@
 2. [docs/DESIGN.md](docs/DESIGN.md): visual system, flows, architecture, wire contracts.
 3. This file: how to work safely.
 
-These three files, plus [README.md](README.md), [CONTRIBUTING.md](CONTRIBUTING.md) and [SECURITY.md](SECURITY.md) (K59), are the only documentation. **Do not add other Markdown files** (task briefs, reports, ledgers, research notes, QA write-ups). Put task status and evidence in the commit message. Change a decision only by editing BRIEF.md, after V approves it. Keep private evidence (screenshots, logs, captures) outside the repository.
+These three files, plus [README.md](README.md), [CONTRIBUTING.md](CONTRIBUTING.md) and [SECURITY.md](SECURITY.md) (K59), and [CHANGELOG.md](CHANGELOG.md) (K77), are the only documentation. **Do not add other Markdown files** (task briefs, reports, ledgers, research notes, QA write-ups). Put task status and evidence in the commit message. Change a decision only by editing BRIEF.md, after V approves it. Keep private evidence (screenshots, logs, captures) outside the repository.
 
 ## Repository map
 
@@ -93,6 +93,7 @@ User-visible Android work needs device evidence: a screencap and a crash-free lo
 ## Commits and hand-off
 
 - One commit per task: `KARGA-<ID>: <what changed>`. Report its hash.
+- A release (a Play upload or a release tag) adds its entry to CHANGELOG.md in the commit that raises `versionCode` (K77).
 - In the hand-off, state what changed, what ran (with counts), any service restarts, and what could not be verified.
 - Keep proposed, implemented, tested and deployed distinct. A failing or partial change is not done.
 - Old commit messages may mention files under `docs/briefs`, `docs/qa` and similar. Those files were moved out of the repo on 2026-11-25; git history still has them.

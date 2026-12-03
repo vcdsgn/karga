@@ -1,0 +1,59 @@
+# Changelog
+
+What changed in each release of the Android app and the server, newest first. The version is the app's
+`versionName`, with its Play `versionCode`. Decisions are numbered as in [docs/BRIEF.md](docs/BRIEF.md).
+
+## 0.1.2 (versionCode 4), 2026-12-03
+
+### Changed
+
+- **Reasoning level (K74).** A level pick now uses Hermes' own reasoning command for this chat only.
+  It no longer switches the model. The Model sheet stays open while the pick is on its way: the
+  chosen level shows a spinner and the others wait. A refusal shows one line in the sheet, with no
+  toast and no line in the chat. The current level shows as soon as the sheet opens. A pick that got
+  no answer is never sent again later. A model pick carries the chat's current level with it.
+- **Dictation from a distance (K75).** The app raises quiet speech before sending it (at most x8,
+  never clipping). The voice meter follows the room's noise and your own level, so quiet speech
+  still moves it. karga-whisper raises quiet audio before decoding.
+- **Language on Auto (K75).** The phone sends its own language as a hint. When the server is unsure
+  what language it hears, it decodes in the hint's language. A quiet recording no longer fixes the
+  language on its own guess.
+
+### Added
+
+- **Connection counters (K76).** karga-core's `/health` lists each live connection with its message
+  and byte counts and peak rate. A burst of more than 200 messages a second from a phone is logged
+  with method names only, never content. The app holds its own sending to the same limit and logs
+  bursts under `KargaLink`. Approval and answer taps are never held back.
+
+### Fixed
+
+- One connection attempt can no longer open two connections at once.
+
+### Server
+
+- The dictation and connection improvements need the new karga-core and karga-whisper. The app
+  works with older servers, which ignore the new language hint.
+
+## 0.1.1 (versionCode 3), 2026-12-02
+
+### Android
+
+- Replies render the full markdown grammar.
+- A sent picture shows on your side of the chat and is still there when the chat is reopened.
+- Machine and background notices are one quiet line, with details on tap.
+- A clarify option too long for its row makes the row taller instead of running into the next one.
+- The reasoning display switch keeps a tap the connection timed out on, and catches up when the
+  connection is back.
+- The foreground-service notice shows at once, and the service stops when nothing needs it.
+
+### Server and setup
+
+- The Firebase key arrives through a one-time link instead of a pasted secret.
+- A refused setup check says what happened and what to do next.
+- The installer checks the build tools up front and names the next command.
+- On shutdown the server waits until every connection is closed properly.
+
+## 0.1.0 (versionCode 2), 2026-11-28
+
+- First closed-test upload to Google Play.
