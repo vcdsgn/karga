@@ -8,28 +8,15 @@
 
 use std::time::Duration;
 
+use hyper::body::Bytes;
+
 use super::transcribe::{transcribe, Failure, TranscribeRequest};
 use crate::settings::Endpoint;
 
-/// One second of 16 kHz mono PCM16 silence, wrapped in a WAV header. Generated
-/// in code so no audio file is bundled or versioned.
-pub fn bundled_test_wav() -> Vec<u8> {
-    let data_len: u32 = 16_000 * 2;
-    let mut v = Vec::with_capacity(44 + data_len as usize);
-    v.extend_from_slice(b"RIFF");
-    v.extend_from_slice(&(36 + data_len).to_le_bytes());
-    v.extend_from_slice(b"WAVEfmt ");
-    v.extend_from_slice(&16u32.to_le_bytes()); // PCM fmt chunk size
-    v.extend_from_slice(&1u16.to_le_bytes()); // PCM
-    v.extend_from_slice(&1u16.to_le_bytes()); // mono
-    v.extend_from_slice(&16_000u32.to_le_bytes());
-    v.extend_from_slice(&32_000u32.to_le_bytes()); // byte rate
-    v.extend_from_slice(&2u16.to_le_bytes()); // block align
-    v.extend_from_slice(&16u16.to_le_bytes()); // bits per sample
-    v.extend_from_slice(b"data");
-    v.extend_from_slice(&data_len.to_le_bytes());
-    v.resize(44 + data_len as usize, 0);
-    v
+/// One second of 16 kHz mono PCM16 silence, sent as a WAV. Generated in code
+/// so no audio file is bundled or versioned.
+pub fn bundled_test_pcm() -> Bytes {
+    Bytes::from(vec![0u8; 16_000 * 2])
 }
 
 /// Outcome of an explicit endpoint check. Content-free by construction.
@@ -43,11 +30,10 @@ pub enum SpeechCheck {
 
 /// Run the explicit speech check for one endpoint.
 pub async fn check_speech(endpoint: &Endpoint, api_key: &str, timeout: Duration) -> SpeechCheck {
-    let wav = bundled_test_wav();
     let request = TranscribeRequest {
         endpoint,
         api_key,
-        wav: &wav,
+        pcm: bundled_test_pcm(),
         language: Some("en"),
     };
     match transcribe(request, timeout).await {
@@ -62,7 +48,9 @@ mod tests {
 
     #[test]
     fn bundled_wav_is_a_valid_one_second_16k_mono_pcm16_file() {
-        let wav = bundled_test_wav();
+        let pcm = bundled_test_pcm();
+        let header = super::super::transcribe::wav_header(pcm.len());
+        let wav = [&header[..], &pcm[..]].concat();
         assert_eq!(&wav[0..4], b"RIFF");
         assert_eq!(&wav[8..12], b"WAVE");
         assert_eq!(wav.len(), 44 + 32_000);

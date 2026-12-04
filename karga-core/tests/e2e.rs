@@ -105,6 +105,8 @@ mod push_routes;
 mod devices_routes;
 #[path = "e2e/stt_config.rs"]
 mod stt_config;
+#[path = "e2e/dictation_upload.rs"]
+mod dictation_upload;
 #[allow(dead_code)]
 #[path = "e2e/notifications_live.rs"]
 mod notifications_live;

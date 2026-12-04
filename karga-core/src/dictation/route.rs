@@ -32,7 +32,7 @@ use crate::config::{DictationConfig, SpeechProvider};
 use crate::proxy::AppState;
 use crate::settings::Endpoint;
 
-use super::transcribe::{transcribe, TranscribeRequest, MAX_UPLOAD_BYTES};
+use super::transcribe::{transcribe, TranscribeRequest, MAX_UPLOAD_BYTES, WAV_HEADER_LEN};
 
 /// The path prefix the phone is given as its speech base URL.
 pub const PREFIX: &str = "/dictation";
@@ -170,26 +170,6 @@ fn decode_hex(text: &str) -> Result<Vec<u8>> {
         .step_by(2)
         .map(|i| u8::from_str_radix(&text[i..i + 2], 16).map_err(Into::into))
         .collect()
-}
-
-/// Wraps raw PCM16 mono 16 kHz in a WAV header, as the API path sends it.
-pub fn wav_from_pcm(pcm: &[u8]) -> Vec<u8> {
-    let data_len = pcm.len() as u32;
-    let mut v = Vec::with_capacity(44 + pcm.len());
-    v.extend_from_slice(b"RIFF");
-    v.extend_from_slice(&(36 + data_len).to_le_bytes());
-    v.extend_from_slice(b"WAVEfmt ");
-    v.extend_from_slice(&16u32.to_le_bytes());
-    v.extend_from_slice(&1u16.to_le_bytes()); // PCM
-    v.extend_from_slice(&1u16.to_le_bytes()); // mono
-    v.extend_from_slice(&16_000u32.to_le_bytes());
-    v.extend_from_slice(&32_000u32.to_le_bytes());
-    v.extend_from_slice(&2u16.to_le_bytes());
-    v.extend_from_slice(&16u16.to_le_bytes());
-    v.extend_from_slice(b"data");
-    v.extend_from_slice(&data_len.to_le_bytes());
-    v.extend_from_slice(pcm);
-    v
 }
 
 /// The device behind a request's bearer token, or the response that refuses it. Rate limits use the
@@ -355,9 +335,11 @@ async fn local_stream(
     }
 }
 
-/// Collects one take (bounded), sends it to the user's API once, and answers with one line.
+/// Collects one take (bounded), sends it to the user's API once, and answers with one line. The
+/// samples are the one cap-sized buffer: the WAV header and the multipart framing are sent around
+/// them, not copied with them (performance plan §2).
 async fn api_take(dictation: &Dictation, language: Option<String>, body: Body) -> Response {
-    let limit = MAX_UPLOAD_BYTES - 44;
+    let limit = MAX_UPLOAD_BYTES - WAV_HEADER_LEN;
     let pcm = match http_body_util::Limited::new(body, limit).collect().await {
         Ok(collected) => collected.to_bytes(),
         Err(_) => return ndjson_line("error", "The recording is too long for one take."),
@@ -365,11 +347,10 @@ async fn api_take(dictation: &Dictation, language: Option<String>, body: Body) -
     if pcm.is_empty() {
         return ndjson_line("error", "No audio arrived.");
     }
-    let wav = wav_from_pcm(&pcm);
     let request = TranscribeRequest {
         endpoint: &dictation.endpoint,
         api_key: dictation.key.as_str(),
-        wav: &wav,
+        pcm,
         // the OpenAI audio API detects when no language is sent
         language: language.as_deref().filter(|l| *l != "auto"),
     };
@@ -577,15 +558,6 @@ mod tests {
         assert_eq!(d.local_authority, "127.0.0.1:8905");
         assert_eq!(base_path("http://127.0.0.1:8905/"), "");
         assert_eq!(base_path("http://127.0.0.1:8905/whisper/"), "/whisper");
-    }
-
-    #[test]
-    fn wav_from_pcm_wraps_16k_mono_pcm16() {
-        let wav = wav_from_pcm(&[1, 2, 3, 4]);
-        assert_eq!(&wav[0..4], b"RIFF");
-        assert_eq!(u32::from_le_bytes(wav[24..28].try_into().unwrap()), 16_000);
-        assert_eq!(u32::from_le_bytes(wav[40..44].try_into().unwrap()), 4);
-        assert_eq!(&wav[44..], &[1, 2, 3, 4]);
     }
 
     #[test]
