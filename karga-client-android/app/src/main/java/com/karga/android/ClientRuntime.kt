@@ -12,6 +12,7 @@ import com.karga.android.net.OkHttpTransport
 import com.karga.android.net.TransportStatus
 import com.karga.android.net.ConnectionConfig
 import com.karga.android.net.ConnectionConfigStore
+import com.karga.android.net.ConnectionOwner
 import com.karga.android.service.BackgroundHold
 import com.karga.android.service.ConnectionForegroundService
 import com.karga.android.service.ForegroundServicePort
@@ -85,6 +86,24 @@ class ClientRuntime(
     private val _clients = MutableStateFlow<GatewayClient?>(null)
     val clients: StateFlow<GatewayClient?> = _clients.asStateFlow()
 
+    /**
+     * KARGA-LINK (performance plan §1): the one owner of the chat connection. [applyConfig], the wake's
+     * [ensureClientForWake], [retryConnection], [parkClient] and unpairing all go through it: it is where a
+     * client is retired, started and published, so the entries that can start one on a cold wake (the config
+     * observer, the foreground return, the wake) decide from the owner's state, not from a snapshot of it.
+     */
+    private val owner: ConnectionOwner<GatewayClient> =
+        ConnectionOwner(
+            publish = { _clients.value = it },
+            retire = { statusWatchers.release(it) }, // PF3-4: a replaced or parked client's collectors end with it
+            started = ::onClientStarted,
+        )
+
+    /**
+     * The config the runtime serves: the last one applied, written under the owner's lock. It outlives a park
+     * (the signed REST clients keep the server while the socket is down) and ends with unpairing.
+     */
+    @Volatile
     private var activeConfig: ConnectionConfig? = null
 
     /**
@@ -195,8 +214,7 @@ class ClientRuntime(
             if (next != null) {
                 switchTo(next)
             } else {
-                _clients.value?.let { statusWatchers.release(it); it.stop() }
-                _clients.value = null
+                owner.park()
                 activeConfig = null
                 configStore.clear()
             }
@@ -537,18 +555,17 @@ class ClientRuntime(
         }
     }
 
-    /** Applies a saved config (idempotent for the same values); starts the client.
-     *  N16 P4 (R4e C4): [force] bypasses the same-config early return — the
-     *  HALTED chip's Retry rebuilds the client for real. */
-    fun applyConfig(config: ConnectionConfig, force: Boolean = false) {
+    /** Applies a saved config (idempotent for the same values): the client serving it stays, any other is replaced. */
+    fun applyConfig(config: ConnectionConfig) {
         if (!config.isConfigured) return
-        if (!force && config == activeConfig && _clients.value != null) return
-        // PF3-4: the replaced client's status collectors end with it — a
-        // stopped StateFlow never completes a collector on its own.
-        _clients.value?.let { statusWatchers.release(it) }
-        _clients.value?.stop()
-        // FX1-8: a fresh timing per client build — transport phases
-        // (challenge/upgrade) and client phases (ready/online) feed one line.
+        owner.serve(config, ::buildClient)
+    }
+
+    /**
+     * The client for [config], built inside the owner's transition: a fresh timing per build (FX1-8: the
+     * transport's and the client's phases feed one line), its own transport on the runtime's key and broker.
+     */
+    private fun buildClient(config: ConnectionConfig): GatewayClient {
         connectTiming = com.karga.android.net.ConnectTiming()
         connectAwaitingPaint = false
         connectPainted = false
@@ -569,8 +586,11 @@ class ClientRuntime(
         activeConfig = config
         // C3: the runtime now has a config — the menu route is fetchable
         commandMenu.noteConfigured()
-        client.start()
-        _clients.value = client
+        return client
+    }
+
+    /** A started, published client: the connect-REST driver and the VxConnect line watch it from here. */
+    private fun onClientStarted(client: GatewayClient) {
         syncConnectRest(client)
         // FX1-8 + X1-D: arm the VxConnect line. It logs a line at every milestone
         // that adds something — online, cache paint, seed paint — and one when a
@@ -601,7 +621,7 @@ class ClientRuntime(
      *  kick-blind by design; only this explicit retry starts it again. */
     fun retryConnection() {
         val config = activeConfig ?: return
-        applyConfig(config, force = true)
+        owner.ensureLive(config, ::buildClient)
     }
 
     /**
@@ -855,20 +875,25 @@ class ClientRuntime(
     /** N14: the FGS started while nothing holds — a sticky system restart: fetch once, then park. */
     fun onServiceStarted() = hold.onServiceStarted()
 
-    /** A live/Online or Connecting client serves the wake; anything else rebuilds for an immediate attempt. */
+    /**
+     * A live/Online or Connecting client serves the wake; anything else is replaced for an immediate attempt
+     * (KARGA-LINK: decided by the owner under its lock, from the client it finds there — a wake that read a
+     * stale client a moment earlier keeps the one that replaced it since). The line names the generation, so
+     * the device log can be read beside karga-core's per-connection counters (K76); never a payload.
+     */
     private suspend fun ensureClientForWake(trigger: com.karga.android.notify.WakeTrigger) {
-        val client = _clients.value
-        if (client != null) {
-            when (client.status.value) {
-                is TransportStatus.Online, is TransportStatus.Connecting -> return
-                else -> Unit // WaitingToRetry / Halted / Stopped / Idle: rebuild now
-            }
-        }
         val config = activeConfig ?: configStore.current() ?: run {
             logWake(trigger, "no-config", "no paired config to connect with")
             return
         }
-        applyConfig(config, force = client != null)
+        val outcome = owner.ensureLive(config, ::buildClient)
+        val what = when (outcome) {
+            ConnectionOwner.Outcome.KEPT -> "kept"
+            ConnectionOwner.Outcome.STARTED, ConnectionOwner.Outcome.REPLACED -> "rebuilt"
+            ConnectionOwner.Outcome.PARKED, ConnectionOwner.Outcome.NOTHING -> outcome.name.lowercase()
+        }
+        val status = owner.current?.status?.value?.javaClass?.simpleName ?: "none"
+        android.util.Log.i(TAG, "N14 wake (${trigger.name.lowercase()}): link #${owner.currentGeneration} $what ($status)")
     }
 
     /** N14.2: a wake-message notification tap lands here (MainActivity routes the
@@ -1065,13 +1090,9 @@ class ClientRuntime(
      *  the hold with it ([BackgroundHold] resets the machine and its countdowns once this returns). */
     private fun parkClient() {
         if (foregroundTracker.isForeground) return
-        _clients.value?.let { client ->
-            lastParkedAtMs = System.currentTimeMillis()
-            _clients.value = null
-            statusWatchers.release(client) // PF3-4: no collector outlives its client
-            client.stop()
-            android.util.Log.i(TAG, "N14: background idle — client parked (no socket, no FGS, no timers)")
-        }
+        if (owner.park() != ConnectionOwner.Outcome.PARKED) return
+        lastParkedAtMs = System.currentTimeMillis()
+        android.util.Log.i(TAG, "N14: background idle — client parked (no socket, no FGS, no timers)")
     }
 
     /**

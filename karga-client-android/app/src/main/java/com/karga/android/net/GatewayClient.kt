@@ -153,7 +153,7 @@ class GatewayClient(
     private val onPhase: (String) -> Unit = {},
     /** Link stability: where the outbound guard's burst lines go (the device log by default; a test's sink otherwise). */
     private val onLinkWarning: (String) -> Unit = LinkLog::warn,
-) {
+) : ConnectionOwner.Link {
 
     private val ownJobs = SupervisorJob(scope.coroutineContext[Job])
     private val ownScope = CoroutineScope(scope.coroutineContext + ownJobs)
@@ -176,7 +176,7 @@ class GatewayClient(
     // ── public state surfaces ───────────────────────────────────────────
 
     private val _status = MutableStateFlow<TransportStatus>(TransportStatus.Idle)
-    val status: StateFlow<TransportStatus> = _status.asStateFlow()
+    override val status: StateFlow<TransportStatus> = _status.asStateFlow()
 
     /** Every routed event except `gateway.ready` / `request.cancel` (consumed internally). */
     private val _events = MutableSharedFlow<GatewayFrame.Event>(
@@ -340,7 +340,7 @@ class GatewayClient(
     // ── lifecycle ───────────────────────────────────────────────────────
 
     /** Starts pump + connection loop (idempotent). */
-    fun start() {
+    override fun start() {
         if (loopJob?.isActive == true) return
         _status.value = TransportStatus.Connecting
         pumpJob = ownScope.launch { transport.events.collect(::onTransportEvent) }
@@ -351,7 +351,7 @@ class GatewayClient(
      * Stops everything (terminal for this instance). In-flight and parked
      * calls fail with [ClientStoppedException].
      */
-    fun stop() {
+    override fun stop() {
         foldOutbound()
         transport.disconnect()
         openGate()
