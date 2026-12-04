@@ -352,6 +352,59 @@ async def test_tail_final_falls_back_to_last_partial():
     await srv.close()
 
 
+# ── 2026-12-04: one whole-buffer decode at the stop when there is no final model ──────
+
+class _ResidentOnlyStub(server.StubTranscriber):
+    """A resident model with no final model configured: the whole-buffer final is the whole-buffer
+    decode (WhisperTake.transcribe_full is transcribe_pcm)."""
+    full_is_pcm = True
+
+
+@pytest.mark.asyncio
+async def test_tail_stop_decode_is_the_final_when_there_is_no_final_model():
+    # 2026-12-04 paced trials: a short take ended with three whole-buffer decodes on the
+    # production model — the one in flight, the stop-tail partial, and a final that was the
+    # same decode of the same bytes again. The stop decode now is the final; the text is the same.
+    stub = _ResidentOnlyStub(texts=["approve the", "approve the rollout"], full="never reached")
+    srv = await start_server(stub)
+    async with ClientSession() as client:
+        resp, lines = await ndjson_post(client, f"http://{srv.host}:{srv.port}/v1/stt",
+                                        pcm(2.5))  # tick 2 + stop 2.5
+        assert resp.status == 200
+        partials = [ln["partial"] for ln in lines if "partial" in ln]
+        assert partials == ["approve the", "approve the rollout"]
+        assert lines[-1] == {"final": "approve the rollout"}
+        assert [len(w) for w in stub.seen_windows] == [int(server.SR * 2 * t) for t in (2.0, 2.5)]
+        assert stub.seen_full == [], "the whole buffer is decoded once, not twice"
+    await srv.close()
+
+
+@pytest.mark.asyncio
+async def test_a_failed_stop_decode_still_finalises_through_the_whole_buffer():
+    # The fallback order stands: a stop decode that raises leaves the final to the whole-buffer
+    # decode, as before.
+    class _FailingStop(_ResidentOnlyStub):
+        def transcribe_pcm(self, pcm):
+            if len(pcm) == int(server.SR * 2 * 2.5):  # the stop decode
+                raise RuntimeError("stop decode failed")
+            return super().transcribe_pcm(pcm)
+
+        def transcribe_full(self, pcm):
+            self.seen_full.append(pcm)
+            return "the final from the whole-buffer decode"
+
+    stub = _FailingStop(texts=["approve the"])
+    srv = await start_server(stub)
+    async with ClientSession() as client:
+        resp, lines = await ndjson_post(client, f"http://{srv.host}:{srv.port}/v1/stt", pcm(2.5))
+        assert resp.status == 200
+        partials = [ln["partial"] for ln in lines if "partial" in ln]
+        assert partials == ["approve the"]
+        assert lines[-1] == {"final": "the final from the whole-buffer decode"}
+        assert len(stub.seen_full) == 1
+    await srv.close()
+
+
 @pytest.mark.asyncio
 async def test_tail_subwindow_clip_still_shows_a_partial():
     # 1.31 s clip: no 1.5 s window ever completed (the old path showed
@@ -1553,6 +1606,23 @@ def test_a_confident_detection_wins_over_the_hint_and_locks_the_take():
     assert base.asked == ["tr", "tr"] and len(base.detects) == 1  # locked: no more detection passes
 
 
+def test_a_short_hinted_take_spends_no_detection_pass():
+    # 2026-12-04 paced trials: under the lock length no detection can be trusted, so the hint
+    # decided already; the detection pass was 1.3 s a decode on the production model, on every
+    # decode of a short take. The text is the hint's, as before.
+    base = _FakeWhisper([("tr", 0.99)])
+    take = server.WhisperTake(base, "auto", hint="en")
+    assert take.transcribe_pcm(tone(3.9)) == "text"
+    assert (base.detects, base.asked, take.language) == ([], ["en"], None)
+    # long enough to be trusted: the detection runs and may lock, as before
+    take.transcribe_pcm(tone(4.0))
+    assert base.detects == [len(tone(4.0))] and base.asked == ["en", "tr"] and take.language == "tr"
+    # without a hint a short take still detects: the detector's guess is all there is
+    base = _FakeWhisper([("tr", 0.99)])
+    assert server.WhisperTake(base, "auto").transcribe_pcm(tone(2.0)) == "text"
+    assert base.asked == [None]
+
+
 def test_a_confident_detection_on_very_quiet_speech_locks_nothing_with_or_without_a_hint(monkeypatch):
     # (c): a very quiet take is a low-SNR take, and 2026-11-26's wrong languages came at 0.85-0.96.
     # With a hint the decode goes to the hint; without one the detector's own guess is all there
@@ -1631,9 +1701,10 @@ async def test_the_language_hint_reaches_the_take_and_an_unsure_take_decodes_in_
     await srv.close()
     (take,) = backend.takes
     assert (take.hint, take.language) == ("en", None)
-    # every decode (two partials, the stop tail, the final) detected first and then
-    # decoded in the hint, never in its own unsure guess
-    assert len(backend.detects) == 4 and backend.asked == ["en"] * 4
+    # every decode decoded in the hint, never in its own unsure guess: the 2 s partial spends no
+    # detection pass (too short to trust one), the 4 s partial and the stop tail detect first, and
+    # the stop tail's decode is the final (2026-12-04)
+    assert len(backend.detects) == 2 and backend.asked == ["en"] * 3
 
 
 @pytest.mark.asyncio
@@ -1649,5 +1720,6 @@ async def test_a_fixed_language_ignores_the_hint_and_an_unknown_hint_is_dropped(
     await srv.close()
     fixed, unknown = backend.takes
     assert (fixed.language, fixed.hint) == ("tr", None)
-    assert backend.asked == ["tr", "tr", None, None] and backend.detects == []
+    # one decode each: a 1 s take has no partial tick, and its stop decode is the final
+    assert backend.asked == ["tr", None] and backend.detects == []
     assert (unknown.language, unknown.hint) == (None, None)

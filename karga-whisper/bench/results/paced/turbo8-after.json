@@ -1,0 +1,2558 @@
+{
+ "model": "large-v3-turbo",
+ "compute": "int8",
+ "threads": 8,
+ "modes": [
+  "tail"
+ ],
+ "final_model": null,
+ "passes": 1,
+ "cpu": "AMD RYZEN AI MAX+ 395 w/ Radeon 8060S",
+ "cores": 32,
+ "kernel": "7.0.0-44-generic",
+ "server_peak_rss_kib": {
+  "tail": 1717856
+ },
+ "material": "the JFK fixture (public), derived in code; FLEURS test clips (public) via scripts/fleurs_fetch.py; generated silence and noise",
+ "records": [
+  {
+   "mode": "tail",
+   "pass": 0,
+   "material": "short",
+   "group": "short",
+   "lang": "en",
+   "variant": "fixed",
+   "ref": "And so, my fellow Americans:",
+   "audio_s": 2.83,
+   "status": 200,
+   "lines": [
+    {
+     "at_ms": 3401.4,
+     "audio_s": 2.826,
+     "partial": "And so, my fellow Americans..."
+    },
+    {
+     "at_ms": 4830.7,
+     "audio_s": 2.826,
+     "partial": "And so, my fellow Americans,"
+    },
+    {
+     "at_ms": 4830.7,
+     "audio_s": 2.826,
+     "final": "And so, my fellow Americans,"
+    }
+   ],
+   "eof_ms": 2820.7,
+   "take": "turbo8-after-tail-p0-000",
+   "final": "And so, my fellow Americans,",
+   "eof_to_final_ms": 2010.0,
+   "first": {
+    "at_ms": 3401.4,
+    "audio_s": 2.826,
+    "behind_ms": 575.4,
+    "text": "And so, my fellow Americans..."
+   },
+   "pre_stop": null,
+   "partials": 2,
+   "segments": [],
+   "ticks": 0,
+   "errors": [],
+   "wer_errors": 0,
+   "wer_words": 5,
+   "exact": true,
+   "false_text": false,
+   "server": {
+    "status": "ok",
+    "audio_s": 2.8,
+    "dur_s": 4.83,
+    "partials": 2,
+    "segments": 0,
+    "final_ms": 1429
+   }
+  },
+  {
+   "mode": "tail",
+   "pass": 0,
+   "material": "short",
+   "group": "short",
+   "lang": "en",
+   "variant": "auto",
+   "ref": "And so, my fellow Americans:",
+   "audio_s": 2.83,
+   "status": 200,
+   "lines": [
+    {
+     "at_ms": 4685.7,
+     "audio_s": 2.826,
+     "partial": "And so, my fellow Americans..."
+    },
+    {
+     "at_ms": 7458.3,
+     "audio_s": 2.826,
+     "partial": "And so, my fellow Americans,"
+    },
+    {
+     "at_ms": 7458.3,
+     "audio_s": 2.826,
+     "final": "And so, my fellow Americans,"
+    }
+   ],
+   "eof_ms": 2820.4,
+   "take": "turbo8-after-tail-p0-001",
+   "final": "And so, my fellow Americans,",
+   "eof_to_final_ms": 4637.9,
+   "first": {
+    "at_ms": 4685.7,
+    "audio_s": 2.826,
+    "behind_ms": 1859.7,
+    "text": "And so, my fellow Americans..."
+   },
+   "pre_stop": null,
+   "partials": 2,
+   "segments": [],
+   "ticks": 0,
+   "errors": [],
+   "wer_errors": 0,
+   "wer_words": 5,
+   "exact": true,
+   "false_text": false,
+   "server": {
+    "status": "ok",
+    "audio_s": 2.8,
+    "dur_s": 7.46,
+    "partials": 2,
+    "segments": 0,
+    "final_ms": 2772
+   }
+  },
+  {
+   "mode": "tail",
+   "pass": 0,
+   "material": "short",
+   "group": "short",
+   "lang": "en",
+   "variant": "hint",
+   "ref": "And so, my fellow Americans:",
+   "audio_s": 2.83,
+   "status": 200,
+   "lines": [
+    {
+     "at_ms": 3366.1,
+     "audio_s": 2.826,
+     "partial": "And so, my fellow Americans..."
+    },
+    {
+     "at_ms": 4837.3,
+     "audio_s": 2.826,
+     "partial": "And so, my fellow Americans,"
+    },
+    {
+     "at_ms": 4837.3,
+     "audio_s": 2.826,
+     "final": "And so, my fellow Americans,"
+    }
+   ],
+   "eof_ms": 2820.5,
+   "take": "turbo8-after-tail-p0-002",
+   "final": "And so, my fellow Americans,",
+   "eof_to_final_ms": 2016.8,
+   "first": {
+    "at_ms": 3366.1,
+    "audio_s": 2.826,
+    "behind_ms": 540.1,
+    "text": "And so, my fellow Americans..."
+   },
+   "pre_stop": null,
+   "partials": 2,
+   "segments": [],
+   "ticks": 0,
+   "errors": [],
+   "wer_errors": 0,
+   "wer_words": 5,
+   "exact": true,
+   "false_text": false,
+   "server": {
+    "status": "ok",
+    "audio_s": 2.8,
+    "dur_s": 4.84,
+    "partials": 2,
+    "segments": 0,
+    "final_ms": 1471
+   }
+  },
+  {
+   "mode": "tail",
+   "pass": 0,
+   "material": "full",
+   "group": "medium",
+   "lang": "en",
+   "variant": "fixed",
+   "ref": "And so, my fellow Americans: ask not what your country can do for you — ask what you can do for your country.",
+   "audio_s": 11.0,
+   "status": 200,
+   "lines": [
+    {
+     "at_ms": 3371.4,
+     "audio_s": 3.38,
+     "partial": "And so, my fellow Americans..."
+    },
+    {
+     "at_ms": 5370.1,
+     "audio_s": 5.38,
+     "partial": "And so my fellow Americans, ask..."
+    },
+    {
+     "at_ms": 7516.7,
+     "audio_s": 7.52,
+     "partial": "And so, my fellow Americans, ask not what your..."
+    },
+    {
+     "at_ms": 9555.2,
+     "audio_s": 9.56,
+     "partial": "And so, my fellow Americans, ask not what your country can do for you."
+    },
+    {
+     "at_ms": 11585.5,
+     "audio_s": 10.999,
+     "partial": "And so, my fellow Americans, ask not what your country can do for you, ask what you can do for your country."
+    },
+    {
+     "at_ms": 13164.7,
+     "audio_s": 10.999,
+     "final": "And so, my fellow Americans, ask not what your country can do for you, ask what you can do for your country."
+    }
+   ],
+   "eof_ms": 10981.3,
+   "take": "turbo8-after-tail-p0-003",
+   "final": "And so, my fellow Americans, ask not what your country can do for you, ask what you can do for your country.",
+   "eof_to_final_ms": 2183.4,
+   "first": {
+    "at_ms": 3371.4,
+    "audio_s": 3.38,
+    "behind_ms": -8.6,
+    "text": "And so, my fellow Americans..."
+   },
+   "pre_stop": {
+    "audio_s": 9.56,
+    "text": "And so, my fellow Americans, ask not what your country can do for you."
+   },
+   "partials": 5,
+   "segments": [],
+   "ticks": 0,
+   "errors": [],
+   "wer_errors": 0,
+   "wer_words": 22,
+   "exact": true,
+   "false_text": false,
+   "server": {
+    "status": "ok",
+    "audio_s": 11.0,
+    "dur_s": 13.16,
+    "partials": 5,
+    "segments": 0,
+    "final_ms": 1579
+   }
+  },
+  {
+   "mode": "tail",
+   "pass": 0,
+   "material": "full",
+   "group": "medium",
+   "lang": "en",
+   "variant": "auto",
+   "ref": "And so, my fellow Americans: ask not what your country can do for you — ask what you can do for your country.",
+   "audio_s": 11.0,
+   "status": 200,
+   "lines": [
+    {
+     "at_ms": 4789.2,
+     "audio_s": 4.8,
+     "partial": "And so, my fellow Americans..."
+    },
+    {
+     "at_ms": 7710.4,
+     "audio_s": 7.72,
+     "partial": "And so my fellow Americans, ask..."
+    },
+    {
+     "at_ms": 9242.6,
+     "audio_s": 9.26,
+     "partial": "And so, my fellow Americans, ask not what your..."
+    },
+    {
+     "at_ms": 10724.4,
+     "audio_s": 10.74,
+     "partial": "And so, my fellow Americans, ask not what your country can do for you."
+    },
+    {
+     "at_ms": 12262.5,
+     "audio_s": 10.999,
+     "partial": "And so, my fellow Americans, ask not what your country can do for you, ask what you can do for your country."
+    },
+    {
+     "at_ms": 13819.3,
+     "audio_s": 10.999,
+     "final": "And so, my fellow Americans, ask not what your country can do for you, ask what you can do for your country."
+    }
+   ],
+   "eof_ms": 10980.8,
+   "take": "turbo8-after-tail-p0-004",
+   "final": "And so, my fellow Americans, ask not what your country can do for you, ask what you can do for your country.",
+   "eof_to_final_ms": 2838.5,
+   "first": {
+    "at_ms": 4789.2,
+    "audio_s": 4.8,
+    "behind_ms": -10.8,
+    "text": "And so, my fellow Americans..."
+   },
+   "pre_stop": {
+    "audio_s": 10.74,
+    "text": "And so, my fellow Americans, ask not what your country can do for you."
+   },
+   "partials": 5,
+   "segments": [],
+   "ticks": 0,
+   "errors": [],
+   "wer_errors": 0,
+   "wer_words": 22,
+   "exact": true,
+   "false_text": false,
+   "server": {
+    "status": "ok",
+    "audio_s": 11.0,
+    "dur_s": 13.82,
+    "partials": 5,
+    "segments": 0,
+    "final_ms": 1556
+   }
+  },
+  {
+   "mode": "tail",
+   "pass": 0,
+   "material": "full",
+   "group": "medium",
+   "lang": "en",
+   "variant": "hint",
+   "ref": "And so, my fellow Americans: ask not what your country can do for you — ask what you can do for your country.",
+   "audio_s": 11.0,
+   "status": 200,
+   "lines": [
+    {
+     "at_ms": 3416.4,
+     "audio_s": 3.42,
+     "partial": "And so, my fellow Americans..."
+    },
+    {
+     "at_ms": 6840.4,
+     "audio_s": 6.84,
+     "partial": "And so my fellow Americans, ask..."
+    },
+    {
+     "at_ms": 8372.6,
+     "audio_s": 8.38,
+     "partial": "And so, my fellow Americans, ask not what your..."
+    },
+    {
+     "at_ms": 9921.7,
+     "audio_s": 9.94,
+     "partial": "And so, my fellow Americans, ask not what your country can do for you."
+    },
+    {
+     "at_ms": 11579.3,
+     "audio_s": 10.999,
+     "partial": "And so, my fellow Americans, ask not what your country can do for you, ask what you can do for your country."
+    },
+    {
+     "at_ms": 13175.7,
+     "audio_s": 10.999,
+     "final": "And so, my fellow Americans, ask not what your country can do for you, ask what you can do for your country."
+    }
+   ],
+   "eof_ms": 10980.6,
+   "take": "turbo8-after-tail-p0-005",
+   "final": "And so, my fellow Americans, ask not what your country can do for you, ask what you can do for your country.",
+   "eof_to_final_ms": 2195.1,
+   "first": {
+    "at_ms": 3416.4,
+    "audio_s": 3.42,
+    "behind_ms": -3.6,
+    "text": "And so, my fellow Americans..."
+   },
+   "pre_stop": {
+    "audio_s": 9.94,
+    "text": "And so, my fellow Americans, ask not what your country can do for you."
+   },
+   "partials": 5,
+   "segments": [],
+   "ticks": 0,
+   "errors": [],
+   "wer_errors": 0,
+   "wer_words": 22,
+   "exact": true,
+   "false_text": false,
+   "server": {
+    "status": "ok",
+    "audio_s": 11.0,
+    "dur_s": 13.18,
+    "partials": 5,
+    "segments": 0,
+    "final_ms": 1596
+   }
+  },
+  {
+   "mode": "tail",
+   "pass": 0,
+   "material": "long",
+   "group": "long",
+   "lang": "en",
+   "variant": "fixed",
+   "ref": "And so, my fellow Americans: ask not what your country can do for you — ask what you can do for your country. And so, my fellow Americans: ask not what your country can do for you — ask what you can do for your country. And so, my fellow Americans: ask not what your country can do for you — ask what you can do for your country.",
+   "audio_s": 33.39,
+   "status": 200,
+   "lines": [
+    {
+     "at_ms": 3447.2,
+     "audio_s": 3.46,
+     "partial": "And so, my fellow Americans..."
+    },
+    {
+     "at_ms": 5482.9,
+     "audio_s": 5.5,
+     "partial": "And so, my fellow Americans, ask not."
+    },
+    {
+     "at_ms": 7530.1,
+     "audio_s": 7.54,
+     "partial": "And so, my fellow Americans, ask not what your country..."
+    },
+    {
+     "at_ms": 9510.9,
+     "audio_s": 9.52,
+     "partial": "And so, my fellow Americans, ask not what your country can do for you."
+    },
+    {
+     "at_ms": 11595.8,
+     "audio_s": 11.6,
+     "partial": "And so, my fellow Americans, ask not what your country can do for you, ask what you can do for your country."
+    },
+    {
+     "at_ms": 13607.1,
+     "audio_s": 13.62,
+     "partial": "And so, my fellow Americans, ask not what your country can do for you, ask what you can do for your country. And so, my..."
+    },
+    {
+     "at_ms": 15625.8,
+     "audio_s": 15.64,
+     "partial": "And so, my fellow Americans, ask not what your country can do for you, ask what you can do for your country. And so, my fellow Americans,"
+    },
+    {
+     "at_ms": 17979.6,
+     "audio_s": 17.98,
+     "partial": "And so, my fellow Americans, ask not what your country can do for you, ask what you can do for your country. And so, my fellow Americans, ask not..."
+    },
+    {
+     "at_ms": 20731.7,
+     "audio_s": 20.74,
+     "partial": "And so, my fellow Americans, ask not what your country can do for you, ask what you can do for your country. And so, my fellow Americans, ask not what your country can do for you."
+    },
+    {
+     "at_ms": 27117.1,
+     "audio_s": 27.12,
+     "partial": "And so, my fellow Americans, ask not what your country can do for you, ask what you can do for your country. And so, my fellow Americans, ask not what your country can do for you, ask what you can do for your country."
+    },
+    {
+     "at_ms": 32340.0,
+     "audio_s": 32.34,
+     "partial": "And so, my fellow Americans, ask not what your country can do for you, ask what you can do for your country. And so, my fellow Americans, ask not what your country can do for you, ask what you can do for your country. And so, my fellow Americans, ask..."
+    },
+    {
+     "at_ms": 38644.9,
+     "audio_s": 33.387,
+     "partial": "and so my fellow americans ask not what your country can do for you ask what you can do for your country and so my fellow americans ask not what your country can do for you ask what you can do for your country and so my fellow americans ask not what your country can do for you"
+    },
+    {
+     "at_ms": 45205.4,
+     "audio_s": 33.387,
+     "partial": "and so my fellow americans ask not what your country can do for you ask what you can do for your country and so my fellow americans ask not what your country can do for you ask what you can do for your country and so my fellow americans ask not what your country can do for you ask what you can do for your country."
+    },
+    {
+     "at_ms": 45205.5,
+     "audio_s": 33.387,
+     "final": "and so my fellow americans ask not what your country can do for you ask what you can do for your country and so my fellow americans ask not what your country can do for you ask what you can do for your country and so my fellow americans ask not what your country can do for you ask what you can do for your country."
+    }
+   ],
+   "eof_ms": 33381.0,
+   "take": "turbo8-after-tail-p0-006",
+   "final": "and so my fellow americans ask not what your country can do for you ask what you can do for your country and so my fellow americans ask not what your country can do for you ask what you can do for your country and so my fellow americans ask not what your country can do for you ask what you can do for your country.",
+   "eof_to_final_ms": 11824.5,
+   "first": {
+    "at_ms": 3447.2,
+    "audio_s": 3.46,
+    "behind_ms": -12.8,
+    "text": "And so, my fellow Americans..."
+   },
+   "pre_stop": {
+    "audio_s": 32.34,
+    "text": "And so, my fellow Americans, ask not what your country can do for you, ask what you can do for your country. And so, my fellow Americans, ask not what your country can do for you, ask what you can do for your country. And so, my fellow Americans, ask..."
+   },
+   "partials": 13,
+   "segments": [],
+   "ticks": 0,
+   "errors": [],
+   "wer_errors": 0,
+   "wer_words": 66,
+   "exact": true,
+   "false_text": false,
+   "server": {
+    "status": "ok",
+    "audio_s": 33.4,
+    "dur_s": 45.21,
+    "partials": 13,
+    "segments": 0,
+    "final_ms": 6560
+   }
+  },
+  {
+   "mode": "tail",
+   "pass": 0,
+   "material": "long",
+   "group": "long",
+   "lang": "en",
+   "variant": "auto",
+   "ref": "And so, my fellow Americans: ask not what your country can do for you — ask what you can do for your country. And so, my fellow Americans: ask not what your country can do for you — ask what you can do for your country. And so, my fellow Americans: ask not what your country can do for you — ask what you can do for your country.",
+   "audio_s": 33.39,
+   "status": 200,
+   "lines": [
+    {
+     "at_ms": 4789.9,
+     "audio_s": 4.8,
+     "partial": "And so, my fellow Americans..."
+    },
+    {
+     "at_ms": 7529.4,
+     "audio_s": 7.54,
+     "partial": "And so, my fellow Americans, ask not."
+    },
+    {
+     "at_ms": 8956.7,
+     "audio_s": 8.96,
+     "partial": "And so, my fellow Americans, ask not what your country..."
+    },
+    {
+     "at_ms": 10460.7,
+     "audio_s": 10.48,
+     "partial": "And so, my fellow Americans, ask not what your country can do for you."
+    },
+    {
+     "at_ms": 11983.6,
+     "audio_s": 12.0,
+     "partial": "And so, my fellow Americans, ask not what your country can do for you, ask what you can do for your country."
+    },
+    {
+     "at_ms": 13535.0,
+     "audio_s": 13.54,
+     "partial": "And so, my fellow Americans, ask not what your country can do for you, ask what you can do for your country. And so, my..."
+    },
+    {
+     "at_ms": 15563.5,
+     "audio_s": 15.58,
+     "partial": "And so, my fellow Americans, ask not what your country can do for you, ask what you can do for your country. And so, my fellow Americans,"
+    },
+    {
+     "at_ms": 17926.6,
+     "audio_s": 17.94,
+     "partial": "And so, my fellow Americans, ask not what your country can do for you, ask what you can do for your country. And so, my fellow Americans, ask not..."
+    },
+    {
+     "at_ms": 20631.4,
+     "audio_s": 20.64,
+     "partial": "And so, my fellow Americans, ask not what your country can do for you, ask what you can do for your country. And so, my fellow Americans, ask not what your country can do for you."
+    },
+    {
+     "at_ms": 27077.4,
+     "audio_s": 27.08,
+     "partial": "And so, my fellow Americans, ask not what your country can do for you, ask what you can do for your country. And so, my fellow Americans, ask not what your country can do for you, ask what you can do for your country."
+    },
+    {
+     "at_ms": 32246.0,
+     "audio_s": 32.26,
+     "partial": "And so, my fellow Americans, ask not what your country can do for you, ask what you can do for your country. And so, my fellow Americans, ask not what your country can do for you, ask what you can do for your country. And so, my fellow Americans, ask..."
+    },
+    {
+     "at_ms": 38866.0,
+     "audio_s": 33.387,
+     "partial": "And so, my fellow Americans, ask not what your country can do for you, ask what you can do for your country. And so, my fellow Americans, ask not what your country can do for you, ask what you can do for your country. And so, my fellow Americans, ask not what your country can do for you."
+    },
+    {
+     "at_ms": 45541.9,
+     "audio_s": 33.387,
+     "partial": "And so, my fellow Americans, ask not what your country can do for you, ask what you can do for your country. And so, my fellow Americans, ask not what your country can do for you, ask what you can do for your country. And so, my fellow Americans, ask not what your country can do for you, ask what you can do for your country."
+    },
+    {
+     "at_ms": 45541.9,
+     "audio_s": 33.387,
+     "final": "And so, my fellow Americans, ask not what your country can do for you, ask what you can do for your country. And so, my fellow Americans, ask not what your country can do for you, ask what you can do for your country. And so, my fellow Americans, ask not what your country can do for you, ask what you can do for your country."
+    }
+   ],
+   "eof_ms": 33381.3,
+   "take": "turbo8-after-tail-p0-007",
+   "final": "And so, my fellow Americans, ask not what your country can do for you, ask what you can do for your country. And so, my fellow Americans, ask not what your country can do for you, ask what you can do for your country. And so, my fellow Americans, ask not what your country can do for you, ask what you can do for your country.",
+   "eof_to_final_ms": 12160.6,
+   "first": {
+    "at_ms": 4789.9,
+    "audio_s": 4.8,
+    "behind_ms": -10.1,
+    "text": "And so, my fellow Americans..."
+   },
+   "pre_stop": {
+    "audio_s": 32.26,
+    "text": "And so, my fellow Americans, ask not what your country can do for you, ask what you can do for your country. And so, my fellow Americans, ask not what your country can do for you, ask what you can do for your country. And so, my fellow Americans, ask..."
+   },
+   "partials": 13,
+   "segments": [],
+   "ticks": 0,
+   "errors": [],
+   "wer_errors": 0,
+   "wer_words": 66,
+   "exact": true,
+   "false_text": false,
+   "server": {
+    "status": "ok",
+    "audio_s": 33.4,
+    "dur_s": 45.54,
+    "partials": 13,
+    "segments": 0,
+    "final_ms": 6675
+   }
+  },
+  {
+   "mode": "tail",
+   "pass": 0,
+   "material": "long",
+   "group": "long",
+   "lang": "en",
+   "variant": "hint",
+   "ref": "And so, my fellow Americans: ask not what your country can do for you — ask what you can do for your country. And so, my fellow Americans: ask not what your country can do for you — ask what you can do for your country. And so, my fellow Americans: ask not what your country can do for you — ask what you can do for your country.",
+   "audio_s": 33.39,
+   "status": 200,
+   "lines": [
+    {
+     "at_ms": 3407.2,
+     "audio_s": 3.42,
+     "partial": "And so, my fellow Americans..."
+    },
+    {
+     "at_ms": 6786.4,
+     "audio_s": 6.8,
+     "partial": "And so, my fellow Americans, ask not."
+    },
+    {
+     "at_ms": 8315.6,
+     "audio_s": 8.32,
+     "partial": "And so, my fellow Americans, ask not what your country..."
+    },
+    {
+     "at_ms": 9884.8,
+     "audio_s": 9.9,
+     "partial": "And so, my fellow Americans, ask not what your country can do for you."
+    },
+    {
+     "at_ms": 11576.2,
+     "audio_s": 11.58,
+     "partial": "And so, my fellow Americans, ask not what your country can do for you, ask what you can do for your country."
+    },
+    {
+     "at_ms": 13533.8,
+     "audio_s": 13.54,
+     "partial": "And so, my fellow Americans, ask not what your country can do for you, ask what you can do for your country. And so, my..."
+    },
+    {
+     "at_ms": 15631.2,
+     "audio_s": 15.64,
+     "partial": "And so, my fellow Americans, ask not what your country can do for you, ask what you can do for your country. And so, my fellow Americans,"
+    },
+    {
+     "at_ms": 17944.2,
+     "audio_s": 17.96,
+     "partial": "And so, my fellow Americans, ask not what your country can do for you, ask what you can do for your country. And so, my fellow Americans, ask not..."
+    },
+    {
+     "at_ms": 20720.7,
+     "audio_s": 20.72,
+     "partial": "And so, my fellow Americans, ask not what your country can do for you, ask what you can do for your country. And so, my fellow Americans, ask not what your country can do for you."
+    },
+    {
+     "at_ms": 26986.1,
+     "audio_s": 27.0,
+     "partial": "And so, my fellow Americans, ask not what your country can do for you, ask what you can do for your country. And so, my fellow Americans, ask not what your country can do for you, ask what you can do for your country."
+    },
+    {
+     "at_ms": 32181.2,
+     "audio_s": 32.2,
+     "partial": "and so my fellow americans ask not what your country can do for you ask what you can do for your country and so my fellow americans ask not what your country can do for you ask what you can do for your country and so my fellow americans ask"
+    },
+    {
+     "at_ms": 38623.5,
+     "audio_s": 33.387,
+     "partial": "and so my fellow americans ask not what your country can do for you ask what you can do for your country and so my fellow americans ask not what your country can do for you ask what you can do for your country. And so my fellow Americans, ask not what your country can do for you."
+    },
+    {
+     "at_ms": 44889.9,
+     "audio_s": 33.387,
+     "partial": "And so, my fellow Americans, ask not what your country can do for you, ask what you can do for your country. And so, my fellow Americans, ask not what your country can do for you, ask what you can do for your country. And so, my fellow Americans, ask not what your country can do for you, ask what you can do for your country."
+    },
+    {
+     "at_ms": 44889.9,
+     "audio_s": 33.387,
+     "final": "And so, my fellow Americans, ask not what your country can do for you, ask what you can do for your country. And so, my fellow Americans, ask not what your country can do for you, ask what you can do for your country. And so, my fellow Americans, ask not what your country can do for you, ask what you can do for your country."
+    }
+   ],
+   "eof_ms": 33380.5,
+   "take": "turbo8-after-tail-p0-008",
+   "final": "And so, my fellow Americans, ask not what your country can do for you, ask what you can do for your country. And so, my fellow Americans, ask not what your country can do for you, ask what you can do for your country. And so, my fellow Americans, ask not what your country can do for you, ask what you can do for your country.",
+   "eof_to_final_ms": 11509.4,
+   "first": {
+    "at_ms": 3407.2,
+    "audio_s": 3.42,
+    "behind_ms": -12.8,
+    "text": "And so, my fellow Americans..."
+   },
+   "pre_stop": {
+    "audio_s": 32.2,
+    "text": "and so my fellow americans ask not what your country can do for you ask what you can do for your country and so my fellow americans ask not what your country can do for you ask what you can do for your country and so my fellow americans ask"
+   },
+   "partials": 13,
+   "segments": [],
+   "ticks": 0,
+   "errors": [],
+   "wer_errors": 0,
+   "wer_words": 66,
+   "exact": true,
+   "false_text": false,
+   "server": {
+    "status": "ok",
+    "audio_s": 33.4,
+    "dur_s": 44.89,
+    "partials": 13,
+    "segments": 0,
+    "final_ms": 6266
+   }
+  },
+  {
+   "mode": "tail",
+   "pass": 0,
+   "material": "pauses",
+   "group": "pauses",
+   "lang": "en",
+   "variant": "fixed",
+   "ref": "And so, my fellow Americans: ask not what your country can do for you — ask what you can do for your country.",
+   "audio_s": 18.28,
+   "status": 200,
+   "lines": [
+    {
+     "at_ms": 3383.3,
+     "audio_s": 3.4,
+     "partial": "And so, my fellow Americans..."
+    },
+    {
+     "at_ms": 5385.4,
+     "audio_s": 5.4,
+     "partial": "And so, my fellow Americans."
+    },
+    {
+     "at_ms": 7440.7,
+     "audio_s": 7.44,
+     "partial": "And so, my fellow Americans, ask..."
+    },
+    {
+     "at_ms": 9488.0,
+     "audio_s": 9.5,
+     "partial": "And so, my fellow Americans, ask not what you..."
+    },
+    {
+     "at_ms": 11470.1,
+     "audio_s": 11.48,
+     "partial": "And so, my fellow Americans, ask not what your country..."
+    },
+    {
+     "at_ms": 13503.8,
+     "audio_s": 13.52,
+     "partial": "And so, my fellow Americans, ask not what your country can do."
+    },
+    {
+     "at_ms": 15557.8,
+     "audio_s": 15.56,
+     "partial": "And so, my fellow Americans, ask not what your country can do for you. Ask what your country can do for you."
+    },
+    {
+     "at_ms": 17886.2,
+     "audio_s": 17.9,
+     "partial": "And so, my fellow Americans, ask not what your country can do for you, ask what you can do for your country."
+    },
+    {
+     "at_ms": 19889.6,
+     "audio_s": 18.279,
+     "final": "And so, my fellow Americans, ask not what your country can do for you, ask what you can do for your country."
+    }
+   ],
+   "eof_ms": 18260.4,
+   "take": "turbo8-after-tail-p0-009",
+   "final": "And so, my fellow Americans, ask not what your country can do for you, ask what you can do for your country.",
+   "eof_to_final_ms": 1629.2,
+   "first": {
+    "at_ms": 3383.3,
+    "audio_s": 3.4,
+    "behind_ms": -16.7,
+    "text": "And so, my fellow Americans..."
+   },
+   "pre_stop": {
+    "audio_s": 17.9,
+    "text": "And so, my fellow Americans, ask not what your country can do for you, ask what you can do for your country."
+   },
+   "partials": 8,
+   "segments": [],
+   "ticks": 0,
+   "errors": [],
+   "wer_errors": 0,
+   "wer_words": 22,
+   "exact": true,
+   "false_text": false,
+   "server": {
+    "status": "ok",
+    "audio_s": 18.3,
+    "dur_s": 19.89,
+    "partials": 8,
+    "segments": 0,
+    "final_ms": 1628
+   }
+  },
+  {
+   "mode": "tail",
+   "pass": 0,
+   "material": "pauses",
+   "group": "pauses",
+   "lang": "en",
+   "variant": "auto",
+   "ref": "And so, my fellow Americans: ask not what your country can do for you — ask what you can do for your country.",
+   "audio_s": 18.28,
+   "status": 200,
+   "lines": [
+    {
+     "at_ms": 4833.2,
+     "audio_s": 4.84,
+     "partial": "And so, my fellow Americans..."
+    },
+    {
+     "at_ms": 7639.6,
+     "audio_s": 7.64,
+     "partial": "And so, my fellow Americans."
+    },
+    {
+     "at_ms": 9173.5,
+     "audio_s": 9.18,
+     "partial": "And so, my fellow Americans, ask..."
+    },
+    {
+     "at_ms": 10716.8,
+     "audio_s": 10.72,
+     "partial": "And so, my fellow Americans, ask not what you..."
+    },
+    {
+     "at_ms": 12266.1,
+     "audio_s": 12.28,
+     "partial": "And so, my fellow Americans, ask not what your country..."
+    },
+    {
+     "at_ms": 13829.3,
+     "audio_s": 13.84,
+     "partial": "And so, my fellow Americans, ask not what your country can do."
+    },
+    {
+     "at_ms": 15657.0,
+     "audio_s": 15.66,
+     "partial": "And so, my fellow Americans, ask not what your country can do for you. Ask what your country can do for you."
+    },
+    {
+     "at_ms": 17946.1,
+     "audio_s": 17.96,
+     "partial": "And so, my fellow Americans, ask not what your country can do for you, ask what you can do for your country."
+    },
+    {
+     "at_ms": 19877.9,
+     "audio_s": 18.279,
+     "final": "And so, my fellow Americans, ask not what your country can do for you, ask what you can do for your country."
+    }
+   ],
+   "eof_ms": 18261.1,
+   "take": "turbo8-after-tail-p0-010",
+   "final": "And so, my fellow Americans, ask not what your country can do for you, ask what you can do for your country.",
+   "eof_to_final_ms": 1616.8,
+   "first": {
+    "at_ms": 4833.2,
+    "audio_s": 4.84,
+    "behind_ms": -6.8,
+    "text": "And so, my fellow Americans..."
+   },
+   "pre_stop": {
+    "audio_s": 17.96,
+    "text": "And so, my fellow Americans, ask not what your country can do for you, ask what you can do for your country."
+   },
+   "partials": 8,
+   "segments": [],
+   "ticks": 0,
+   "errors": [],
+   "wer_errors": 0,
+   "wer_words": 22,
+   "exact": true,
+   "false_text": false,
+   "server": {
+    "status": "ok",
+    "audio_s": 18.3,
+    "dur_s": 19.88,
+    "partials": 8,
+    "segments": 0,
+    "final_ms": 1616
+   }
+  },
+  {
+   "mode": "tail",
+   "pass": 0,
+   "material": "pauses",
+   "group": "pauses",
+   "lang": "en",
+   "variant": "hint",
+   "ref": "And so, my fellow Americans: ask not what your country can do for you — ask what you can do for your country.",
+   "audio_s": 18.28,
+   "status": 200,
+   "lines": [
+    {
+     "at_ms": 3412.7,
+     "audio_s": 3.42,
+     "partial": "And so, my fellow Americans..."
+    },
+    {
+     "at_ms": 6827.6,
+     "audio_s": 6.84,
+     "partial": "And so, my fellow Americans."
+    },
+    {
+     "at_ms": 8392.0,
+     "audio_s": 8.4,
+     "partial": "And so, my fellow Americans, ask..."
+    },
+    {
+     "at_ms": 9959.8,
+     "audio_s": 9.96,
+     "partial": "And so, my fellow Americans, ask not what you..."
+    },
+    {
+     "at_ms": 11532.6,
+     "audio_s": 11.54,
+     "partial": "And so, my fellow Americans, ask not what your country..."
+    },
+    {
+     "at_ms": 13505.9,
+     "audio_s": 13.52,
+     "partial": "And so, my fellow Americans, ask not what your country can do."
+    },
+    {
+     "at_ms": 15603.6,
+     "audio_s": 15.62,
+     "partial": "And so, my fellow Americans, ask not what your country can do for you. Ask what your country can do for you."
+    },
+    {
+     "at_ms": 17876.4,
+     "audio_s": 17.88,
+     "partial": "And so, my fellow Americans, ask not what your country can do for you, ask what you can do for your country."
+    },
+    {
+     "at_ms": 19868.4,
+     "audio_s": 18.279,
+     "final": "And so, my fellow Americans, ask not what your country can do for you, ask what you can do for your country."
+    }
+   ],
+   "eof_ms": 18260.6,
+   "take": "turbo8-after-tail-p0-011",
+   "final": "And so, my fellow Americans, ask not what your country can do for you, ask what you can do for your country.",
+   "eof_to_final_ms": 1607.8,
+   "first": {
+    "at_ms": 3412.7,
+    "audio_s": 3.42,
+    "behind_ms": -7.3,
+    "text": "And so, my fellow Americans..."
+   },
+   "pre_stop": {
+    "audio_s": 17.88,
+    "text": "And so, my fellow Americans, ask not what your country can do for you, ask what you can do for your country."
+   },
+   "partials": 8,
+   "segments": [],
+   "ticks": 0,
+   "errors": [],
+   "wer_errors": 0,
+   "wer_words": 22,
+   "exact": true,
+   "false_text": false,
+   "server": {
+    "status": "ok",
+    "audio_s": 18.3,
+    "dur_s": 19.87,
+    "partials": 8,
+    "segments": 0,
+    "final_ms": 1607
+   }
+  },
+  {
+   "mode": "tail",
+   "pass": 0,
+   "material": "quiet20",
+   "group": "quiet",
+   "lang": "en",
+   "variant": "fixed",
+   "ref": "And so, my fellow Americans: ask not what your country can do for you — ask what you can do for your country.",
+   "audio_s": 11.0,
+   "status": 200,
+   "lines": [
+    {
+     "at_ms": 3454.9,
+     "audio_s": 3.46,
+     "partial": "And so my fellow Americans"
+    },
+    {
+     "at_ms": 5516.7,
+     "audio_s": 5.52,
+     "partial": "And so my fellow Americans, ask..."
+    },
+    {
+     "at_ms": 7612.6,
+     "audio_s": 7.62,
+     "partial": "And so, my fellow Americans, ask not what your..."
+    },
+    {
+     "at_ms": 9614.0,
+     "audio_s": 9.62,
+     "partial": "And so, my fellow Americans, ask not what your country can do for you."
+    },
+    {
+     "at_ms": 11518.6,
+     "audio_s": 10.999,
+     "partial": "And so, my fellow Americans, ask not what your country can do for you, ask what you can do for your..."
+    },
+    {
+     "at_ms": 13080.4,
+     "audio_s": 10.999,
+     "partial": "And so, my fellow Americans, ask not what your country can do for you, ask what you can do for your country."
+    },
+    {
+     "at_ms": 13080.5,
+     "audio_s": 10.999,
+     "final": "And so, my fellow Americans, ask not what your country can do for you, ask what you can do for your country."
+    }
+   ],
+   "eof_ms": 10980.8,
+   "take": "turbo8-after-tail-p0-012",
+   "final": "And so, my fellow Americans, ask not what your country can do for you, ask what you can do for your country.",
+   "eof_to_final_ms": 2099.7,
+   "first": {
+    "at_ms": 3454.9,
+    "audio_s": 3.46,
+    "behind_ms": -5.1,
+    "text": "And so my fellow Americans"
+   },
+   "pre_stop": {
+    "audio_s": 9.62,
+    "text": "And so, my fellow Americans, ask not what your country can do for you."
+   },
+   "partials": 6,
+   "segments": [],
+   "ticks": 0,
+   "errors": [],
+   "wer_errors": 0,
+   "wer_words": 22,
+   "exact": true,
+   "false_text": false,
+   "server": {
+    "status": "ok",
+    "audio_s": 11.0,
+    "dur_s": 13.08,
+    "partials": 6,
+    "segments": 0,
+    "final_ms": 1561
+   }
+  },
+  {
+   "mode": "tail",
+   "pass": 0,
+   "material": "quiet20",
+   "group": "quiet",
+   "lang": "en",
+   "variant": "auto",
+   "ref": "And so, my fellow Americans: ask not what your country can do for you — ask what you can do for your country.",
+   "audio_s": 11.0,
+   "status": 200,
+   "lines": [
+    {
+     "at_ms": 4847.3,
+     "audio_s": 4.86,
+     "partial": "And so my fellow Americans"
+    },
+    {
+     "at_ms": 7614.5,
+     "audio_s": 7.62,
+     "partial": "And so my fellow Americans, ask..."
+    },
+    {
+     "at_ms": 9235.3,
+     "audio_s": 9.24,
+     "partial": "And so, my fellow Americans, ask not what your..."
+    },
+    {
+     "at_ms": 10861.3,
+     "audio_s": 10.88,
+     "partial": "And so, my fellow Americans, ask not what your country can do for you."
+    },
+    {
+     "at_ms": 12430.6,
+     "audio_s": 10.999,
+     "partial": "And so, my fellow Americans, ask not what your country can do for you, ask what you can do for your..."
+    },
+    {
+     "at_ms": 13978.2,
+     "audio_s": 10.999,
+     "partial": "And so, my fellow Americans, ask not what your country can do for you, ask what you can do for your country."
+    },
+    {
+     "at_ms": 13978.3,
+     "audio_s": 10.999,
+     "final": "And so, my fellow Americans, ask not what your country can do for you, ask what you can do for your country."
+    }
+   ],
+   "eof_ms": 10980.5,
+   "take": "turbo8-after-tail-p0-013",
+   "final": "And so, my fellow Americans, ask not what your country can do for you, ask what you can do for your country.",
+   "eof_to_final_ms": 2997.8,
+   "first": {
+    "at_ms": 4847.3,
+    "audio_s": 4.86,
+    "behind_ms": -12.7,
+    "text": "And so my fellow Americans"
+   },
+   "pre_stop": {
+    "audio_s": 10.88,
+    "text": "And so, my fellow Americans, ask not what your country can do for you."
+   },
+   "partials": 6,
+   "segments": [],
+   "ticks": 0,
+   "errors": [],
+   "wer_errors": 0,
+   "wer_words": 22,
+   "exact": true,
+   "false_text": false,
+   "server": {
+    "status": "ok",
+    "audio_s": 11.0,
+    "dur_s": 13.98,
+    "partials": 6,
+    "segments": 0,
+    "final_ms": 1547
+   }
+  },
+  {
+   "mode": "tail",
+   "pass": 0,
+   "material": "quiet20",
+   "group": "quiet",
+   "lang": "en",
+   "variant": "hint",
+   "ref": "And so, my fellow Americans: ask not what your country can do for you — ask what you can do for your country.",
+   "audio_s": 11.0,
+   "status": 200,
+   "lines": [
+    {
+     "at_ms": 3382.2,
+     "audio_s": 3.4,
+     "partial": "And so my fellow Americans"
+    },
+    {
+     "at_ms": 6808.1,
+     "audio_s": 6.82,
+     "partial": "And so my fellow Americans, ask..."
+    },
+    {
+     "at_ms": 8414.9,
+     "audio_s": 8.42,
+     "partial": "And so, my fellow Americans, ask not what your..."
+    },
+    {
+     "at_ms": 10077.2,
+     "audio_s": 10.08,
+     "partial": "And so, my fellow Americans, ask not what your country can do for you."
+    },
+    {
+     "at_ms": 11623.7,
+     "audio_s": 10.999,
+     "partial": "And so, my fellow Americans, ask not what your country can do for you, ask what you can do for your..."
+    },
+    {
+     "at_ms": 13299.3,
+     "audio_s": 10.999,
+     "partial": "And so, my fellow Americans, ask not what your country can do for you, ask what you can do for your country."
+    },
+    {
+     "at_ms": 13299.3,
+     "audio_s": 10.999,
+     "final": "And so, my fellow Americans, ask not what your country can do for you, ask what you can do for your country."
+    }
+   ],
+   "eof_ms": 10980.9,
+   "take": "turbo8-after-tail-p0-014",
+   "final": "And so, my fellow Americans, ask not what your country can do for you, ask what you can do for your country.",
+   "eof_to_final_ms": 2318.4,
+   "first": {
+    "at_ms": 3382.2,
+    "audio_s": 3.4,
+    "behind_ms": -17.8,
+    "text": "And so my fellow Americans"
+   },
+   "pre_stop": {
+    "audio_s": 10.08,
+    "text": "And so, my fellow Americans, ask not what your country can do for you."
+   },
+   "partials": 6,
+   "segments": [],
+   "ticks": 0,
+   "errors": [],
+   "wer_errors": 0,
+   "wer_words": 22,
+   "exact": true,
+   "false_text": false,
+   "server": {
+    "status": "ok",
+    "audio_s": 11.0,
+    "dur_s": 13.3,
+    "partials": 6,
+    "segments": 0,
+    "final_ms": 1675
+   }
+  },
+  {
+   "mode": "tail",
+   "pass": 0,
+   "material": "quiet30",
+   "group": "quiet",
+   "lang": "en",
+   "variant": "fixed",
+   "ref": "And so, my fellow Americans: ask not what your country can do for you — ask what you can do for your country.",
+   "audio_s": 11.0,
+   "status": 200,
+   "lines": [
+    {
+     "at_ms": 3417.0,
+     "audio_s": 3.42,
+     "partial": "And so my fellow American"
+    },
+    {
+     "at_ms": 5509.1,
+     "audio_s": 5.52,
+     "partial": "And so my fellow Americans, ask..."
+    },
+    {
+     "at_ms": 7486.2,
+     "audio_s": 7.5,
+     "partial": "And so, my fellow Americans, ask not what your..."
+    },
+    {
+     "at_ms": 9534.4,
+     "audio_s": 9.54,
+     "partial": "And so, my fellow Americans, ask not what your country can do for you."
+    },
+    {
+     "at_ms": 11597.7,
+     "audio_s": 10.999,
+     "partial": "And so, my fellow Americans, ask not what your country can do for you, ask what you can do for your country."
+    },
+    {
+     "at_ms": 13242.7,
+     "audio_s": 10.999,
+     "final": "And so, my fellow Americans, ask not what your country can do for you, ask what you can do for your country."
+    }
+   ],
+   "eof_ms": 10980.9,
+   "take": "turbo8-after-tail-p0-015",
+   "final": "And so, my fellow Americans, ask not what your country can do for you, ask what you can do for your country.",
+   "eof_to_final_ms": 2261.8,
+   "first": {
+    "at_ms": 3417.0,
+    "audio_s": 3.42,
+    "behind_ms": -3.0,
+    "text": "And so my fellow American"
+   },
+   "pre_stop": {
+    "audio_s": 9.54,
+    "text": "And so, my fellow Americans, ask not what your country can do for you."
+   },
+   "partials": 5,
+   "segments": [],
+   "ticks": 0,
+   "errors": [],
+   "wer_errors": 0,
+   "wer_words": 22,
+   "exact": true,
+   "false_text": false,
+   "server": {
+    "status": "ok",
+    "audio_s": 11.0,
+    "dur_s": 13.24,
+    "partials": 5,
+    "segments": 0,
+    "final_ms": 1641
+   }
+  },
+  {
+   "mode": "tail",
+   "pass": 0,
+   "material": "quiet30",
+   "group": "quiet",
+   "lang": "en",
+   "variant": "auto",
+   "ref": "And so, my fellow Americans: ask not what your country can do for you — ask what you can do for your country.",
+   "audio_s": 11.0,
+   "status": 200,
+   "lines": [
+    {
+     "at_ms": 4938.9,
+     "audio_s": 4.94,
+     "partial": "And so my fellow American"
+    },
+    {
+     "at_ms": 7982.6,
+     "audio_s": 8.0,
+     "partial": "And so my fellow Americans, ask..."
+    },
+    {
+     "at_ms": 11042.9,
+     "audio_s": 10.999,
+     "partial": "And so, my fellow Americans, ask not what your..."
+    },
+    {
+     "at_ms": 14197.0,
+     "audio_s": 10.999,
+     "partial": "And so, my fellow Americans, ask not what your country can do for you."
+    },
+    {
+     "at_ms": 17249.4,
+     "audio_s": 10.999,
+     "partial": "And so, my fellow Americans, ask not what your country can do for you, ask what you can do for your country."
+    },
+    {
+     "at_ms": 20498.2,
+     "audio_s": 10.999,
+     "final": "And so, my fellow Americans, ask not what your country can do for you, ask what you can do for your country."
+    }
+   ],
+   "eof_ms": 10980.4,
+   "take": "turbo8-after-tail-p0-016",
+   "final": "And so, my fellow Americans, ask not what your country can do for you, ask what you can do for your country.",
+   "eof_to_final_ms": 9517.8,
+   "first": {
+    "at_ms": 4938.9,
+    "audio_s": 4.94,
+    "behind_ms": -1.1,
+    "text": "And so my fellow American"
+   },
+   "pre_stop": {
+    "audio_s": 8.0,
+    "text": "And so my fellow Americans, ask..."
+   },
+   "partials": 5,
+   "segments": [],
+   "ticks": 0,
+   "errors": [],
+   "wer_errors": 0,
+   "wer_words": 22,
+   "exact": true,
+   "false_text": false,
+   "server": {
+    "status": "ok",
+    "audio_s": 11.0,
+    "dur_s": 20.5,
+    "partials": 5,
+    "segments": 0,
+    "final_ms": 3248
+   }
+  },
+  {
+   "mode": "tail",
+   "pass": 0,
+   "material": "quiet30",
+   "group": "quiet",
+   "lang": "en",
+   "variant": "hint",
+   "ref": "And so, my fellow Americans: ask not what your country can do for you — ask what you can do for your country.",
+   "audio_s": 11.0,
+   "status": 200,
+   "lines": [
+    {
+     "at_ms": 3549.3,
+     "audio_s": 3.56,
+     "partial": "And so my fellow American"
+    },
+    {
+     "at_ms": 7026.3,
+     "audio_s": 7.04,
+     "partial": "And so my fellow Americans, ask..."
+    },
+    {
+     "at_ms": 10119.1,
+     "audio_s": 10.12,
+     "partial": "And so, my fellow Americans, ask not what your..."
+    },
+    {
+     "at_ms": 13281.8,
+     "audio_s": 10.999,
+     "partial": "And so, my fellow Americans, ask not what your country can do for you."
+    },
+    {
+     "at_ms": 16581.3,
+     "audio_s": 10.999,
+     "partial": "And so, my fellow Americans, ask not what your country can do for you, ask what you can do for your country."
+    },
+    {
+     "at_ms": 19766.9,
+     "audio_s": 10.999,
+     "final": "And so, my fellow Americans, ask not what your country can do for you, ask what you can do for your country."
+    }
+   ],
+   "eof_ms": 10981.1,
+   "take": "turbo8-after-tail-p0-017",
+   "final": "And so, my fellow Americans, ask not what your country can do for you, ask what you can do for your country.",
+   "eof_to_final_ms": 8785.8,
+   "first": {
+    "at_ms": 3549.3,
+    "audio_s": 3.56,
+    "behind_ms": -10.7,
+    "text": "And so my fellow American"
+   },
+   "pre_stop": {
+    "audio_s": 10.12,
+    "text": "And so, my fellow Americans, ask not what your..."
+   },
+   "partials": 5,
+   "segments": [],
+   "ticks": 0,
+   "errors": [],
+   "wer_errors": 0,
+   "wer_words": 22,
+   "exact": true,
+   "false_text": false,
+   "server": {
+    "status": "ok",
+    "audio_s": 11.0,
+    "dur_s": 19.77,
+    "partials": 5,
+    "segments": 0,
+    "final_ms": 3185
+   }
+  },
+  {
+   "mode": "tail",
+   "pass": 0,
+   "material": "quiet40",
+   "group": "quiet",
+   "lang": "en",
+   "variant": "fixed",
+   "ref": "And so, my fellow Americans: ask not what your country can do for you — ask what you can do for your country.",
+   "audio_s": 11.0,
+   "status": 200,
+   "lines": [
+    {
+     "at_ms": 3441.2,
+     "audio_s": 3.46,
+     "partial": "And so my fellow American"
+    },
+    {
+     "at_ms": 5475.8,
+     "audio_s": 5.48,
+     "partial": "And so, my fellow Americans, ask..."
+    },
+    {
+     "at_ms": 7595.7,
+     "audio_s": 7.6,
+     "partial": "And so, my fellow Americans, ask not what your..."
+    },
+    {
+     "at_ms": 9613.2,
+     "audio_s": 9.62,
+     "partial": "And so, my fellow Americans, ask not what your country can do for you."
+    },
+    {
+     "at_ms": 11689.2,
+     "audio_s": 10.999,
+     "partial": "And so, my fellow Americans, ask not what your country can do for you, ask what you can do for your country."
+    },
+    {
+     "at_ms": 13299.7,
+     "audio_s": 10.999,
+     "final": "And so, my fellow Americans, ask not what your country can do for you, ask what you can do for your country."
+    }
+   ],
+   "eof_ms": 10981.0,
+   "take": "turbo8-after-tail-p0-018",
+   "final": "And so, my fellow Americans, ask not what your country can do for you, ask what you can do for your country.",
+   "eof_to_final_ms": 2318.7,
+   "first": {
+    "at_ms": 3441.2,
+    "audio_s": 3.46,
+    "behind_ms": -18.8,
+    "text": "And so my fellow American"
+   },
+   "pre_stop": {
+    "audio_s": 9.62,
+    "text": "And so, my fellow Americans, ask not what your country can do for you."
+   },
+   "partials": 5,
+   "segments": [],
+   "ticks": 0,
+   "errors": [],
+   "wer_errors": 0,
+   "wer_words": 22,
+   "exact": true,
+   "false_text": false,
+   "server": {
+    "status": "ok",
+    "audio_s": 11.0,
+    "dur_s": 13.3,
+    "partials": 5,
+    "segments": 0,
+    "final_ms": 1610
+   }
+  },
+  {
+   "mode": "tail",
+   "pass": 0,
+   "material": "quiet40",
+   "group": "quiet",
+   "lang": "en",
+   "variant": "auto",
+   "ref": "And so, my fellow Americans: ask not what your country can do for you — ask what you can do for your country.",
+   "audio_s": 11.0,
+   "status": 200,
+   "lines": [
+    {
+     "at_ms": 4836.1,
+     "audio_s": 4.84,
+     "partial": "And so my fellow American"
+    },
+    {
+     "at_ms": 7771.8,
+     "audio_s": 7.78,
+     "partial": "And so, my fellow Americans, ask..."
+    },
+    {
+     "at_ms": 10660.0,
+     "audio_s": 10.66,
+     "partial": "And so, my fellow Americans, ask not what your..."
+    },
+    {
+     "at_ms": 13596.5,
+     "audio_s": 10.999,
+     "partial": "And so, my fellow Americans, ask not what your country can do for you."
+    },
+    {
+     "at_ms": 16666.3,
+     "audio_s": 10.999,
+     "partial": "And so, my fellow Americans, ask not what your country can do for you, ask what you can do for your country."
+    },
+    {
+     "at_ms": 19685.4,
+     "audio_s": 10.999,
+     "final": "And so, my fellow Americans, ask not what your country can do for you, ask what you can do for your country."
+    }
+   ],
+   "eof_ms": 10981.2,
+   "take": "turbo8-after-tail-p0-019",
+   "final": "And so, my fellow Americans, ask not what your country can do for you, ask what you can do for your country.",
+   "eof_to_final_ms": 8704.2,
+   "first": {
+    "at_ms": 4836.1,
+    "audio_s": 4.84,
+    "behind_ms": -3.9,
+    "text": "And so my fellow American"
+   },
+   "pre_stop": {
+    "audio_s": 10.66,
+    "text": "And so, my fellow Americans, ask not what your..."
+   },
+   "partials": 5,
+   "segments": [],
+   "ticks": 0,
+   "errors": [],
+   "wer_errors": 0,
+   "wer_words": 22,
+   "exact": true,
+   "false_text": false,
+   "server": {
+    "status": "ok",
+    "audio_s": 11.0,
+    "dur_s": 19.69,
+    "partials": 5,
+    "segments": 0,
+    "final_ms": 3018
+   }
+  },
+  {
+   "mode": "tail",
+   "pass": 0,
+   "material": "quiet40",
+   "group": "quiet",
+   "lang": "en",
+   "variant": "hint",
+   "ref": "And so, my fellow Americans: ask not what your country can do for you — ask what you can do for your country.",
+   "audio_s": 11.0,
+   "status": 200,
+   "lines": [
+    {
+     "at_ms": 3361.3,
+     "audio_s": 3.38,
+     "partial": "And so my fellow American"
+    },
+    {
+     "at_ms": 7098.5,
+     "audio_s": 7.1,
+     "partial": "And so, my fellow Americans, ask..."
+    },
+    {
+     "at_ms": 10361.0,
+     "audio_s": 10.38,
+     "partial": "And so, my fellow Americans, ask not what your..."
+    },
+    {
+     "at_ms": 13550.6,
+     "audio_s": 10.999,
+     "partial": "And so, my fellow Americans, ask not what your country can do for you."
+    },
+    {
+     "at_ms": 16720.3,
+     "audio_s": 10.999,
+     "partial": "And so, my fellow Americans, ask not what your country can do for you, ask what you can do for your country."
+    },
+    {
+     "at_ms": 20000.0,
+     "audio_s": 10.999,
+     "final": "And so, my fellow Americans, ask not what your country can do for you, ask what you can do for your country."
+    }
+   ],
+   "eof_ms": 10981.0,
+   "take": "turbo8-after-tail-p0-020",
+   "final": "And so, my fellow Americans, ask not what your country can do for you, ask what you can do for your country.",
+   "eof_to_final_ms": 9019.0,
+   "first": {
+    "at_ms": 3361.3,
+    "audio_s": 3.38,
+    "behind_ms": -18.7,
+    "text": "And so my fellow American"
+   },
+   "pre_stop": {
+    "audio_s": 10.38,
+    "text": "And so, my fellow Americans, ask not what your..."
+   },
+   "partials": 5,
+   "segments": [],
+   "ticks": 0,
+   "errors": [],
+   "wer_errors": 0,
+   "wer_words": 22,
+   "exact": true,
+   "false_text": false,
+   "server": {
+    "status": "ok",
+    "audio_s": 11.0,
+    "dur_s": 20.0,
+    "partials": 5,
+    "segments": 0,
+    "final_ms": 3279
+   }
+  },
+  {
+   "mode": "tail",
+   "pass": 0,
+   "material": "silence5",
+   "group": "silence",
+   "lang": "en",
+   "variant": "auto",
+   "ref": "",
+   "audio_s": 5.0,
+   "status": 200,
+   "lines": [
+    {
+     "at_ms": 4792.1,
+     "audio_s": 4.8,
+     "partial": "Thank you."
+    },
+    {
+     "at_ms": 10699.8,
+     "audio_s": 5.0,
+     "final": "Thank you."
+    }
+   ],
+   "eof_ms": 4980.3,
+   "take": "turbo8-after-tail-p0-021",
+   "final": "Thank you.",
+   "eof_to_final_ms": 5719.5,
+   "first": {
+    "at_ms": 4792.1,
+    "audio_s": 4.8,
+    "behind_ms": -7.9,
+    "text": "Thank you."
+   },
+   "pre_stop": {
+    "audio_s": 4.8,
+    "text": "Thank you."
+   },
+   "partials": 1,
+   "segments": [],
+   "ticks": 0,
+   "errors": [],
+   "wer_errors": 1,
+   "wer_words": 1,
+   "exact": false,
+   "false_text": true,
+   "server": {
+    "status": "ok",
+    "audio_s": 5.0,
+    "dur_s": 10.7,
+    "partials": 1,
+    "segments": 0,
+    "final_ms": 3003
+   }
+  },
+  {
+   "mode": "tail",
+   "pass": 0,
+   "material": "silence5",
+   "group": "silence",
+   "lang": "en",
+   "variant": "hint",
+   "ref": "",
+   "audio_s": 5.0,
+   "status": 200,
+   "lines": [
+    {
+     "at_ms": 3517.9,
+     "audio_s": 3.52,
+     "partial": "Thank you."
+    },
+    {
+     "at_ms": 9853.9,
+     "audio_s": 5.0,
+     "final": "Thank you."
+    }
+   ],
+   "eof_ms": 4981.3,
+   "take": "turbo8-after-tail-p0-022",
+   "final": "Thank you.",
+   "eof_to_final_ms": 4872.6,
+   "first": {
+    "at_ms": 3517.9,
+    "audio_s": 3.52,
+    "behind_ms": -2.1,
+    "text": "Thank you."
+   },
+   "pre_stop": {
+    "audio_s": 3.52,
+    "text": "Thank you."
+   },
+   "partials": 1,
+   "segments": [],
+   "ticks": 0,
+   "errors": [],
+   "wer_errors": 1,
+   "wer_words": 1,
+   "exact": false,
+   "false_text": true,
+   "server": {
+    "status": "ok",
+    "audio_s": 5.0,
+    "dur_s": 9.85,
+    "partials": 1,
+    "segments": 0,
+    "final_ms": 2904
+   }
+  },
+  {
+   "mode": "tail",
+   "pass": 0,
+   "material": "floor5",
+   "group": "silence",
+   "lang": "en",
+   "variant": "auto",
+   "ref": "",
+   "audio_s": 5.0,
+   "status": 200,
+   "lines": [
+    {
+     "at_ms": 4891.6,
+     "audio_s": 4.9,
+     "partial": "E aí"
+    },
+    {
+     "at_ms": 7709.8,
+     "audio_s": 5.0,
+     "partial": "Gracias."
+    },
+    {
+     "at_ms": 10597.3,
+     "audio_s": 5.0,
+     "partial": "E aí"
+    },
+    {
+     "at_ms": 10597.4,
+     "audio_s": 5.0,
+     "final": "E aí"
+    }
+   ],
+   "eof_ms": 4980.7,
+   "take": "turbo8-after-tail-p0-023",
+   "final": "E aí",
+   "eof_to_final_ms": 5616.7,
+   "first": {
+    "at_ms": 4891.6,
+    "audio_s": 4.9,
+    "behind_ms": -8.4,
+    "text": "E aí"
+   },
+   "pre_stop": {
+    "audio_s": 4.9,
+    "text": "E aí"
+   },
+   "partials": 3,
+   "segments": [],
+   "ticks": 0,
+   "errors": [],
+   "wer_errors": 1,
+   "wer_words": 1,
+   "exact": false,
+   "false_text": true,
+   "server": {
+    "status": "ok",
+    "audio_s": 5.0,
+    "dur_s": 10.6,
+    "partials": 3,
+    "segments": 0,
+    "final_ms": 2887
+   }
+  },
+  {
+   "mode": "tail",
+   "pass": 0,
+   "material": "floor5",
+   "group": "silence",
+   "lang": "en",
+   "variant": "hint",
+   "ref": "",
+   "audio_s": 5.0,
+   "status": 200,
+   "lines": [
+    {
+     "at_ms": 3411.3,
+     "audio_s": 3.42,
+     "partial": "Thank you."
+    },
+    {
+     "at_ms": 10015.4,
+     "audio_s": 5.0,
+     "final": "Thank you."
+    }
+   ],
+   "eof_ms": 4981.1,
+   "take": "turbo8-after-tail-p0-024",
+   "final": "Thank you.",
+   "eof_to_final_ms": 5034.3,
+   "first": {
+    "at_ms": 3411.3,
+    "audio_s": 3.42,
+    "behind_ms": -8.7,
+    "text": "Thank you."
+   },
+   "pre_stop": {
+    "audio_s": 3.42,
+    "text": "Thank you."
+   },
+   "partials": 1,
+   "segments": [],
+   "ticks": 0,
+   "errors": [],
+   "wer_errors": 1,
+   "wer_words": 1,
+   "exact": false,
+   "false_text": true,
+   "server": {
+    "status": "ok",
+    "audio_s": 5.0,
+    "dur_s": 10.01,
+    "partials": 1,
+    "segments": 0,
+    "final_ms": 3053
+   }
+  },
+  {
+   "mode": "tail",
+   "pass": 0,
+   "material": "fleurs-en-1",
+   "group": "fleurs-en",
+   "lang": "en",
+   "variant": "fixed",
+   "ref": "However, due to the slow communication channels, styles in the west could lag behind by 25 to 30 year.",
+   "audio_s": 10.56,
+   "status": 200,
+   "lines": [
+    {
+     "at_ms": 3449.3,
+     "audio_s": 3.46,
+     "partial": "However,"
+    },
+    {
+     "at_ms": 5497.3,
+     "audio_s": 5.5,
+     "partial": "However, due to the slow communication channels..."
+    },
+    {
+     "at_ms": 7643.5,
+     "audio_s": 7.66,
+     "partial": "However, due to the slow communication channels, styles in the West could"
+    },
+    {
+     "at_ms": 9632.3,
+     "audio_s": 9.64,
+     "partial": "However, due to the slow communication channels, styles in the west could lag behind by 25"
+    },
+    {
+     "at_ms": 11684.7,
+     "audio_s": 10.56,
+     "partial": "However, due to the slow communication channels, styles in the west could lag behind by 25-30 years."
+    },
+    {
+     "at_ms": 13380.4,
+     "audio_s": 10.56,
+     "final": "However, due to the slow communication channels, styles in the west could lag behind by 25-30 years."
+    }
+   ],
+   "eof_ms": 10540.5,
+   "take": "turbo8-after-tail-p0-025",
+   "final": "However, due to the slow communication channels, styles in the west could lag behind by 25-30 years.",
+   "eof_to_final_ms": 2839.9,
+   "first": {
+    "at_ms": 3449.3,
+    "audio_s": 3.46,
+    "behind_ms": -10.7,
+    "text": "However,"
+   },
+   "pre_stop": {
+    "audio_s": 9.64,
+    "text": "However, due to the slow communication channels, styles in the west could lag behind by 25"
+   },
+   "partials": 5,
+   "segments": [],
+   "ticks": 0,
+   "errors": [],
+   "wer_errors": 2,
+   "wer_words": 19,
+   "exact": false,
+   "false_text": false,
+   "server": {
+    "status": "ok",
+    "audio_s": 10.6,
+    "dur_s": 13.38,
+    "partials": 5,
+    "segments": 0,
+    "final_ms": 1695
+   }
+  },
+  {
+   "mode": "tail",
+   "pass": 0,
+   "material": "fleurs-en-1",
+   "group": "fleurs-en",
+   "lang": "en",
+   "variant": "auto",
+   "ref": "However, due to the slow communication channels, styles in the west could lag behind by 25 to 30 year.",
+   "audio_s": 10.56,
+   "status": 200,
+   "lines": [
+    {
+     "at_ms": 4946.9,
+     "audio_s": 4.96,
+     "partial": "However,"
+    },
+    {
+     "at_ms": 7791.4,
+     "audio_s": 7.8,
+     "partial": "However, due to the slow communication channels..."
+    },
+    {
+     "at_ms": 10825.6,
+     "audio_s": 10.56,
+     "partial": "However, due to the slow communication channels, styles in the West could"
+    },
+    {
+     "at_ms": 13932.3,
+     "audio_s": 10.56,
+     "partial": "However, due to the slow communication channels, styles in the west could lag behind by 25"
+    },
+    {
+     "at_ms": 16885.2,
+     "audio_s": 10.56,
+     "partial": "However, due to the slow communication channels, styles in the west could lag behind by 25-30 years."
+    },
+    {
+     "at_ms": 19909.1,
+     "audio_s": 10.56,
+     "final": "However, due to the slow communication channels, styles in the west could lag behind by 25-30 years."
+    }
+   ],
+   "eof_ms": 10540.8,
+   "take": "turbo8-after-tail-p0-026",
+   "final": "However, due to the slow communication channels, styles in the west could lag behind by 25-30 years.",
+   "eof_to_final_ms": 9368.3,
+   "first": {
+    "at_ms": 4946.9,
+    "audio_s": 4.96,
+    "behind_ms": -13.1,
+    "text": "However,"
+   },
+   "pre_stop": {
+    "audio_s": 7.8,
+    "text": "However, due to the slow communication channels..."
+   },
+   "partials": 5,
+   "segments": [],
+   "ticks": 0,
+   "errors": [],
+   "wer_errors": 2,
+   "wer_words": 19,
+   "exact": false,
+   "false_text": false,
+   "server": {
+    "status": "ok",
+    "audio_s": 10.6,
+    "dur_s": 19.91,
+    "partials": 5,
+    "segments": 0,
+    "final_ms": 3023
+   }
+  },
+  {
+   "mode": "tail",
+   "pass": 0,
+   "material": "fleurs-en-1",
+   "group": "fleurs-en",
+   "lang": "en",
+   "variant": "hint",
+   "ref": "However, due to the slow communication channels, styles in the west could lag behind by 25 to 30 year.",
+   "audio_s": 10.56,
+   "status": 200,
+   "lines": [
+    {
+     "at_ms": 3440.4,
+     "audio_s": 3.44,
+     "partial": "However,"
+    },
+    {
+     "at_ms": 6913.2,
+     "audio_s": 6.92,
+     "partial": "However, due to the slow communication channels..."
+    },
+    {
+     "at_ms": 10054.3,
+     "audio_s": 10.06,
+     "partial": "However, due to the slow communication channels, styles in the West could"
+    },
+    {
+     "at_ms": 13121.2,
+     "audio_s": 10.56,
+     "partial": "However, due to the slow communication channels, styles in the west could lag behind by 25"
+    },
+    {
+     "at_ms": 16176.1,
+     "audio_s": 10.56,
+     "partial": "However, due to the slow communication channels, styles in the west could lag behind by 25-30 years."
+    },
+    {
+     "at_ms": 19223.1,
+     "audio_s": 10.56,
+     "final": "However, due to the slow communication channels, styles in the west could lag behind by 25-30 years."
+    }
+   ],
+   "eof_ms": 10540.5,
+   "take": "turbo8-after-tail-p0-027",
+   "final": "However, due to the slow communication channels, styles in the west could lag behind by 25-30 years.",
+   "eof_to_final_ms": 8682.6,
+   "first": {
+    "at_ms": 3440.4,
+    "audio_s": 3.44,
+    "behind_ms": 0.4,
+    "text": "However,"
+   },
+   "pre_stop": {
+    "audio_s": 10.06,
+    "text": "However, due to the slow communication channels, styles in the West could"
+   },
+   "partials": 5,
+   "segments": [],
+   "ticks": 0,
+   "errors": [],
+   "wer_errors": 2,
+   "wer_words": 19,
+   "exact": false,
+   "false_text": false,
+   "server": {
+    "status": "ok",
+    "audio_s": 10.6,
+    "dur_s": 19.22,
+    "partials": 5,
+    "segments": 0,
+    "final_ms": 3046
+   }
+  },
+  {
+   "mode": "tail",
+   "pass": 0,
+   "material": "fleurs-en-2",
+   "group": "fleurs-en",
+   "lang": "en",
+   "variant": "fixed",
+   "ref": "All nouns, alongside the word Sie for you, always begin with a capital letter, even in the middle of a sentence.",
+   "audio_s": 8.76,
+   "status": 200,
+   "lines": [
+    {
+     "at_ms": 3509.2,
+     "audio_s": 3.52,
+     "partial": "All nouns alongside the word."
+    },
+    {
+     "at_ms": 5537.3,
+     "audio_s": 5.54,
+     "partial": "All nouns alongside the world say for you always"
+    },
+    {
+     "at_ms": 7615.6,
+     "audio_s": 7.62,
+     "partial": "All nouns alongside the world say for you always begin with a capital letter."
+    },
+    {
+     "at_ms": 9627.2,
+     "audio_s": 8.76,
+     "partial": "All nouns alongside the words say for you always begin with a capital letter, even in the middle of a sentence."
+    },
+    {
+     "at_ms": 11250.9,
+     "audio_s": 8.76,
+     "final": "All nouns alongside the words say for you always begin with a capital letter, even in the middle of a sentence."
+    }
+   ],
+   "eof_ms": 8740.6,
+   "take": "turbo8-after-tail-p0-028",
+   "final": "All nouns alongside the words say for you always begin with a capital letter, even in the middle of a sentence.",
+   "eof_to_final_ms": 2510.3,
+   "first": {
+    "at_ms": 3509.2,
+    "audio_s": 3.52,
+    "behind_ms": -10.8,
+    "text": "All nouns alongside the word."
+   },
+   "pre_stop": {
+    "audio_s": 7.62,
+    "text": "All nouns alongside the world say for you always begin with a capital letter."
+   },
+   "partials": 4,
+   "segments": [],
+   "ticks": 0,
+   "errors": [],
+   "wer_errors": 2,
+   "wer_words": 21,
+   "exact": false,
+   "false_text": false,
+   "server": {
+    "status": "ok",
+    "audio_s": 8.8,
+    "dur_s": 11.25,
+    "partials": 4,
+    "segments": 0,
+    "final_ms": 1623
+   }
+  },
+  {
+   "mode": "tail",
+   "pass": 0,
+   "material": "fleurs-en-2",
+   "group": "fleurs-en",
+   "lang": "en",
+   "variant": "auto",
+   "ref": "All nouns, alongside the word Sie for you, always begin with a capital letter, even in the middle of a sentence.",
+   "audio_s": 8.76,
+   "status": 200,
+   "lines": [
+    {
+     "at_ms": 5089.2,
+     "audio_s": 5.1,
+     "partial": "All nouns alongside the word."
+    },
+    {
+     "at_ms": 8097.9,
+     "audio_s": 8.1,
+     "partial": "All nouns alongside the world say for you always"
+    },
+    {
+     "at_ms": 9754.1,
+     "audio_s": 8.76,
+     "partial": "All nouns alongside the world say for you always begin with a capital letter."
+    },
+    {
+     "at_ms": 11443.4,
+     "audio_s": 8.76,
+     "partial": "All nouns alongside the words say for you always begin with a capital letter, even in the middle of a sentence."
+    },
+    {
+     "at_ms": 13053.0,
+     "audio_s": 8.76,
+     "final": "All nouns alongside the words say for you always begin with a capital letter, even in the middle of a sentence."
+    }
+   ],
+   "eof_ms": 8740.3,
+   "take": "turbo8-after-tail-p0-029",
+   "final": "All nouns alongside the words say for you always begin with a capital letter, even in the middle of a sentence.",
+   "eof_to_final_ms": 4312.7,
+   "first": {
+    "at_ms": 5089.2,
+    "audio_s": 5.1,
+    "behind_ms": -10.8,
+    "text": "All nouns alongside the word."
+   },
+   "pre_stop": {
+    "audio_s": 8.1,
+    "text": "All nouns alongside the world say for you always"
+   },
+   "partials": 4,
+   "segments": [],
+   "ticks": 0,
+   "errors": [],
+   "wer_errors": 2,
+   "wer_words": 21,
+   "exact": false,
+   "false_text": false,
+   "server": {
+    "status": "ok",
+    "audio_s": 8.8,
+    "dur_s": 13.05,
+    "partials": 4,
+    "segments": 0,
+    "final_ms": 1609
+   }
+  },
+  {
+   "mode": "tail",
+   "pass": 0,
+   "material": "fleurs-en-2",
+   "group": "fleurs-en",
+   "lang": "en",
+   "variant": "hint",
+   "ref": "All nouns, alongside the word Sie for you, always begin with a capital letter, even in the middle of a sentence.",
+   "audio_s": 8.76,
+   "status": 200,
+   "lines": [
+    {
+     "at_ms": 3494.6,
+     "audio_s": 3.5,
+     "partial": "All nouns alongside the word."
+    },
+    {
+     "at_ms": 6938.7,
+     "audio_s": 6.94,
+     "partial": "All nouns alongside the world say for you always"
+    },
+    {
+     "at_ms": 8567.7,
+     "audio_s": 8.58,
+     "partial": "All nouns alongside the world say for you always begin with a capital letter."
+    },
+    {
+     "at_ms": 10193.5,
+     "audio_s": 8.76,
+     "partial": "All nouns alongside the words say for you always begin with a capital letter, even in the middle of a sentence."
+    },
+    {
+     "at_ms": 11919.5,
+     "audio_s": 8.76,
+     "final": "All nouns alongside the words say for you always begin with a capital letter, even in the middle of a sentence."
+    }
+   ],
+   "eof_ms": 8740.4,
+   "take": "turbo8-after-tail-p0-030",
+   "final": "All nouns alongside the words say for you always begin with a capital letter, even in the middle of a sentence.",
+   "eof_to_final_ms": 3179.1,
+   "first": {
+    "at_ms": 3494.6,
+    "audio_s": 3.5,
+    "behind_ms": -5.4,
+    "text": "All nouns alongside the word."
+   },
+   "pre_stop": {
+    "audio_s": 8.58,
+    "text": "All nouns alongside the world say for you always begin with a capital letter."
+   },
+   "partials": 4,
+   "segments": [],
+   "ticks": 0,
+   "errors": [],
+   "wer_errors": 2,
+   "wer_words": 21,
+   "exact": false,
+   "false_text": false,
+   "server": {
+    "status": "ok",
+    "audio_s": 8.8,
+    "dur_s": 11.92,
+    "partials": 4,
+    "segments": 0,
+    "final_ms": 1725
+   }
+  },
+  {
+   "mode": "tail",
+   "pass": 0,
+   "material": "fleurs-en-3",
+   "group": "fleurs-en",
+   "lang": "en",
+   "variant": "fixed",
+   "ref": "To the north and within easy reach is the romantic and fascinating town of Sintra and which was made famous to foreigners after a glowing account of its splendours recorded by Lord Byron.",
+   "audio_s": 11.46,
+   "status": 200,
+   "lines": [
+    {
+     "at_ms": 3519.8,
+     "audio_s": 3.52,
+     "partial": "To the north and within easy reach is the"
+    },
+    {
+     "at_ms": 5502.8,
+     "audio_s": 5.52,
+     "partial": "To the north and within easy reach is the romantic and fascinating town of"
+    },
+    {
+     "at_ms": 7615.7,
+     "audio_s": 7.62,
+     "partial": "To the north and within easy reach is the romantic and fascinating town of Sintra and which was made famous."
+    },
+    {
+     "at_ms": 9607.7,
+     "audio_s": 9.62,
+     "partial": "To the north and within easy reach is the romantic and fascinating town of Sintra and which was made famous to foreigners after a glowing"
+    },
+    {
+     "at_ms": 11673.9,
+     "audio_s": 11.46,
+     "partial": "To the north and within easy reach is the romantic and fascinating town of Sintra and which was made famous to foreigners after a glowing account of its splendor is recorded by"
+    },
+    {
+     "at_ms": 13410.8,
+     "audio_s": 11.46,
+     "partial": "To the north and within easy reach is the romantic and fascinating town of Sintra and which was made famous to foreigners after a glowing account of its splendorous recorded by Lord Byron."
+    },
+    {
+     "at_ms": 13410.8,
+     "audio_s": 11.46,
+     "final": "To the north and within easy reach is the romantic and fascinating town of Sintra and which was made famous to foreigners after a glowing account of its splendorous recorded by Lord Byron."
+    }
+   ],
+   "eof_ms": 11440.6,
+   "take": "turbo8-after-tail-p0-031",
+   "final": "To the north and within easy reach is the romantic and fascinating town of Sintra and which was made famous to foreigners after a glowing account of its splendorous recorded by Lord Byron.",
+   "eof_to_final_ms": 1970.2,
+   "first": {
+    "at_ms": 3519.8,
+    "audio_s": 3.52,
+    "behind_ms": -0.2,
+    "text": "To the north and within easy reach is the"
+   },
+   "pre_stop": {
+    "audio_s": 9.62,
+    "text": "To the north and within easy reach is the romantic and fascinating town of Sintra and which was made famous to foreigners after a glowing"
+   },
+   "partials": 6,
+   "segments": [],
+   "ticks": 0,
+   "errors": [],
+   "wer_errors": 1,
+   "wer_words": 33,
+   "exact": false,
+   "false_text": false,
+   "server": {
+    "status": "ok",
+    "audio_s": 11.5,
+    "dur_s": 13.41,
+    "partials": 6,
+    "segments": 0,
+    "final_ms": 1736
+   }
+  },
+  {
+   "mode": "tail",
+   "pass": 0,
+   "material": "fleurs-en-3",
+   "group": "fleurs-en",
+   "lang": "en",
+   "variant": "auto",
+   "ref": "To the north and within easy reach is the romantic and fascinating town of Sintra and which was made famous to foreigners after a glowing account of its splendours recorded by Lord Byron.",
+   "audio_s": 11.46,
+   "status": 200,
+   "lines": [
+    {
+     "at_ms": 4971.0,
+     "audio_s": 4.98,
+     "partial": "To the north and within easy reach is the"
+    },
+    {
+     "at_ms": 8198.7,
+     "audio_s": 8.2,
+     "partial": "To the north and within easy reach is the romantic and fascinating town of"
+    },
+    {
+     "at_ms": 11119.1,
+     "audio_s": 11.12,
+     "partial": "To the north and within easy reach is the romantic and fascinating town of Sintra and which was made famous."
+    },
+    {
+     "at_ms": 14072.8,
+     "audio_s": 11.46,
+     "partial": "To the north and within easy reach is the romantic and fascinating town of Sintra and which was made famous to foreigners after a glowing"
+    },
+    {
+     "at_ms": 17013.6,
+     "audio_s": 11.46,
+     "partial": "To the north and within easy reach is the romantic and fascinating town of Sintra and which was made famous to foreigners after a glowing account of its splendor is recorded by"
+    },
+    {
+     "at_ms": 20312.9,
+     "audio_s": 11.46,
+     "partial": "To the north and within easy reach is the romantic and fascinating town of Sintra and which was made famous to foreigners after a glowing account of its splendorous recorded by Lord Byron."
+    },
+    {
+     "at_ms": 20312.9,
+     "audio_s": 11.46,
+     "final": "To the north and within easy reach is the romantic and fascinating town of Sintra and which was made famous to foreigners after a glowing account of its splendorous recorded by Lord Byron."
+    }
+   ],
+   "eof_ms": 11441.1,
+   "take": "turbo8-after-tail-p0-032",
+   "final": "To the north and within easy reach is the romantic and fascinating town of Sintra and which was made famous to foreigners after a glowing account of its splendorous recorded by Lord Byron.",
+   "eof_to_final_ms": 8871.8,
+   "first": {
+    "at_ms": 4971.0,
+    "audio_s": 4.98,
+    "behind_ms": -9.0,
+    "text": "To the north and within easy reach is the"
+   },
+   "pre_stop": {
+    "audio_s": 11.12,
+    "text": "To the north and within easy reach is the romantic and fascinating town of Sintra and which was made famous."
+   },
+   "partials": 6,
+   "segments": [],
+   "ticks": 0,
+   "errors": [],
+   "wer_errors": 1,
+   "wer_words": 33,
+   "exact": false,
+   "false_text": false,
+   "server": {
+    "status": "ok",
+    "audio_s": 11.5,
+    "dur_s": 20.31,
+    "partials": 6,
+    "segments": 0,
+    "final_ms": 3299
+   }
+  },
+  {
+   "mode": "tail",
+   "pass": 0,
+   "material": "fleurs-en-3",
+   "group": "fleurs-en",
+   "lang": "en",
+   "variant": "hint",
+   "ref": "To the north and within easy reach is the romantic and fascinating town of Sintra and which was made famous to foreigners after a glowing account of its splendours recorded by Lord Byron.",
+   "audio_s": 11.46,
+   "status": 200,
+   "lines": [
+    {
+     "at_ms": 3576.3,
+     "audio_s": 3.58,
+     "partial": "To the north and within easy reach is the"
+    },
+    {
+     "at_ms": 7066.2,
+     "audio_s": 7.08,
+     "partial": "To the north and within easy reach is the romantic and fascinating town of"
+    },
+    {
+     "at_ms": 10222.8,
+     "audio_s": 10.24,
+     "partial": "To the north and within easy reach is the romantic and fascinating town of Sintra and which was made famous."
+    },
+    {
+     "at_ms": 13545.6,
+     "audio_s": 11.46,
+     "partial": "To the north and within easy reach is the romantic and fascinating town of Sintra and which was made famous to foreigners after a glowing"
+    },
+    {
+     "at_ms": 16768.5,
+     "audio_s": 11.46,
+     "partial": "To the north and within easy reach is the romantic and fascinating town of Sintra and which was made famous to foreigners after a glowing account of its splendor is recorded by"
+    },
+    {
+     "at_ms": 20069.5,
+     "audio_s": 11.46,
+     "partial": "To the north and within easy reach is the romantic and fascinating town of Sintra and which was made famous to foreigners after a glowing account of its splendorous recorded by Lord Byron."
+    },
+    {
+     "at_ms": 20069.5,
+     "audio_s": 11.46,
+     "final": "To the north and within easy reach is the romantic and fascinating town of Sintra and which was made famous to foreigners after a glowing account of its splendorous recorded by Lord Byron."
+    }
+   ],
+   "eof_ms": 11441.2,
+   "take": "turbo8-after-tail-p0-033",
+   "final": "To the north and within easy reach is the romantic and fascinating town of Sintra and which was made famous to foreigners after a glowing account of its splendorous recorded by Lord Byron.",
+   "eof_to_final_ms": 8628.3,
+   "first": {
+    "at_ms": 3576.3,
+    "audio_s": 3.58,
+    "behind_ms": -3.7,
+    "text": "To the north and within easy reach is the"
+   },
+   "pre_stop": {
+    "audio_s": 10.24,
+    "text": "To the north and within easy reach is the romantic and fascinating town of Sintra and which was made famous."
+   },
+   "partials": 6,
+   "segments": [],
+   "ticks": 0,
+   "errors": [],
+   "wer_errors": 1,
+   "wer_words": 33,
+   "exact": false,
+   "false_text": false,
+   "server": {
+    "status": "ok",
+    "audio_s": 11.5,
+    "dur_s": 20.07,
+    "partials": 6,
+    "segments": 0,
+    "final_ms": 3300
+   }
+  }
+ ],
+ "note": "Pass 2 of this run overlapped other work on the machine (after a reboot at 14:46) and is left out: its round trips were 2-5x the first pass's. An earlier run of the same build, interrupted by that reboot at 91 of 104 rows, gave the first pass's numbers again."
+}

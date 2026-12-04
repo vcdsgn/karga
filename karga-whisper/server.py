@@ -28,7 +28,9 @@ Behavior (B12): partials decode the WHOLE prefix so far on a growing
 cadence (default 2 s, then >= t/6 — bounded total work for long streams),
 so the visible text converges toward the final text instead of being a
 concatenation of context-free window cuts; one extra decode fires at stop
-when the tail is stale. Windows mode (the B8/B9 path: fixed 1.5 s windows,
+when the tail is stale (2026-12-04: with no final model configured, that
+decode is the final — the same bytes are not decoded twice). Windows mode
+(the B8/B9 path: fixed 1.5 s windows,
 concatenated) stays as [whisper].partials="windows" for rollback. On stream
 end the ENTIRE buffer goes through the finals chain (B10: cuts are
 acceptable live, never in the final). Streams are capped
@@ -220,7 +222,14 @@ class WhisperTake:
 
     With a `hint` (the phone's locale, 2026-12-02) a detection that is not trusted decodes in
     the hint's language instead of its own guess: low-SNR takes used to open as the wrong
-    language. A confident detection still wins, and locks the take as before."""
+    language. A confident detection still wins, and locks the take as before.
+
+    [`transcribe_full`] is [`transcribe_pcm`] on the same bytes, so when no final model is
+    configured the stop-time decode of the whole buffer already is the final (2026-12-04 paced
+    trials: it was run twice)."""
+
+    #: See the class docstring: the server runs one whole-buffer decode at the stop when this is set.
+    full_is_pcm = True
 
     def __init__(self, base: WhisperBackend, language: str, hint: str | None = None):
         self._base = base
@@ -235,6 +244,12 @@ class WhisperTake:
         if self.language is not None:
             return self._base.run(pcm, self.language)[0]
         if self.hint is not None:
+            if len(pcm) < LANGUAGE_LOCK_S * BYTES_PER_SEC:
+                # Under the lock length no detection is trusted (detection_trusted needs LANGUAGE_LOCK_S
+                # of audio), so the hint decides whatever a detection would say: the pass is not spent
+                # (2026-12-04 paced trials: 1.3 s a decode on the production model, on every decode of
+                # a short take). The text is the hint's, as before.
+                return self._base.run(pcm, self.hint)[0]
             detected, prob = self._base.detect(pcm)
             if not self.trusted(pcm, prob):
                 return self._base.run(pcm, self.hint)[0]
@@ -265,6 +280,8 @@ class StubTranscriber:
     """
 
     name = "stub"
+    # The stub scripts the final separately from the prefix decodes (the B10 contract under test).
+    full_is_pcm = False
 
     def __init__(self, texts: list[str] | None = None, full: str | None = None,
                  full_raises: bool = False):
@@ -925,6 +942,8 @@ def build_app(cfg: dict, transcriber, finalizer=None) -> web.Application:
                         covered = next_tick
                         next_tick += max(cadence, next_tick / 6)
             eof_at = time.monotonic()
+            # The stop-tail decode's text, when one ran: with no final model it already is the final.
+            stop_text: str | None = None
             if (cfg.get("partials", PARTIALS) != "windows"
                     and not seg_on and full
                     and len(full) / BYTES_PER_SEC - covered > stale_s):
@@ -938,6 +957,7 @@ def build_app(cfg: dict, transcriber, finalizer=None) -> web.Application:
                         None, transcriber.transcribe_pcm, bytes(full))
                 except Exception as e:  # noqa: BLE001 — best-effort path (ST3-1)
                     log.warning("stop-tail partial decode failed (%s); partial skipped", e)
+                stop_text = decoded
                 if decoded is not None:
                     partial = stable_partial(prev_partial, decoded)
                     if partial is not None:
@@ -961,6 +981,12 @@ def build_app(cfg: dict, transcriber, finalizer=None) -> web.Application:
                     except Exception as e:  # noqa: BLE001 — best-effort path (ST3-1)
                         log.warning("the final model failed (%s); falling back to the internal full decode", e)
                         final = None
+                if final is None and stop_text is not None and getattr(transcriber, "full_is_pcm", False):
+                    # No final model, and this transcriber's whole-buffer decode is the one that just ran
+                    # for the stop partial: the same bytes through the same decoder give the same text, so
+                    # it is not run again (2026-12-04 paced trials: that second decode was a third of a
+                    # short take's wait after stop, more on a quiet one).
+                    final = stop_text
                 if final is None:
                     try:
                         final = await loop.run_in_executor(
