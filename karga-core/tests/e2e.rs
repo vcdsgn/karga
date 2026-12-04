@@ -91,6 +91,8 @@ mod common;
 mod frames_tests;
 #[path = "e2e/compress_leg.rs"]
 mod compress_leg;
+#[path = "e2e/compress_cross.rs"]
+mod compress_cross;
 #[path = "e2e/framesize.rs"]
 mod framesize;
 #[allow(dead_code)]
