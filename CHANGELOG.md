@@ -3,6 +3,20 @@
 What changed in each release of the Android app and the server, newest first. The version is the app's
 `versionName`, with its Play `versionCode`. Decisions are numbered as in [docs/BRIEF.md](docs/BRIEF.md).
 
+## 0.1.4 (versionCode 6), 2026-12-07
+
+### Fixed
+
+- **An automation created in Karga now reports back to Karga (K41).** A scheduled job you create in the app
+  sends its result to the app: as a banner while you are in Karga, and as a notification ("Scheduled jobs")
+  when you are not. Until now the app left the delivery target to the server, and the server's default for a
+  job with no chat of origin is to save the result and deliver it nowhere, so the job ran and nothing
+  arrived. The job's page now shows "Delivers to: This app" for such a job, and the last screen before
+  saving says that results are delivered here.
+
+Jobs created somewhere else, such as from Telegram, keep the target they were made with. The server needs
+no change for this release.
+
 ## 0.1.3 (versionCode 5), 2026-12-07
 
 ### Changed
