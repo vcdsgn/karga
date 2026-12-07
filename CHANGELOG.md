@@ -3,6 +3,17 @@
 What changed in each release of the Android app and the server, newest first. The version is the app's
 `versionName`, with its Play `versionCode`. Decisions are numbered as in [docs/BRIEF.md](docs/BRIEF.md).
 
+## 0.1.5 (versionCode 7), 2026-12-07
+
+### Fixed
+
+- **No more file cards grown out of ordinary text.** A reply that mentioned Karga's file tag inside a code
+  snippet could show a file card titled with a sentence from the reply, reading "Couldn't download", and Retry
+  never helped. A card is now made only for something shaped like a file path. Real attachments are not
+  affected.
+
+The matching check on the server (karga-core) ships in the same source. The app works with older servers.
+
 ## 0.1.4 (versionCode 6), 2026-12-07
 
 ### Fixed
