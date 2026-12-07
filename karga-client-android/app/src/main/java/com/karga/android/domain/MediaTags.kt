@@ -90,6 +90,12 @@ object MediaTags {
 
     private val TAG_RE = Regex("""[`"']?MEDIA:\s*(`[^`\n]+`|"[^"\n]+"|'[^'\n]+'|$ANCHORED|$BARE)[`"']?""")
 
+    /** A `MEDIA:` line of its own, with the line break that ends it (the break before it stays: see [render]). */
+    private val LINE_RE = Regex(
+        """^[\t ]*[`"']?MEDIA:\s*(`[^`\n]+`|"[^"\n]+"|'[^'\n]+'|$ANCHORED|$BARE)[`"']?[\t ]*(\n|\z)""",
+        RegexOption.MULTILINE,
+    )
+
     private val TRAILING_PUNCTUATION = ".,;:!?"
 
     /** Raw deliverable values in [text] — quotes stripped, bare captures shed
@@ -108,22 +114,20 @@ object MediaTags {
      *  replaced by their display label (the file's basename) — the text
      *  renders as prose, the media renders as its own blocks below. */
     fun render(text: String): String {
+        // both patterns start at `MEDIA:`, so a reply without the tag is returned as it is, unread: a reply that streams
+        // is rendered again on every delta
+        if (!text.contains("MEDIA:")) return text
         var out = text
         // standalone lines go away with their own line break. The match starts AT the line (MULTILINE), so the
         // break that ends the line before it stays in the text and the next line still counts as a line of its own.
         // (A match that consumed the break before it lost every second of two neighbouring `MEDIA:` lines, which
         // left the second file's bare name in the prose: how Hermes appends several files at once.)
-        Regex(
-            """^[\t ]*[`"']?MEDIA:\s*(`[^`\n]+`|"[^"\n]+"|'[^'\n]+'|$ANCHORED|$BARE)[`"']?[\t ]*(\n|\z)""",
-            RegexOption.MULTILINE,
-        ).let { line ->
-            out =
-                line.replace(out) { m ->
-                    val captured = m.groupValues[1]
-                    val (path) = splitPunctuation(unquote(captured))
-                    if (isPlausiblePath(path)) "" else m.value
-                }
-        }
+        out =
+            LINE_RE.replace(out) { m ->
+                val captured = m.groupValues[1]
+                val (path) = splitPunctuation(unquote(captured))
+                if (isPlausiblePath(path)) "" else m.value
+            }
         return TAG_RE.replace(out) { m ->
             val captured = m.groupValues[1]
             val (path, punct) = splitPunctuation(unquote(captured))

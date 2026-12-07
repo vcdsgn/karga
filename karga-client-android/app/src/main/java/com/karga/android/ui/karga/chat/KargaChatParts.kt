@@ -655,7 +655,7 @@ fun KargaAssistantMessage(
         // a reply can be selected and copied in part (V, 2026-11-26: "links are not selectable")
         androidx.compose.foundation.text.selection.SelectionContainer {
             // the paragraphs joined back are the reply as sent: a fenced block that held blank lines is whole again (F34)
-            KargaReplyParts(paragraphs.joinToString("\n\n"))
+            KargaReplyParts(replyTrace("KargaReplyJoin") { paragraphs.joinToString("\n\n") })
         }
         if (showActions) {
             Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {

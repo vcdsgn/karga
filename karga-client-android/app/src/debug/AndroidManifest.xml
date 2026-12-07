@@ -20,6 +20,14 @@
             android:label="Karga chat (debug)"
             android:theme="@style/Theme.Karga"
             android:windowSoftInputMode="adjustResize" />
+        <!-- DEBUG ONLY (P2 rendering replay): a synthetic reply streamed into the real chat screen at a fixed cadence,
+             and what each frame and each parse cost, under the tag KargaReplay. scripts/qa-karga-replay.py starts it
+             with `am start` and the extra `scenario` (paragraphs, table or fence). -->
+        <activity
+            android:name=".debug.KargaReplayActivity"
+            android:exported="true"
+            android:label="Karga replay (debug)"
+            android:theme="@style/Theme.Karga" />
         <!-- D1/D2 Roborazzi host (JVM visual tests): inert, launched by the
              compose test rule only. Like MainActivity, it takes a size change (rotation, a fold opening)
              itself instead of recreating, so a test can watch one composition re-lay out (K72). -->

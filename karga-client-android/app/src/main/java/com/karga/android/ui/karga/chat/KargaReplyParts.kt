@@ -42,7 +42,7 @@ import com.karga.android.theme.KargaTokenType
  */
 @Composable
 internal fun KargaReplyParts(text: String, modifier: Modifier = Modifier) {
-    val parts = remember(text) { MessageParser.parse(text) }
+    val parts = remember(text) { replyTrace("KargaReplyParse") { MessageParser.parse(text) } }
     val prose = KargaTokenType.body.copy(color = KargaTokenColors.textPrimary)
     Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(24.dp)) {
         parts.forEach { part ->
@@ -114,5 +114,19 @@ private fun KargaReplyQuote(text: String, prose: TextStyle) {
                 KargaInlineText(paragraph, prose.copy(color = KargaTokenColors.textSecondary))
             }
         }
+    }
+}
+
+/**
+ * A section in the app's performance trace (an atrace or Perfetto capture with the app named in `-a`) around a
+ * reply's own work: the parse in [KargaReplyParts], the table's measuring in [KargaTableGrid]. It costs nothing
+ * when nothing traces; in a capture it is how the parser's time is told from the layout's and the draw's.
+ */
+internal inline fun <T> replyTrace(section: String, work: () -> T): T {
+    android.os.Trace.beginSection(section)
+    return try {
+        work()
+    } finally {
+        android.os.Trace.endSection()
     }
 }

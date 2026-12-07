@@ -40,13 +40,17 @@ import com.karga.android.theme.KargaTokenColors
 import com.karga.android.theme.KargaTokenType
 import kotlinx.coroutines.delay
 
-/** The code with its syntax colours (the Figma code colour tokens), in the code style. */
-internal fun highlighted(code: String, language: String?): AnnotatedString = buildAnnotatedString {
-    append(code)
-    for (span in CodeHighlight.highlight(code, language)) {
-        addStyle(SpanStyle(color = codeColor(span.kind)), span.start, span.end.coerceAtMost(code.length))
+/**
+ * The code with its syntax colours (the Figma code colour tokens), in the code style. A block that streams passes a
+ * [CodeHighlight.Session], so a delta colours what it appended and keeps the rest.
+ */
+internal fun highlighted(code: String, language: String?, highlighter: CodeHighlight.Session = CodeHighlight.Session()): AnnotatedString =
+    buildAnnotatedString {
+        append(code)
+        for (span in highlighter.highlight(code, language)) {
+            addStyle(SpanStyle(color = codeColor(span.kind)), span.start, span.end.coerceAtMost(code.length))
+        }
     }
-}
 
 private fun codeColor(kind: CodeHighlight.Kind): Color = when (kind) {
     CodeHighlight.Kind.Function -> KargaTokenColors.codeFunction
@@ -77,7 +81,8 @@ internal fun KargaReplyCode(code: String, language: String?, modifier: Modifier 
         copied = false
     }
     // the colours are read from the theme, so the text is rebuilt with it
-    val text = highlighted(code, language)
+    val highlighter = remember { CodeHighlight.Session() }
+    val text = replyTrace("KargaCodeHighlight") { highlighted(code, language, highlighter) }
     Box(
         modifier
             .fillMaxWidth()

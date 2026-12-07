@@ -178,11 +178,13 @@ private fun KargaTableGrid(table: MarkdownTable) {
     val all = remember(table) { listOf(table.header) + table.rows }
     // a column's preferred width: its widest cell on one line (the header in its own weight)
     val natural = remember(table) {
-        with(density) {
-            table.header.indices.map { col ->
-                all.indices.maxOf { r ->
-                    measurer.measure(inlineAnnotated(all[r][col]), tableTextStyle(header = r == 0), maxLines = 1, softWrap = false).size.width.toFloat()
-                } + 1f
+        replyTrace("KargaTableWidths") {
+            with(density) {
+                table.header.indices.map { col ->
+                    all.indices.maxOf { r ->
+                        measurer.measure(inlineAnnotated(all[r][col]), tableTextStyle(header = r == 0), maxLines = 1, softWrap = false).size.width.toFloat()
+                    } + 1f
+                }
             }
         }
     }
@@ -197,13 +199,15 @@ private fun KargaTableGrid(table: MarkdownTable) {
             if (natural.sum() + gap * (natural.size - 1) <= available) {
                 emptyList()
             } else {
-                with(density) {
-                    table.header.indices.map { col ->
-                        all.indices.maxOf { r ->
-                            all[r][col].split(' ').filter { it.isNotEmpty() }.maxOfOrNull { piece ->
-                                measurer.measure(inlineAnnotated(piece), tableTextStyle(header = false), maxLines = 1, softWrap = false).size.width.toFloat()
-                            } ?: 0f
-                        } + 1f
+                replyTrace("KargaTableMinima") {
+                    with(density) {
+                        table.header.indices.map { col ->
+                            all.indices.maxOf { r ->
+                                all[r][col].split(' ').filter { it.isNotEmpty() }.maxOfOrNull { piece ->
+                                    measurer.measure(inlineAnnotated(piece), tableTextStyle(header = false), maxLines = 1, softWrap = false).size.width.toFloat()
+                                } ?: 0f
+                            } + 1f
+                        }
                     }
                 }
             }
@@ -212,9 +216,11 @@ private fun KargaTableGrid(table: MarkdownTable) {
             planTable(natural, minima, available, gap, longColumn, KargaTableLimits.MAX_PINNED_SHARE)
         }
         val rowHeights = remember(plan, table) {
-            all.mapIndexed { r, row ->
-                row.indices.maxOf { c ->
-                    measurer.measure(inlineAnnotated(row[c]), tableTextStyle(header = r == 0), constraints = Constraints(maxWidth = plan.widths[c].toInt())).size.height
+            replyTrace("KargaTableRows") {
+                all.mapIndexed { r, row ->
+                    row.indices.maxOf { c ->
+                        measurer.measure(inlineAnnotated(row[c]), tableTextStyle(header = r == 0), constraints = Constraints(maxWidth = plan.widths[c].toInt())).size.height
+                    }
                 }
             }
         }

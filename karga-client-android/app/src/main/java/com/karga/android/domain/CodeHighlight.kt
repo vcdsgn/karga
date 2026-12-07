@@ -34,9 +34,59 @@ object CodeHighlight {
     )
 
     fun highlight(code: String, language: String?): List<Span> {
+        val spans = ArrayList<Span>()
+        read(code, 0, language, isShell(code, language), spans)
+        return spans
+    }
+
+    /**
+     * Colours for one block that grows, as a block does while its reply streams. A whole read costs time in the
+     * block's length (33 ms for 16 Ki characters on a 2018 phone on Android 10, on every delta); a session keeps what it read before
+     * the last line break it reached outside a string or a block comment and reads again only from there, so a delta
+     * costs time in what was appended. The result is [highlight]'s for every text: what was read before that line
+     * break was closed before it without looking past it, so a read that starts there sees what a whole read sees.
+     * Text that is not an append of the previous one (another block drawn in the same place, another language tag)
+     * is read whole.
+     */
+    class Session {
+        private var seen = ""
+        private var language: String? = null
+        private var shell = false
+        private val spans = ArrayList<Span>()
+
+        /** a line start of the last text that its read reached with nothing open: where the next append is read from */
+        private var resume = 0
+
+        /** characters read by the last call: what a delta costs (tested) */
+        internal var readLast = 0
+            private set
+
+        fun highlight(code: String, language: String?): List<Span> {
+            val shell = isShell(code, language)
+            if (code.length < seen.length || !code.startsWith(seen) || language != this.language || shell != this.shell) {
+                seen = ""
+                spans.clear()
+                resume = 0
+                this.language = language
+                this.shell = shell
+            }
+            while (spans.isNotEmpty() && spans.last().start >= resume) spans.removeAt(spans.size - 1)
+            val from = resume
+            resume = read(code, from, language, shell, spans)
+            readLast = code.length - from
+            seen = code
+            return spans.toList()
+        }
+    }
+
+    private fun read(code: String, from: Int, language: String?, shell: Boolean, spans: MutableList<Span>): Int {
         val lang = language?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
-        val shell = lang in SHELL_LANGS || (lang == null && looksLikeShell(code))
-        return if (shell) shell(code) else general(code, hashComments = lang in HASH_COMMENT_LANGS)
+        return if (shell) readShell(code, from, spans) else general(code, lang in HASH_COMMENT_LANGS, from, spans)
+    }
+
+    private fun isShell(code: String, language: String?): Boolean {
+        val lang = language?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
+        return lang in SHELL_LANGS || (lang == null && looksLikeShell(code))
     }
 
     private fun looksLikeShell(code: String): Boolean {
@@ -46,14 +96,15 @@ object CodeHighlight {
     }
 
     /** One shell line at a time: the first word of each command is the command; `-x`/`--long` its flags. */
-    private fun shell(code: String): List<Span> {
-        val spans = mutableListOf<Span>()
-        var lineStart = 0
-        for (line in code.split('\n')) {
+    private fun readShell(code: String, from: Int, spans: MutableList<Span>): Int {
+        var lineStart = from
+        for (line in code.substring(from).split('\n')) {
             shellLine(line, lineStart, spans)
             lineStart += line.length + 1
         }
-        return spans
+        // every line starts fresh, so the next append is read from the last line break (the end, when the code ends
+        // with one): a last line without a break is read again with what follows it
+        return maxOf(from, code.lastIndexOf('\n') + 1)
     }
 
     private fun shellLine(line: String, offset: Int, spans: MutableList<Span>) {
@@ -134,11 +185,16 @@ object CodeHighlight {
 
     private val WORD = Regex("""[A-Za-z_][A-Za-z0-9_]*""")
 
-    /** Other languages: comments, strings, numbers, keywords, a name followed by `(` as a call. */
-    private fun general(code: String, hashComments: Boolean): List<Span> {
-        val spans = mutableListOf<Span>()
-        var i = 0
+    /**
+     * Other languages: comments, strings, numbers, keywords, a name followed by `(` as a call. Read from [from], a
+     * line start; returns the last line start reached with nothing open (a string or a block comment that runs over
+     * a line break keeps the lines inside it from counting).
+     */
+    private fun general(code: String, hashComments: Boolean, from: Int, spans: MutableList<Span>): Int {
+        var i = from
+        var resume = from
         while (i < code.length) {
+            if (i > from && code[i - 1] == '\n') resume = i
             val c = code[i]
             val next = code.getOrNull(i + 1)
             when {
@@ -189,6 +245,6 @@ object CodeHighlight {
                 else -> i++
             }
         }
-        return spans
+        return resume
     }
 }

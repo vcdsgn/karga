@@ -394,7 +394,7 @@ internal fun KargaChatScreen(
                                 // F06.05 streaming: prose only, actions appear once the reply is complete. Files Hermes
                                 // sends (`MEDIA:` tags, as Telegram and Desktop deliver them) leave the prose and render
                                 // as cards under it, claimed through the server's media relay.
-                                val prose = remember(tail) { com.karga.android.domain.MediaTags.render(tail) }
+                                val prose = remember(tail) { com.karga.android.ui.karga.chat.replyTrace("KargaMediaTags") { com.karga.android.domain.MediaTags.render(tail) } }
                                 KargaAssistantMessage(
                                     paragraphs = prose.split("\n\n").filter { it.isNotBlank() },
                                     onCopy = { onCopyText(turn.reply) },
