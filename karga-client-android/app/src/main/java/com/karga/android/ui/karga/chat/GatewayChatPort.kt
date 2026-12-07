@@ -1007,7 +1007,16 @@ internal class GatewayChatPort(
         ScheduleVerdict.Unavailable
     }
 
-    // Nullable on purpose (K35): null = reply lost (never replay; `add` has no receipt), false = refused.
+    /**
+     * Nullable on purpose (K35): null = reply lost (never replay; `add` has no receipt), false = refused.
+     *
+     * The job reports into the server's Bot Chat ([BOT_CHAT_DELIVER]): that session is the app's cron channel
+     * (`net/CronChannel.kt`), and F22.02 shows "Delivers to: This app". The target must be named: Hermes fixes it at
+     * creation and, for a request with no origin, defaults it to `local` (`cron/jobs.py` `create_job`: "origin" if
+     * origin else "local"). A dashboard request carries no platform origin, so a job added without `deliver` ran,
+     * saved its output and was delivered nowhere (found 2026-12-07, tracing why Telegram-created jobs never reached
+     * the app: none created here did either).
+     */
     override suspend fun createAutomation(name: String, schedule: String, prompt: String): Boolean? {
         val client = awaitOnline() ?: return false
         return try {
@@ -1016,6 +1025,7 @@ internal class GatewayChatPort(
                 put("name", name)
                 put("schedule", schedule)
                 put("prompt", prompt)
+                put("deliver", BOT_CHAT_DELIVER)
             }).frame.result?.jsonObject ?: return null
             result["success"]?.jsonPrimitive?.booleanOrNull
         } catch (cancelled: CancellationException) {
@@ -1335,6 +1345,14 @@ internal class GatewayChatPort(
         const val REATTACH_ONCE_MS = 5_000L
     }
 }
+
+/**
+ * Where an automation created in the app reports: Hermes' delivery token for the server's own profile's Bot Chat
+ * (`CronManageParams.deliver`, documented `bot-chat[:name]`; `cron/scheduler_delivery.py` `parse_bot_chat_deliver_token`).
+ * Bare, it is the profile every phone reaches (K68): karga-core refuses only another profile's (`bot-chat:<other>`),
+ * and the app's cron channel reads exactly this one session.
+ */
+internal const val BOT_CHAT_DELIVER = "bot-chat"
 
 /** Hermes keeps skills, bundles and a pending input from the slash worker: the live session runs them (`command.dispatch`). */
 internal const val SLASH_NEEDS_DISPATCH = 4018

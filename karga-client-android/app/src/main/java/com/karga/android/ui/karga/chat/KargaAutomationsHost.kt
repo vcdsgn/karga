@@ -51,8 +51,23 @@ internal fun automationFacts(job: AutomationJob): List<Pair<String, String>> = l
     KargaAutomationCopy.SCHEDULE to job.schedule.ifBlank { "\u2014" },
     KargaAutomationCopy.NEXT_RUN to (job.nextRun ?: "\u2014"),
     KargaAutomationCopy.LAST_RUN to (job.lastRun ?: "\u2014"),
-    KargaAutomationCopy.DELIVERS_TO to (job.deliver ?: "\u2014"),
+    KargaAutomationCopy.DELIVERS_TO to deliversToLabel(job.deliver),
 )
+
+/**
+ * What "Delivers to" says for a job's `deliver`, as Hermes stores it. F22.02 has one state, "This app": a job whose
+ * every target is bare [BOT_CHAT_DELIVER] reports into the server's own Bot Chat, which is this app's cron channel.
+ * Any other value is shown as it is (`origin`, `telegram`, `local`, `origin,bot-chat`): the listing carries no origin
+ * platform to name it by, and a wording for those is the design's to give, not a guess made here.
+ */
+internal fun deliversToLabel(deliver: String?): String {
+    val targets = deliver.orEmpty().split(',').map { it.trim() }.filter { it.isNotEmpty() }
+    return when {
+        targets.isEmpty() -> "\u2014"
+        targets.all { it.equals(BOT_CHAT_DELIVER, ignoreCase = true) } -> KargaAutomationCopy.DELIVERS_VALUE
+        else -> deliver.orEmpty()
+    }
+}
 
 /**
  * Automations (F22, K35, K41): the list of the server's scheduled jobs, a job's detail, and the guided creation
