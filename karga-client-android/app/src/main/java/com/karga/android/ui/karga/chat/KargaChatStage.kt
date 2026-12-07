@@ -378,16 +378,6 @@ internal fun KargaChatStage(
         // files are claimed under the chat that is open (a chat opened from the list is its stored id)
         mediaSession = { openId ?: karga.chat.mediaSessionId() },
         mediaScope = mediaScope,
-        onOpenImage = { file ->
-            val uri = androidx.core.content.FileProvider.getUriForFile(context, "${context.packageName}.files", file)
-            runCatching {
-                context.startActivity(
-                    android.content.Intent(android.content.Intent.ACTION_VIEW)
-                        .setDataAndType(uri, "image/*")
-                        .addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION),
-                )
-            }
-        },
         dictationOn = dictationOn,
         onDraftChange = karga.chat::edit,
         onSend = {

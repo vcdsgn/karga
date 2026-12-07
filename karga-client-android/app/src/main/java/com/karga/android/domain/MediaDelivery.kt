@@ -87,7 +87,9 @@ class MediaDelivery(
         }
     }
 
-    /** A tap: load bytes for images/video posters, (re)start after failure. */
+    /**
+     * A tap: load bytes for images/video posters, (re)start after failure.
+     */
     suspend fun onLoad(sessionId: String, path: String) {
         val key = Key(sessionId, path)
         when (val e = _entries.value[key]) {
@@ -99,6 +101,14 @@ class MediaDelivery(
             is MediaEntry.Failed -> {
                 claim(key)
                 download(key)
+            }
+            is MediaEntry.Loaded -> {
+                // Flow 36: Retry under a picture that could not be decoded asks for the bytes again. A cached file the
+                // system has evicted since, or one that came short, is fetched again; one that is whole is left alone.
+                if (!e.file.isFile || e.file.length() != e.claim.size) {
+                    _entries.update { it + (key to MediaEntry.Ready(e.claim)) }
+                    download(key)
+                }
             }
             else -> Unit
         }

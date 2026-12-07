@@ -125,12 +125,15 @@ internal fun KargaChatScreen(
     voice: KargaVoiceState = KargaVoiceState.Idle,
     /** F32.02 / F32.03: the banner above the composer for a take recorded through a lost connection. */
     takeNotice: com.karga.android.ui.karga.chat.KargaTakeNotice? = null,
-    /** Files Hermes sends (`MEDIA:` tags): the delivery engine, the session they are claimed under, the image viewer. */
+    /** Files and pictures Hermes sends (`MEDIA:` tags): the delivery engine, the session they are claimed under, the viewer (Flow 36). */
     media: com.karga.android.domain.MediaDelivery? = null,
     mediaSession: suspend () -> String? = { null },
     /** Where downloads run: the app's scope, so a card scrolled away never stalls one. */
     mediaScope: kotlinx.coroutines.CoroutineScope = kotlinx.coroutines.GlobalScope,
-    onOpenImage: (java.io.File) -> Unit = {},
+    /** What decodes the reply's pictures, off the main thread; the chat keeps what it decoded. */
+    pictureDecoder: com.karga.android.ui.karga.chat.PictureDecoder = com.karga.android.ui.karga.chat.rememberChatPictureDecoder(),
+    /** A picture in a reply was tapped: the reply's pictures, in the order of their tags, and the one tapped. */
+    onOpenPicture: (sessionId: String, pictures: List<String>, index: Int) -> Unit = { _, _, _ -> },
     onVoiceCancel: () -> Unit = {},
     onVoiceFinish: () -> Unit = {},
     /** Microphone permission request over the chat (F07.02). */
@@ -391,25 +394,18 @@ internal fun KargaChatScreen(
                             val tail = if (turn.timeline.isEmpty()) turn.reply
                                 else turn.reply.substring(turn.timeline.last().at.coerceIn(0, turn.reply.length))
                             if (turn.reply.isNotEmpty() && (tail.isNotBlank() || turn.status == TypedChatTurn.Status.Complete)) {
-                                // F06.05 streaming: prose only, actions appear once the reply is complete. Files Hermes
-                                // sends (`MEDIA:` tags, as Telegram and Desktop deliver them) leave the prose and render
-                                // as cards under it, claimed through the server's media relay.
-                                val prose = remember(tail) { com.karga.android.ui.karga.chat.replyTrace("KargaMediaTags") { com.karga.android.domain.MediaTags.render(tail) } }
-                                KargaAssistantMessage(
-                                    paragraphs = prose.split("\n\n").filter { it.isNotBlank() },
+                                // F06.05 streaming: prose only, actions appear once the reply is complete. Files and pictures
+                                // Hermes sends (`MEDIA:` tags, as Telegram and Desktop deliver them) leave the prose and render
+                                // under it, claimed through the server's media relay (Flow 36)
+                                KargaReplyTail(
+                                    tail = tail, sessionId = mediaSessionNow, delivery = media, scope = mediaScope, decoder = pictureDecoder,
+                                    complete = turn.status == TypedChatTurn.Status.Complete,
                                     onCopy = { onCopyText(turn.reply) },
                                     onRetry = { onMessageAction(KargaMessageAction.Retry) },
                                     onBranch = { onMessageAction(KargaMessageAction.BranchFromHere) },
                                     onMore = onMessageMore,
-                                    showActions = turn.status == TypedChatTurn.Status.Complete,
+                                    onOpenPicture = onOpenPicture,
                                 )
-                                // a streaming tail may hold half a tag: files appear once the reply is complete
-                                val session = mediaSessionNow
-                                if (session != null && turn.status == TypedChatTurn.Status.Complete) {
-                                    if (media != null) {
-                                        com.karga.android.ui.karga.chat.KargaReplyFiles(turn.reply, session, media, mediaScope)
-                                    }
-                                }
                             }
                             // the agent is still on this turn: said at its end through every quiet stretch (before the first
                             // token, between tools, after a pause in the text), not only before the first token
@@ -703,6 +699,43 @@ private fun PromptSource.provenance(): String? = when (this) {
     PromptSource.Typed -> null
     // a draft whose cleanup failed is sent as the original: the text is raw, and is never labelled refined
     is PromptSource.Dictated -> if (cleanup == DictationCleanup.Refined) KargaChatCopy.DICTATED_REFINED else KargaChatCopy.DICTATED_ORIGINAL
+}
+
+/**
+ * The end of a reply, as a whole turn shows it: its prose, then what it sends once the reply is complete, then the
+ * action row, which sits below the pictures (Flow 36, A3). A streaming tail may hold half a tag, so until the reply
+ * is complete nothing is claimed and no row is drawn. Its own composable, so [KargaChatScreen] stays a method ART can
+ * compile (`scripts/qa-karga-dex.py`).
+ */
+@Composable
+private fun KargaReplyTail(
+    tail: String,
+    sessionId: String?,
+    delivery: com.karga.android.domain.MediaDelivery?,
+    scope: kotlinx.coroutines.CoroutineScope,
+    decoder: com.karga.android.ui.karga.chat.PictureDecoder,
+    complete: Boolean,
+    onCopy: () -> Unit,
+    onRetry: () -> Unit,
+    onBranch: () -> Unit,
+    onMore: () -> Unit,
+    onOpenPicture: (String, List<String>, Int) -> Unit,
+) {
+    val prose = remember(tail) { com.karga.android.ui.karga.chat.replyTrace("KargaMediaTags") { com.karga.android.domain.MediaTags.render(tail) } }
+    com.karga.android.ui.karga.chat.KargaAssistantMessage(
+        paragraphs = prose.split("\n\n").filter { it.isNotBlank() },
+        onCopy = onCopy,
+        onRetry = onRetry,
+        onBranch = onBranch,
+        onMore = onMore,
+        showActions = complete,
+        // a streaming tail may hold half a tag: files and pictures appear once the reply is complete
+        mediaBlocks = if (sessionId != null && delivery != null && complete) {
+            { com.karga.android.ui.karga.chat.KargaReplyFiles(tail, sessionId, delivery, scope, decoder) { pictures, index -> onOpenPicture(sessionId, pictures, index) } }
+        } else {
+            null
+        },
+    )
 }
 
 /**

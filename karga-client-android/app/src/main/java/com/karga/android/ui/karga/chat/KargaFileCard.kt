@@ -32,6 +32,7 @@ import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
@@ -92,14 +93,8 @@ internal object KargaFileCopy {
     fun percent(bytes: Long, total: Long): Int = if (total <= 0) 0 else ((bytes * 100) / total).toInt().coerceIn(0, 100)
 }
 
-/** The files a reply sends, as Karga cards under it (the sent-attachment look, Figma F19.05). */
-@Composable
-internal fun KargaReplyFiles(text: String, sessionId: String, media: MediaDelivery, scope: CoroutineScope) {
-    val paths = remember(text) { MediaTags.values(text) }
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        paths.forEach { path -> KargaFileCard(sessionId, path, media, scope) }
-    }
-}
+/** Test handle on a received file's card, so a reply's blocks can be read in their order. */
+const val KARGA_FILE_CARD_TAG = "karga-file-card"
 
 /**
  * One received file: the accent tile (with a progress ring while it downloads), the name, a status line, and one
@@ -197,6 +192,7 @@ internal fun KargaFileCard(sessionId: String, path: String, media: MediaDelivery
             .kargaPress(press)
             .clip(KargaShapes.md)
             .background(KargaTokenColors.bgSurface, KargaShapes.md)
+            .testTag(KARGA_FILE_CARD_TAG)
             .then(if (onAction != null) Modifier.clickable(interactionSource = press, indication = null, role = Role.Button, onClick = onAction) else Modifier)
             .padding(10.dp),
         verticalAlignment = Alignment.CenterVertically,

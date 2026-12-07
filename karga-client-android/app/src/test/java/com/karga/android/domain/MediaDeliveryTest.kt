@@ -170,6 +170,32 @@ class MediaDeliveryTest {
         }
 
     @Test
+    fun `a tap on a loaded entry whose file is gone downloads again`() =
+        runTest {
+            // Flow 36: Retry under a picture that could not be decoded asks the engine again; a cached file the
+            // system has evicted since must come back, or the Retry could never succeed
+            val gw = FakeGateway()
+            val e = engine(gw)
+            e.onVisible("s", "/tmp/shot.png")
+            val loaded = e.entry("s", "/tmp/shot.png") as MediaDelivery.MediaEntry.Loaded
+            assertTrue(loaded.file.delete())
+            e.onLoad("s", "/tmp/shot.png")
+            assertTrue(e.entry("s", "/tmp/shot.png") is MediaDelivery.MediaEntry.Loaded)
+            assertEquals("fetched a second time", 2, gw.downloads)
+        }
+
+    @Test
+    fun `a tap on a whole loaded entry leaves it alone`() =
+        runTest {
+            val gw = FakeGateway()
+            val e = engine(gw)
+            e.onVisible("s", "/tmp/shot.png")
+            e.onLoad("s", "/tmp/shot.png")
+            assertEquals("nothing fetched again", 1, gw.downloads)
+            assertEquals("nothing claimed again", 1, gw.claims)
+        }
+
+    @Test
     fun `the engine caps concurrent downloads below the sidecar budget`() =
         runTest {
             val gw =

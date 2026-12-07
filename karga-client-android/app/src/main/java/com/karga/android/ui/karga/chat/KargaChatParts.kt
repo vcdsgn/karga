@@ -639,7 +639,10 @@ fun KargaWorkingLine(modifier: Modifier = Modifier) {
     }
 }
 
-/** An assistant turn: full-width prose with no bubble, then copy, retry, branch and more (Figma `Message / Assistant`). */
+/**
+ * An assistant turn: full-width prose with no bubble, then what it sends, then copy, retry, branch and more (Figma
+ * `Message / Assistant`).
+ */
 @Composable
 fun KargaAssistantMessage(
     paragraphs: List<String>,
@@ -650,14 +653,22 @@ fun KargaAssistantMessage(
     modifier: Modifier = Modifier,
     /** Actions are hidden while the reply streams (Figma: "Hidden while streaming"). */
     showActions: Boolean = true,
+    /** What the reply sends (`MEDIA:` tags): its pictures and files, 14 dp under the prose (Flow 36) and above the action row (A3). */
+    mediaBlocks: (@Composable () -> Unit)? = null,
 ) {
-    Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    Column(modifier.fillMaxWidth()) {
         // a reply can be selected and copied in part (V, 2026-11-26: "links are not selectable")
         androidx.compose.foundation.text.selection.SelectionContainer {
             // the paragraphs joined back are the reply as sent: a fenced block that held blank lines is whole again (F34)
             KargaReplyParts(replyTrace("KargaReplyJoin") { paragraphs.joinToString("\n\n") })
         }
+        if (mediaBlocks != null) {
+            androidx.compose.foundation.layout.Spacer(Modifier.height(14.dp))
+            mediaBlocks()
+        }
         if (showActions) {
+            // the row keeps its 8 dp under whatever stands above it, the prose or the last block
+            androidx.compose.foundation.layout.Spacer(Modifier.height(8.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 ActionIcon(R.drawable.karga_chat_copy, KargaChatCopy.COPY, onCopy)
                 ActionIcon(R.drawable.karga_chat_retry, KargaChatCopy.RETRY, onRetry)
