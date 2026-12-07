@@ -63,6 +63,9 @@ internal object KargaPictureCopy {
     const val LOADING = "Loading picture…"
     /** What a tap on a picture in the chat does, for TalkBack. */
     const val OPEN = "Open picture"
+
+    /** The viewer's bar when there is more than one picture (F36.07, F36.08): which is in front, and of how many. */
+    fun position(page: Int, of: Int): String = "$page of $of"
     const val RETRY = KargaFileCopy.RETRY
 
     /** F36.09 / download-failed. */
@@ -150,8 +153,8 @@ internal class PictureStateHolder(val state: KargaPictureState, val entry: Media
 /**
  * Follows one received picture. It is claimed on sight (images download on sight too, as before), and once its bytes
  * are in the cache they are decoded off the main thread into the box [target] gives them; null until the target is
- * known. [PictureStateHolder.retry] asks for the decode again and for the delivery's own retry at once, so one tap
- * covers a read that failed and bytes that never arrived.
+ * known, and with its longer edge no more than [maxEdge] px. [PictureStateHolder.retry] asks for the decode again and
+ * for the delivery's own retry at once, so one tap covers a read that failed and bytes that never arrived.
  */
 @Composable
 internal fun rememberPictureState(
@@ -161,6 +164,7 @@ internal fun rememberPictureState(
     scope: CoroutineScope,
     decoder: PictureDecoder,
     target: PictureTarget?,
+    maxEdge: Int = Int.MAX_VALUE,
 ): PictureStateHolder {
     LaunchedEffect(sessionId, path) { scope.launch { media.onVisible(sessionId, path) } }
     val entries by media.entries.collectAsState()
@@ -169,7 +173,7 @@ internal fun rememberPictureState(
     // a file that came short is known before it is opened: its tap fetches the bytes again
     val expected = (entry as? MediaEntry.Loaded)?.claim?.size
     var attempt by remember(path) { mutableIntStateOf(0) }
-    val decode by produceState<PictureDecode?>(initialValue = null, file, expected, attempt, target) {
+    val decode by produceState<PictureDecode?>(initialValue = null, file, expected, attempt, target, maxEdge) {
         val bytes = file
         val box = target
         if (bytes == null || box == null) return@produceState
@@ -179,7 +183,7 @@ internal fun rememberPictureState(
         }
         value = withContext(Dispatchers.IO) {
             try {
-                decoder.decode(bytes, box)
+                decoder.decode(bytes, box, maxEdge)
             } catch (oom: OutOfMemoryError) {
                 PictureDecode.Failed("out of memory")
             } catch (fault: Exception) {

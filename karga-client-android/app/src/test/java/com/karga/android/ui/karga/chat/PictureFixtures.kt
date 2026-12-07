@@ -20,6 +20,21 @@ internal object PictureFixtures {
 
     fun square(colour: Int = GREEN, scale: Int = 1): ByteArray = png(220 * scale, 220 * scale, colour)
 
+    /**
+     * The wide picture with a red band on each side and blue between. Zoomed about the centre and left there, only
+     * blue shows; a pan brings a band back in from the side it was dragged towards, which is how a test can see a pan
+     * (a flat colour has nothing to move).
+     */
+    fun banded(scale: Int = 1): ByteArray {
+        val w = 380 * scale
+        val h = 220 * scale
+        val bitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        bitmap.setPixels(IntArray(w * h) { i -> val x = i % w; if (x < w / 4 || x >= w * 3 / 4) RED else BLUE }, 0, w, 0, 0, w, h)
+        val out = ByteArrayOutputStream()
+        check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)) { "PNG compress refused" }
+        return out.toByteArray()
+    }
+
     fun png(width: Int, height: Int, colour: Int): ByteArray {
         val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
         bitmap.eraseColor(colour)

@@ -366,6 +366,9 @@ internal fun KargaChatStage(
     LaunchedEffect(openId, connection) {
         if (connection == ConnectionNote.Online) runner.hydrate()
     }
+    // Flow 36: a picture tapped in a reply opens in the viewer, a dialog over everything; Back returns to this chat
+    // where it was
+    val viewer = com.karga.android.ui.karga.chat.rememberKargaViewer()
     KargaChatScreen(
         state = if (showReasoning) state else state.copy(turns = state.turns.map { it.copy(reasoning = null) }),
         model = topBarModelLabel(chatModel ?: usage?.model, configuredModel, effort.wire)
@@ -378,6 +381,7 @@ internal fun KargaChatStage(
         // files are claimed under the chat that is open (a chat opened from the list is its stored id)
         mediaSession = { openId ?: karga.chat.mediaSessionId() },
         mediaScope = mediaScope,
+        onOpenPicture = viewer::show,
         dictationOn = dictationOn,
         onDraftChange = karga.chat::edit,
         onSend = {
@@ -460,6 +464,10 @@ internal fun KargaChatStage(
         toast = toast,
         onToastExpired = { onToast(null) },
     )
+    viewer.open?.let { opened ->
+        // a dialog has a composition of its own: the viewer keeps its own decoded pages, let go when it closes
+        if (media != null) com.karga.android.ui.karga.chat.KargaPictureViewerDialog(opened, media, mediaScope, onDismiss = viewer::close)
+    }
     if (contextSheet) {
         BackHandler(onBack = { contextSheet = false })
         KargaScrim(onDismiss = { contextSheet = false })
