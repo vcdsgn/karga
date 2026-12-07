@@ -247,6 +247,39 @@ fn plausible_path(value: &str) -> bool {
     false
 }
 
+/// Why a claimed path cannot be anything the app's parser names, checked
+/// before the transcript is read, so nothing shaped like prose costs an
+/// exchange with the dashboard (V, 2026-12-07: a sentence between two code
+/// spans was claimed, forwarded, and answered 502 for a file that never
+/// existed). Too long; a NUL, CR or LF; a `..` component; whitespace around
+/// it; a separator-less path with whitespace in it; neither a separator nor
+/// an extension. `None` when the shape is fine — whether it is THIS session's
+/// media is the transcript's to say.
+fn path_shape_fault(path: &str) -> Option<&'static str> {
+    if path.len() > MAX_PATH_BYTES {
+        return Some("too long");
+    }
+    if path.bytes().any(|b| b == 0 || b == b'\r' || b == b'\n') {
+        return Some("NUL, CR or LF in it");
+    }
+    if std::path::Path::new(path)
+        .components()
+        .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+        return Some("a parent-directory component");
+    }
+    if path.trim() != path {
+        return Some("whitespace around it");
+    }
+    if !path.contains(['/', '\\']) && path.chars().any(char::is_whitespace) {
+        return Some("no separator but whitespace in it");
+    }
+    if !plausible_path(path) {
+        return Some("neither a separator nor an extension");
+    }
+    None
+}
+
 /// Strip trailing emphasis/quote residue (parts.ts `unquoteMediaPath` tail):
 /// a trailing backtick or double-quote is formatting, an apostrophe is not
 /// (`john's.md`).
@@ -366,6 +399,47 @@ pub fn media_tag_paths(text: &str) -> Vec<String> {
     out
 }
 
+/// Does `path` end in `.` + a deliverable extension, in any case (like
+/// [`anchored_ext_end`])? Byte-wise: every extension is ascii, so the
+/// comparison never crosses a char boundary.
+fn ends_with_deliverable_ext(path: &str) -> bool {
+    let b = path.as_bytes();
+    DELIVERABLE_EXTS.iter().any(|ext| {
+        b.len()
+            .checked_sub(ext.len() + 1)
+            .is_some_and(|s| b[s] == b'.' && b[s + 1..].eq_ignore_ascii_case(ext.as_bytes()))
+    })
+}
+
+/// What a quoted capture names, or `None`. Mirrors the app's
+/// `MediaTags.quotedPath` (superset admission, like the rest of this scan):
+/// the quotes' content without the whitespace around it, and a path only when
+/// it is shaped like one — anchored (`~/`, `/`, `./`, `../`, a drive letter)
+/// or containing a separator, and ending in a deliverable extension. Quotes
+/// also close an inline-code span, so a reply that mentions the tag in code
+/// and codes another phrase on the same line puts a sentence between two
+/// backticks; that sentence was admitted here, claimed, and answered 502 for
+/// a file that never existed (V, 2026-12-07).
+fn quoted_path(inner: &str) -> Option<String> {
+    let t = inner.trim();
+    if t.is_empty() {
+        return None;
+    }
+    let b = t.as_bytes();
+    let anchored = t.starts_with("~/")
+        || t.starts_with('/')
+        || t.starts_with("./")
+        || t.starts_with("../")
+        || (b.len() >= 3
+            && b[1] == b':'
+            && b[0].is_ascii_alphabetic()
+            && (b[2] == b'/' || b[2] == b'\\'));
+    if !(anchored || t.contains(['/', '\\'])) {
+        return None;
+    }
+    ends_with_deliverable_ext(t).then(|| t.to_string())
+}
+
 /// Capture one tag path starting at offset `i` (just past `MEDIA:`).
 fn capture_after(text: &str, i: usize) -> Option<String> {
     let rest_all = &text[i..];
@@ -376,15 +450,11 @@ fn capture_after(text: &str, i: usize) -> Option<String> {
         return None;
     }
     let first = line.as_bytes()[0] as char;
-    // Quoted captures keep every character inside the quotes (the documented
-    // escape hatch for odd names: `MEDIA:'/tmp/stop!.md'` keeps its `!`).
+    // Quoted captures are the documented escape hatch for odd names
+    // (`MEDIA:'/tmp/stop!.md' keeps its `!`) — a path only when shaped like one.
     if first == '`' || first == '"' || first == '\'' {
         if let Some(close) = line[1..].find(first) {
-            let inner = &line[1..1 + close];
-            if inner.is_empty() {
-                return None;
-            }
-            return plausible_path(inner).then(|| inner.to_string());
+            return quoted_path(&line[1..1 + close]);
         }
         return None; // no closing quote on this line
     }
@@ -1053,15 +1123,16 @@ pub async fn claim(
     let Some((session_id, path)) = parsed else {
         return err(StatusCode::BAD_REQUEST, "bad_request");
     };
-    if path.len() > MAX_PATH_BYTES
-        || path.bytes().any(|b| b == 0 || b == b'\r' || b == b'\n')
-        || std::path::Path::new(&path)
-            .components()
-            .any(|c| matches!(c, std::path::Component::ParentDir))
-    {
+    if let Some(reason) = path_shape_fault(&path) {
         // `..` and shape tricks are admissions, not shape errors — one
-        // generic 403 with the rest (contract §2).
+        // generic 403 with the rest (contract §2); the reason stays in the log,
+        // the path only as a hash (this module's header: never a full path).
         state.metrics.media_claim_rejection();
+        tracing::info!(
+            path_hash = %path_hash(&path),
+            reason,
+            "media claim rejected: not shaped like a path"
+        );
         return err(StatusCode::FORBIDDEN, "claim_rejected");
     }
 
@@ -1369,7 +1440,8 @@ mod tests {
     }
 
     #[test]
-    fn grammar_quoted_keeps_everything() {
+    fn grammar_quoted_needs_a_path_shape() {
+        // the escape hatch for odd names: anchored, every character inside kept
         assert_eq!(
             paths("MEDIA:'/tmp/stop!.md' tail"),
             vec!["/tmp/stop!.md"]
@@ -1379,6 +1451,69 @@ mod tests {
             vec!["/data/my file June.pdf"]
         );
         assert_eq!(paths("MEDIA:`/x/a b.ogg`"), vec!["/x/a b.ogg"]);
+        assert_eq!(paths("MEDIA:`./notes/plan.md`"), vec!["./notes/plan.md"]);
+        assert_eq!(paths("MEDIA:'../out/a.PNG'"), vec!["../out/a.PNG"]);
+        // the whitespace around the content is not part of the path
+        assert_eq!(paths("MEDIA:' /tmp/a.png '"), vec!["/tmp/a.png"]);
+        // not shaped like a path: prose, like a bare word without quotes
+        assert!(paths("MEDIA:'report.md'").is_empty());
+        assert!(paths("MEDIA:'important'").is_empty());
+        assert!(paths("MEDIA:'/x/a.exe'").is_empty());
+        // the same file, unquoted, still comes through the bare run
+        assert_eq!(paths("MEDIA:/x/a.exe"), vec!["/x/a.exe"]);
+    }
+
+    #[test]
+    fn grammar_a_mention_in_code_grows_no_path_out_of_the_prose() {
+        // V, 2026-12-07: the sentence between two code spans was admitted here, claimed,
+        // forwarded to the dashboard and answered 502 for a file that never existed
+        assert!(paths(
+            "It prints the posts as a relay payload with a `MEDIA:` line per photo. Sender checks and text \
+             sanitising kept; `MEDIA:` is neutralised in the text."
+        )
+        .is_empty());
+        assert!(paths(
+            "One `MEDIA:` line per post, email text marked untrusted). Telegram stays available behind \
+             `MEDIA:` for the others."
+        )
+        .is_empty());
+        // a real tag after the mention, on the same line, is still found
+        assert_eq!(
+            paths("`MEDIA:` is the tag; `MEDIA:/x/a.png` ends the reply"),
+            vec!["/x/a.png"]
+        );
+    }
+
+    #[test]
+    fn path_shape_fault_names_what_the_app_would_never_claim() {
+        // what the app's parser names: anchored, bare, spaced, extensionless, unknown extension
+        assert_eq!(path_shape_fault("/home/user/my docs/report June.pdf"), None);
+        assert_eq!(path_shape_fault("report.md"), None);
+        assert_eq!(path_shape_fault("/etc/caddy/Caddyfile"), None);
+        assert_eq!(path_shape_fault("/x/a.exe"), None);
+        assert_eq!(path_shape_fault("~/shots/screen.png"), None);
+        // the prose capture of 2026-12-07, as the app sent it and trimmed
+        assert_eq!(
+            path_shape_fault(" line per photo. Sender checks and text sanitising kept; "),
+            Some("whitespace around it")
+        );
+        assert_eq!(
+            path_shape_fault("line per photo. Sender checks and text sanitising kept;"),
+            Some("no separator but whitespace in it")
+        );
+        assert_eq!(
+            path_shape_fault("important"),
+            Some("neither a separator nor an extension")
+        );
+        assert_eq!(path_shape_fault("a\nb.png"), Some("NUL, CR or LF in it"));
+        assert_eq!(
+            path_shape_fault("../../etc/passwd"),
+            Some("a parent-directory component")
+        );
+        assert_eq!(
+            path_shape_fault(&"a".repeat(MAX_PATH_BYTES + 1)),
+            Some("too long")
+        );
     }
 
     #[test]

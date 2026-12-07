@@ -668,6 +668,63 @@ async fn dotdot_and_path_tricks_are_generic_403() {
 }
 
 #[tokio::test]
+async fn prose_paths_are_refused_before_the_dashboard_is_asked() {
+    let dash = mock_dashboard().await;
+    standard_fixtures(&dash);
+    // V, 2026-12-07: a reply that mentions the tag in code grew a card out of the sentence between two code
+    // spans. The sentence was claimed, forwarded, and answered 502 for a file that never existed.
+    dash.add_session(
+        "s-prose",
+        &[
+            "It prints the posts as a relay payload with a `MEDIA:` line per photo. Sender checks and text sanitising kept; `MEDIA:` is neutralised in the text.",
+            "quoted, but no deliverable extension: MEDIA:'/etc/hosts' is read at boot.",
+        ],
+    );
+    let sk = test_key(1);
+    let sc = spawn_media_sidecar(dash.addr.port(), &[&sk], default_media()).await;
+    let before = dash.request_lines().len();
+
+    // as the app sent it, and trimmed: one generic 403, and not one exchange with the dashboard
+    for prose in [
+        " line per photo. Sender checks and text sanitising kept; ",
+        "line per photo. Sender checks and text sanitising kept;",
+        "important",
+    ] {
+        let body = serde_json::json!({ "session_id": "s-prose", "path": prose }).to_string();
+        let r = signed_http(sc.addr, &sk, "POST", "/v1/media/claim", body.as_bytes()).await;
+        assert_eq!(r.status, 403, "{prose:?}");
+        assert_eq!(r.json()["error"], "claim_rejected", "{prose:?}");
+    }
+    assert_eq!(
+        dash.request_lines().len(),
+        before,
+        "a prose path reached the dashboard: {:?}",
+        dash.request_lines()
+    );
+
+    // A quoted capture that is not a path (no deliverable extension) is no longer in the transcript's tag
+    // set: refused after the transcript read, before any probe.
+    let body = serde_json::json!({ "session_id": "s-prose", "path": "/etc/hosts" }).to_string();
+    let r = signed_http(sc.addr, &sk, "POST", "/v1/media/claim", body.as_bytes()).await;
+    assert_eq!(r.status, 403);
+    assert_eq!(r.json()["error"], "claim_rejected");
+    let asked: Vec<String> = dash
+        .request_lines()
+        .into_iter()
+        .skip(before)
+        .filter(|l| !l.contains("/messages"))
+        .collect();
+    assert!(
+        asked.is_empty(),
+        "a probe went out for /etc/hosts: {asked:?}"
+    );
+
+    // The real media of another session still claims.
+    let (_, v) = claim_ok(sc.addr, &sk, "s-chat1", PNG).await;
+    assert_eq!(v["name"], "rapport.png");
+}
+
+#[tokio::test]
 async fn ttl_expiry_invalidates_media_id() {
     let dash = mock_dashboard().await;
     standard_fixtures(&dash);

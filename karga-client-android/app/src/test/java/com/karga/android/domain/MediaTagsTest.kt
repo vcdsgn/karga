@@ -28,6 +28,63 @@ class MediaTagsTest {
     }
 
     @Test
+    fun `a quoted capture is a path only when it is shaped like one`() {
+        // anchored, with a separator, in any case, with its own spaces: kept whole
+        assertEquals(listOf("docs/report.pdf"), MediaTags.values("MEDIA:'docs/report.pdf'"))
+        assertEquals(listOf("./notes/plan.md"), MediaTags.values("MEDIA:`./notes/plan.md`"))
+        assertEquals(listOf("../out/a.PNG"), MediaTags.values("MEDIA:'../out/a.PNG'"))
+        assertEquals(listOf("C:\\Users\\v\\a.csv"), MediaTags.values("MEDIA:\"C:\\Users\\v\\a.csv\""))
+        assertEquals(listOf("~/shots/screen 2026 deep.png"), MediaTags.values("MEDIA:`~/shots/screen 2026 deep.png`"))
+        // the whitespace around the content is not part of the path
+        assertEquals(listOf("/tmp/a.png"), MediaTags.values("MEDIA:' /tmp/a.png '"))
+        // no anchor and no separator: a bare word in quotes is prose, like a bare word without them
+        assertEquals(emptyList<String>(), MediaTags.values("MEDIA:'report.md'"))
+        assertEquals(emptyList<String>(), MediaTags.values("MEDIA:'important'"))
+        // a separator but no deliverable extension is not a path in quotes. Unquoted, the same file still
+        // delivers through the bare capture, which is where a file with an unknown extension belongs
+        assertEquals(emptyList<String>(), MediaTags.values("MEDIA:'/x/a.exe'"))
+        assertEquals(listOf("/x/a.exe"), MediaTags.values("MEDIA:/x/a.exe"))
+        // a separator and an extension, but prose: a quoted capture cannot tell this one from `docs/report.pdf`
+        assertEquals(listOf("see docs/report.pdf"), MediaTags.values("the MEDIA: \"see docs/report.pdf\" note"))
+    }
+
+    @Test
+    fun `a tag after a mention in code is still found`() {
+        // the first match runs from the mention's closing backtick to the next span's opening one, and names
+        // nothing; the scan resumes inside the second span, where a real tag sits
+        assertEquals(listOf("/x/a.png"), MediaTags.values("`MEDIA:` is the tag; `MEDIA:/x/a.png` ends the reply"))
+        // the backtick left before the label is the second code span's own opening mark: the tag sat inside the
+        // span, and a span's marks are not the tag's
+        assertEquals(
+            "`MEDIA:` is the tag; `a.png ends the reply",
+            MediaTags.render("`MEDIA:` is the tag; `MEDIA:/x/a.png` ends the reply"),
+        )
+    }
+
+    @Test
+    fun `the newsletter relay payload yields exactly its five photos in order`() {
+        // how Hermes appends several files at once: `MEDIA: /abs/path`, one line per file
+        val text =
+            "Today's issue attached.\n" +
+                "MEDIA: /home/user/newsletter/2026-12-07/ab12cd34-01.jpg\n" +
+                "MEDIA: /home/user/newsletter/2026-12-07/ab12cd34-02.jpg\n" +
+                "MEDIA: /home/user/newsletter/2026-12-07/ab12cd34-03.webp\n" +
+                "MEDIA: /home/user/newsletter/2026-12-07/ab12cd34-04.jpg\n" +
+                "MEDIA: /home/user/newsletter/2026-12-07/ab12cd34-05.jpg\n"
+        assertEquals(
+            listOf(
+                "/home/user/newsletter/2026-12-07/ab12cd34-01.jpg",
+                "/home/user/newsletter/2026-12-07/ab12cd34-02.jpg",
+                "/home/user/newsletter/2026-12-07/ab12cd34-03.webp",
+                "/home/user/newsletter/2026-12-07/ab12cd34-04.jpg",
+                "/home/user/newsletter/2026-12-07/ab12cd34-05.jpg",
+            ),
+            MediaTags.values(text),
+        )
+        assertEquals("Today's issue attached.\n", MediaTags.render(text))
+    }
+
+    @Test
     fun `anchored paths allow interior spaces and stop at the deliverable extension`() {
         assertEquals(
             listOf("/home/user/reports/weekly report.pdf"),
@@ -73,6 +130,24 @@ class MediaTagsTest {
     @Test
     fun `values are distinct across the text`() {
         assertEquals(listOf("/a.png"), MediaTags.values("MEDIA:/a.png and again MEDIA:/a.png"))
+    }
+
+    @Test
+    fun `a reply that mentions the tag in code grows no file out of the prose between two code spans`() {
+        // V, 2026-12-07: two cards titled with these sentences, each "Couldn't download" — a claim for a sentence
+        // can never succeed. The optional leading backtick ate the code span's opening one, and the quoted branch
+        // ran from its closing backtick to the next span's opening backtick.
+        val perPhoto =
+            "It prints the posts as a relay payload with a `MEDIA:` line per photo. Sender checks and text " +
+                "sanitising kept; `MEDIA:` is neutralised in the text."
+        val perPost =
+            "One `MEDIA:` line per post, email text marked untrusted). Telegram stays available behind `MEDIA:` " +
+                "for the others."
+        assertEquals(emptyList<String>(), MediaTags.values(perPhoto))
+        assertEquals(emptyList<String>(), MediaTags.values(perPost))
+        // and the prose is left as it was written
+        assertEquals(perPhoto, MediaTags.render(perPhoto))
+        assertEquals(perPost, MediaTags.render(perPost))
     }
 
     @Test
