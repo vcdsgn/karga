@@ -3,6 +3,32 @@
 What changed in each release of the Android app and the server, newest first. The version is the app's
 `versionName`, with its Play `versionCode`. Decisions are numbered as in [docs/BRIEF.md](docs/BRIEF.md).
 
+## 0.1.3 (versionCode 5), 2026-12-07
+
+### Changed
+
+- **Long replies stream with less work.** A reply that arrives in pieces is drawn with less work on each
+  piece: only the paragraph that grew is drawn again, a code block is coloured only for what was added to
+  it, and the pass that finds file tags is skipped when the reply has none. What is shown does not change.
+
+### Fixed
+
+- After the app wakes on a push, it no longer keeps a second chat connection open beside the first.
+
+### Server and setup
+
+- karga-whisper returns the final text sooner after you stop talking: the take is decoded once after the
+  stop instead of twice, and a short take that came with the phone's language hint skips a detection pass
+  that could not change its answer. On the server it was measured on, a short phrase's final took 8 s and
+  takes 2 to 5 s; with the language hint its first words show at 3.4 s instead of 5 s. The same words come
+  back.
+- karga-core sends a dictation take on to a speech API without copying it first: a 15-minute take needs
+  30 MB of memory instead of 85 MB.
+- `karga setup` checks a Firebase key that arrived through the link, so the wizard no longer waits forever
+  on "Checking the key with Google…".
+
+The speech change needs the new karga-whisper. The app works with older servers.
+
 ## 0.1.2 (versionCode 4), 2026-12-03
 
 ### Changed
