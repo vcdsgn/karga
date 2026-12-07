@@ -6,7 +6,7 @@ Visual system, flows, architecture and wire contracts. Product decisions live in
 
 | File | What | Status |
 | --- | --- | --- |
-| Karga — Android client | `00 · Cover`, `01 · Foundations`, `02 · Components`, `03 · Flows` (F00–F35), Brand page | Approved (K22), implemented |
+| Karga — Android client | `00 · Cover`, `01 · Foundations`, `02 · Components`, `03 · Flows` (F00–F36), Brand page | Approved (K22), implemented |
 | Karga — terminal | `02 · Server onboarding` (18 flow rows), `03 · TUI components` (`80:134`) | Approved (K17), implemented |
 
 The Figma files are private and are not linked from the public repository; this section records what was approved and built from them. Only frames V has explicitly approved are specifications. Content in mocks (server names, models, IPs, QR payloads) is placeholder.
@@ -36,6 +36,8 @@ The Figma files are private and are not linked from the public repository; this 
 
 **Tables in a reply (K73):** as wide as the columns plus 16 dp gaps, starting at the text's left edge; every column starts at its left edge, numbers included (the body face's figures are tabular). Header in the body size, Medium, `text/primary`, over a 1 dp `border/default` rule; rows separated by 1 dp `border/subtle` hairlines, 8 dp above and below each row, the rules running the table's own width. A cell wraps only when the table would otherwise overflow, its prose columns (over 220 dp) first; a table still too wide pins its first column and scrolls the rest.
 
+**Pictures in a reply (Flow 36, F36.01–F36.10):** a picture the agent sends (anything the platform's decoder opens: png, jpeg, webp, gif's first frame, bmp, heic) shows as the picture itself, clipped to radius 14 and as wide as the content, 14 dp under the prose and 14 dp between pictures. Wide and square pictures fill the width; a tall one is 192 dp high at its own ratio, on the left. Until its bounds are known, and whenever it cannot show, the block keeps one footprint, 380 x 220 on `bg/sunken`, with a single centred caption: "Loading picture…"; "Couldn't download" with a ghost Retry 4 dp under it (a fetch that failed, a short file or a decode that failed: a tap fetches it again); or "Not available in this chat", with no button (this side cannot serve it, or the claim was refused). A path whose bytes are no picture keeps its file card. A tap opens the viewer: full screen on `bg/canvas`, following the theme; one picture per page, whole and centred at fit, turned by a swipe; the library's Page top bar with Back, and "n of N" when there is more than one picture. A double-tap zooms to 2x about the finger and back; a pinch runs from fit to 5x; a drag pans, never off the page. A tap on the picture hides the bar and the system bars together and lets the picture into the cutout; a tap brings them back. Back closes it from any state. Built as the frames show, and on four points the file does not settle, as written assumptions (karga-dev issue #8, A1–A4): the tap toggles immersive; a square picture fills the width; the reply's action row sits below the pictures; the pinch runs to 5x. Captures: `testdata/design/impl/F36`.
+
 **Flows:**
 
 | # | Flow | # | Flow |
@@ -58,6 +60,7 @@ The Figma files are private and are not linked from the public repository; this 
 | 30 | Notification setup and status | 31 | Read a long reply (Jump to latest) |
 | 32 | Recover a dictation take | 33 | Full-screen composer |
 | 34 | Read code and links in a reply | 35 | Switch models |
+| 36 | Pictures from the agent |  |  |
 
 **Motion:** organic and quiet. Things that respond to a person (a press, the voice) use springs; things that wait (thinking, transcribing) breathe on slow sine curves, never linear blinks or spinners alone. Motion never delays input, never loops faster than once a second, and every loop stops when its state ends. Android's "remove animations" setting turns it all off. Values live in `KargaMotion` (code) and are the source of truth:
 
