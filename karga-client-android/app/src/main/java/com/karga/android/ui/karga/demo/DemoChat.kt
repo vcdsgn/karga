@@ -1,6 +1,7 @@
 package com.karga.android.ui.karga.demo
 
 import com.karga.android.domain.MediaDelivery
+import com.karga.android.domain.MediaTags
 import com.karga.android.domain.SlashCommands
 import com.karga.android.net.MediaClaim
 import com.karga.android.net.SttSettings
@@ -23,11 +24,13 @@ import com.karga.android.ui.chat.TypedChatUpdate
 import com.karga.android.ui.karga.chat.KargaAttachKind
 import com.karga.android.ui.karga.chat.KargaLiveChat
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import java.io.File
 import java.io.IOException
@@ -57,9 +60,14 @@ internal object KargaDemoCopy {
 internal class DemoChat(
     scope: CoroutineScope,
     voice: SttController,
-    /** Where a fetched file would be cached. The demo never fetches, so it stays empty. */
+    /** Where its two pictures are cached once they are fetched. Emptied when the demo starts. */
     cacheDir: File,
 ) {
+    init {
+        // every launch starts again: nothing the last run cached stays, and the bay fails its first fetch again
+        File(cacheDir, DemoContent.DEMO_MEDIA_CACHE).deleteRecursively()
+    }
+
     private val _sheet = MutableStateFlow(false)
 
     /** True while the call-to-action sheet is to be over the chat. */
@@ -83,7 +91,7 @@ internal class DemoChat(
     /** The server's file relay, as far as the demo goes: a name and a size on sight, the sheet on a tap. */
     val media = MediaDelivery(
         gateway = DemoMediaGateway(ask),
-        cacheFile = { key -> File(File(cacheDir, "demo-media"), key) },
+        cacheFile = { key -> File(File(cacheDir, DemoContent.DEMO_MEDIA_CACHE), key) },
     )
 
     val live = KargaLiveChat(
@@ -262,20 +270,57 @@ internal class DemoChatController(
     }
 }
 
-/** The demo's file relay: it knows the two files the first conversation sends, and fetches nothing. */
+/**
+ * The demo's relay: it knows the two files and the two pictures the first conversation sends. The files fetch
+ * nothing (a tap opens the sheet, and the card says why); the pictures are drawn in the app, and the bay fails the
+ * first time it is fetched, as over a connection that dropped, so the demo shows a Retry that works. The work is done
+ * off the main thread, as the real client does it.
+ */
 internal class DemoMediaGateway(private val ask: () -> Unit) : MediaDelivery.Gateway {
+    private val chart by lazy { DemoPictures.temperatures() }
+    private val bay by lazy { DemoPictures.bay() }
+    private var bayFailures = 0
+
     override suspend fun claim(sessionId: String, path: String): MediaClaim = when (path) {
         DemoContent.REPORT_PDF -> claim("demo-pdf", "pdf", "application/pdf", 182_400L, "backup-report.pdf")
         DemoContent.DEMO_APK -> claim("demo-apk", "apk", "application/vnd.android.package-archive", 1_048_576L, "karga-demo-release-0a1b2c3d.apk")
+        DemoContent.TEMPERATURES_PNG -> picture(CHART, path) { chart }
+        DemoContent.BAY_PNG -> picture(BAY, path) { bay }
         else -> throw MediaDelivery.TerminalException("not_found")
     }
 
-    /** A tap on a card: the sheet, then "not available", which is what the card says afterwards. */
+    /** A tap on a card: the sheet, then "not available", which is what the card says afterwards. A picture is fetched. */
     override suspend fun download(mediaId: String, dest: File, onProgress: (Long) -> Unit) {
-        ask()
-        throw MediaDelivery.RouteMissingException(KargaDemoCopy.NOT_AVAILABLE)
+        val bytes = when (mediaId) {
+            CHART -> chart
+            BAY -> bay
+            else -> {
+                ask()
+                throw MediaDelivery.RouteMissingException(KargaDemoCopy.NOT_AVAILABLE)
+            }
+        }
+        withContext(Dispatchers.IO) {
+            // the folder was emptied when the demo started, and nothing else makes it
+            dest.parentFile?.mkdirs()
+            if (mediaId == BAY && bayFailures < 1) {
+                bayFailures++
+                throw IOException("media request failed (HTTP 502)")
+            }
+            dest.writeBytes(bytes)
+            onProgress(bytes.size.toLong())
+        }
     }
 
     private fun claim(id: String, kind: String, mime: String, size: Long, name: String) =
         MediaClaim(mediaId = id, kind = kind, mime = mime, size = size, name = name, voice = false)
+
+    /** A picture is drawn the first time it is asked for: that is work for the I/O thread too. */
+    private suspend fun picture(id: String, path: String, bytes: () -> ByteArray): MediaClaim = withContext(Dispatchers.IO) {
+        MediaClaim(mediaId = id, kind = "image", mime = "image/png", size = bytes().size.toLong(), name = MediaTags.label(path), voice = false)
+    }
+
+    private companion object {
+        const val CHART = "demo-temperatures"
+        const val BAY = "demo-bay"
+    }
 }

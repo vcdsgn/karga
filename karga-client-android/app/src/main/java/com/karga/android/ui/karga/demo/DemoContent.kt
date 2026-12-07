@@ -40,6 +40,13 @@ internal object DemoContent {
     const val REPORT_PDF = "/home/user/karga/backup-report.pdf"
     const val DEMO_APK = "/home/user/karga/karga-demo-release-0a1b2c3d.apk"
 
+    /** The two pictures the drive-health check sends back (Flow 36), drawn by [DemoPictures]: a chart, wide, and the bay, tall. */
+    const val TEMPERATURES_PNG = "/home/user/karga/drive-temperatures.png"
+    const val BAY_PNG = "/home/user/karga/drive-bay.png"
+
+    /** The folder, under the app's cache, that the demo's pictures are fetched into. */
+    const val DEMO_MEDIA_CACHE = "demo-media"
+
     val usage = ContextUsage(model = MODEL, used = 171_500L, max = 200_000L, percent = 86, compressions = 2)
 
     /** What the first conversation's older turns were compressed to, before this chat was reopened. */
@@ -131,7 +138,10 @@ internal object DemoContent {
         TypedChatTurn(
             prompt = "Can you check the drive health too?",
             attachments = listOf(KargaAttachment("smartctl.txt", "12 KB", KargaAttachKind.File, KargaAttachState.Ready)),
-            reply = "All four drives report **PASSED**. Drive 3 runs two degrees warmer than the others, still inside its range.",
+            reply = "All four drives report **PASSED**. Drive 3 runs two degrees warmer than the others, still inside its range.\n\n" +
+                "Their highs over the week, and the bay as it stands:\n\n" +
+                // neighbouring lines, the way Hermes appends several files at once
+                "MEDIA:$TEMPERATURES_PNG\nMEDIA:$BAY_PNG",
             steers = listOf("and the temperatures"),
             timeline = listOf(TurnMark(at = 37, steer = 1)),
             notices = listOf("💾 Self-improvement review: noted the UPS battery threshold for future checks."),

@@ -5,10 +5,18 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.getBoundsInRoot
+import androidx.activity.ComponentDialog
+import androidx.compose.ui.test.SemanticsNodeInteractionCollection
+import androidx.compose.ui.test.assertHeightIsEqualTo
+import androidx.compose.ui.test.assertWidthIsEqualTo
+import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasScrollAction
+import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onFirst
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onLast
 import androidx.compose.ui.test.onNodeWithText
@@ -20,7 +28,10 @@ import com.karga.android.debug.FrameHostActivity
 import com.karga.android.stt.SttController
 import com.karga.android.ui.karga.KargaWelcomeCopy
 import com.karga.android.ui.karga.KargaWelcomeScreen
+import com.karga.android.ui.karga.chat.KARGA_PICTURE_TAG
+import com.karga.android.ui.karga.chat.KARGA_VIEWER_TAG
 import com.karga.android.ui.karga.chat.KargaChatRoute
+import com.karga.android.ui.karga.chat.KargaPictureCopy
 import com.karga.android.ui.onboarding.OnboardingFlow
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -36,7 +47,10 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import androidx.compose.ui.unit.dp
+import java.io.File
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowDialog
 
 /**
  * K58, on screen: "Try Demo" only where it is offered; the call-to-action sheet's copy and its two ways out; and the
@@ -78,7 +92,10 @@ class KargaDemoUiTest {
         // the disk conversation is waiting, which holds the real chat: nothing runs in the demo, so another opens over it
         compose.onNodeWithContentDescription("Menu").performClick()
         compose.onNodeWithText("Nightly NAS backup").performClick()
-        compose.waitUntil(10_000) { compose.onAllNodesWithText("Why did last night's NAS backup fail?").fetchSemanticsNodes().isNotEmpty() }
+        // the conversation is taller than a screen (it sends pictures now): its first exchange is scrolled to
+        compose.waitUntil(10_000) { compose.onAllNodes(hasScrollAction()).fetchSemanticsNodes().isNotEmpty() }
+        compose.onNode(hasScrollAction()).performScrollToNode(hasText("Why did last night's NAS backup fail?"))
+        compose.onNodeWithText("Why did last night's NAS backup fail?").assertIsDisplayed()
         compose.onAllNodesWithText("Approval needed").assertCountEquals(0)
         compose.onAllNodesWithText("Docker's build cache takes 41 GB. I'll prune everything older than 30 days.").assertCountEquals(0)
         // and the banners on screen are this conversation's
@@ -294,5 +311,73 @@ class KargaDemoUiTest {
         compose.waitForIdle()
         compose.onNodeWithText("Approval needed").assertIsDisplayed()
         assertFalse("the card is still waiting", demo.sheet.value)
+    }
+
+    // ── pictures from the agent (Flow 36) ─────────────────────────────────────────────────────────────────────
+
+    /** The reply's pictures as drawn: the decoded ones take a tap. */
+    private fun shownPictures(): SemanticsNodeInteractionCollection = compose.onAllNodes(hasTestTag(KARGA_PICTURE_TAG) and hasClickAction())
+
+    private fun openDriveHealthReply() {
+        compose.onNode(hasScrollAction()).performScrollToNode(hasText("Can you check the drive health too?"))
+        // the chart arrives; the bay says it could not, and offers Retry
+        compose.waitUntil(15_000) { shownPictures().fetchSemanticsNodes().size == 1 && compose.onAllNodesWithText(KargaPictureCopy.FAILED).fetchSemanticsNodes().isNotEmpty() }
+    }
+
+    @Test
+    fun `the demo keeps nothing - what its last run cached is gone when it starts again`() {
+        val left = File(temp.root, "demo-media/last-run").apply {
+            parentFile!!.mkdirs()
+            writeText("last run")
+        }
+        assertTrue(left.exists())
+        DemoChat(scope, voice(), temp.root)
+        assertFalse("every launch starts again", left.exists())
+    }
+
+    // a picture is decoded by the platform's own decoder, which Robolectric runs in its native graphics mode alone
+    @org.robolectric.annotation.GraphicsMode(org.robolectric.annotation.GraphicsMode.Mode.NATIVE)
+    @Test
+    fun `a reply in the demo sends two pictures - the chart shows, the bay fails once and Retry loads it`() {
+        showChat()
+        waitUntilChatIsUp()
+        openDriveHealthReply()
+        // F36.02: the chart fills the column at its own ratio, 380 x 220
+        val chart = shownPictures().onFirst()
+        chart.assertWidthIsEqualTo(380.dp).assertHeightIsEqualTo(220.dp)
+        compose.onNodeWithText(KargaPictureCopy.RETRY).performClick()
+        // the second fetch brings the whole file, and the block goes from the caption through loading to the picture
+        compose.waitUntil(15_000) { shownPictures().fetchSemanticsNodes().size == 2 }
+        compose.onAllNodesWithText(KargaPictureCopy.FAILED).assertCountEquals(0)
+        // F36.06: the bay is tall, 120 x 192 on the left, 14 dp under the chart
+        val blocks = shownPictures().fetchSemanticsNodes().sortedBy { it.boundsInRoot.top }
+        assertEquals("both pictures are drawn", 2, blocks.size)
+        assertEquals(14f, with(compose.density) { (blocks[1].boundsInRoot.top - blocks[0].boundsInRoot.bottom).toDp() }.value, 0.5f)
+        blocks[0].let { assertEquals(380f, with(compose.density) { it.size.width.toDp() }.value, 0.5f) }
+        blocks[1].let {
+            assertEquals(120f, with(compose.density) { it.size.width.toDp() }.value, 0.5f)
+            assertEquals(192f, with(compose.density) { it.size.height.toDp() }.value, 0.5f)
+        }
+        assertFalse("looking is free", demo.sheet.value)
+    }
+
+    @org.robolectric.annotation.GraphicsMode(org.robolectric.annotation.GraphicsMode.Mode.NATIVE)
+    @Test
+    fun `a tap on a demo picture opens the viewer over the chat, and Back returns to the chat`() {
+        showChat()
+        waitUntilChatIsUp()
+        openDriveHealthReply()
+        compose.onNodeWithText(KargaPictureCopy.RETRY).performClick()
+        compose.waitUntil(15_000) { shownPictures().fetchSemanticsNodes().size == 2 }
+        shownPictures().onFirst().performClick()
+        compose.onNodeWithTag(KARGA_VIEWER_TAG).assertIsDisplayed()
+        compose.onNodeWithText("1 of 2").assertIsDisplayed()
+        // the system's Back, on the dialog that has the focus
+        val dialog = ShadowDialog.getLatestDialog() as ComponentDialog
+        compose.runOnUiThread { dialog.onBackPressedDispatcher.onBackPressed() }
+        compose.onNodeWithTag(KARGA_VIEWER_TAG).assertDoesNotExist()
+        compose.waitForIdle()
+        assertEquals("the chat's two pictures are where they were", 2, shownPictures().fetchSemanticsNodes().size)
+        assertFalse("the sheet stays down", demo.sheet.value)
     }
 }

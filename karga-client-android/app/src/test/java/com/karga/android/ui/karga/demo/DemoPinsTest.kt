@@ -29,12 +29,13 @@ class DemoPinsTest {
     private val main = "src/main/java/com/karga/android/"
     private val demo by lazy { moduleFile(main + "ui/karga/demo/DemoChat.kt").readText() }
     private val content by lazy { moduleFile(main + "ui/karga/demo/DemoContent.kt").readText() }
+    private val pictures by lazy { moduleFile(main + "ui/karga/demo/DemoPictures.kt").readText() }
     private val activity by lazy { moduleFile(main + "MainActivity.kt").readText() }
     private val stage by lazy { moduleFile(main + "ui/karga/chat/KargaChatStage.kt").readText() }
 
     @Test
     fun `the demo lives in the shared code, so both builds have it and nothing differs between them`() {
-        for (name in listOf("DemoChat.kt", "DemoContent.kt", "KargaDemoSheet.kt")) {
+        for (name in listOf("DemoChat.kt", "DemoContent.kt", "DemoPictures.kt", "KargaDemoSheet.kt")) {
             val inMain = File(moduleFile(main + "ui/karga/demo/$name").path)
             assertTrue("$name is under src/main", inMain.path.contains("/src/main/"))
         }
@@ -62,11 +63,19 @@ class DemoPinsTest {
         val refusal = demo.indexOf("addInterceptor { throw IOException(KargaDemoCopy.OFFLINE) }", build)
         assertTrue("the client it builds refuses every call", refusal > build && refusal - build < 200)
         assertTrue("speech is not set up, so its probe returns before any call", demo.contains("settings = { SttSettings() }"))
-        for (text in listOf(demo, content)) {
+        for (text in listOf(demo, content, pictures)) {
             for (needle in listOf("GatewayClient", "GatewayTransport", "OkHttpTransport", "java.net.", "Socket", "Retrofit", "NotificationsHttp", "MediaClient")) {
                 assertFalse("the demo names no network class: $needle", text.contains(needle))
             }
         }
+    }
+
+    @Test
+    fun `the demo's pictures are drawn in the app, and what they cache does not outlive the launch`() {
+        assertFalse("no build flag in the pictures", pictures.contains("BuildConfig"))
+        assertTrue("drawn here, on a canvas: nothing is downloaded", pictures.contains("android.graphics.Canvas") && pictures.contains("Bitmap.CompressFormat.PNG"))
+        assertTrue("the demo empties its media cache when it starts", demo.contains("deleteRecursively()"))
+        assertTrue("the gateway does its work off the main thread, as the real client does", demo.contains("withContext(Dispatchers.IO)"))
     }
 
     @Test
