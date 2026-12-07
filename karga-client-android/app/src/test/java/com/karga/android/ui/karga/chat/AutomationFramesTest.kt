@@ -231,7 +231,8 @@ class AutomationFramesTest {
         compose.onNodeWithText("Task").assertIsDisplayed()
         compose.onNodeWithText("Disk check").assertIsDisplayed()
         compose.onNodeWithText("Server settings").assertIsDisplayed()
-        compose.onNodeWithText("Uses Hermes defaults for repeat count, context and delivery.").assertIsDisplayed()
+        // V, 2026-12-07: delivery is named by the app, not left to a Hermes default
+        compose.onNodeWithText("Uses Hermes defaults for repeat count and context. Results are delivered here.").assertIsDisplayed()
         compose.onNodeWithText("Save automation").assertIsEnabled()
         save("F22.09-review")
     }

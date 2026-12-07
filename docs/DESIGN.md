@@ -75,6 +75,8 @@ The Figma files are private and are not linked from the public repository; this 
 
 Copy reuses Hermes Desktop strings where they exist ("Approval needed", "Run", "Reject", "Allow this session", "Always allow…", "Skip", "Confirm and continue").
 
+**Automations (V 2026-12-07):** a job created in the app reports into the app: `cron.manage add` names Hermes' `deliver: bot-chat`, the server's own Bot Chat, which is the cron channel (without it Hermes defaults the job to `local`, saved and delivered nowhere). F22.09's server-settings line therefore reads "Uses Hermes defaults for repeat count and context. Results are delivered here." in place of the frame's "…repeat count, context and delivery.", and F22.02's "Delivers to: This app" is shown for a job whose every target is bare `bot-chat`; any other target is shown as Hermes stores it.
+
 **Brand (K46, K47):** the crow. Launcher and Play Store icons are always the Light app icon. Everything else follows the theme; the mark uses `text/primary` and `bg/canvas`. Sources are the Figma exports in `karga-client-android/brand/`; `tools/gen_karga_brand.py` generates every asset. Never redraw by hand.
 
 ## 4. Server terminal (TUI)

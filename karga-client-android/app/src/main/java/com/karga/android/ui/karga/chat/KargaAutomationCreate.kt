@@ -94,7 +94,12 @@ internal object KargaCreateCopy {
     const val TASK = "Task"
     const val SERVER_SETTINGS = "Server settings"
     const val SERVER_SETTINGS_STORE = "Automation store: server default."
-    const val SERVER_SETTINGS_DEFAULTS = "Uses Hermes defaults for repeat count, context and delivery."
+    /**
+     * V, 2026-12-07, in place of the frame's "…repeat count, context and delivery.": delivery is no longer a Hermes
+     * default here. The app names the target (`GatewayChatPort.createAutomation`, the server's own Bot Chat, which
+     * is the app's cron channel); without it Hermes would default the job to `local`, saved and delivered nowhere.
+     */
+    const val SERVER_SETTINGS_DEFAULTS = "Uses Hermes defaults for repeat count and context. Results are delivered here."
     const val SAVE = "Save automation"
     // F22.10 · the schedule Hermes refused
     const val REVIEW_UNPARSABLE = "Hermes couldn’t verify this schedule. Edit it before saving."
