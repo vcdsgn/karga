@@ -30,11 +30,13 @@ import com.karga.android.theme.KargaTokenColors
 import com.karga.android.theme.KargaTokenSpace
 import com.karga.android.theme.KargaTokenType
 
-enum class KargaButtonKind { Primary, Secondary }
+enum class KargaButtonKind { Primary, Secondary, Ghost }
 
 /**
  * The approved pill button (Figma `Button`, 52 dp, radius/full). Primary is the inverse
- * fill; Secondary is text only. Stretches to the width its parent gives it.
+ * fill; Secondary is text only. Ghost (Figma `Button`, Style=Ghost) is the label alone: no
+ * fill and no stroke, so whatever is behind it shows through (F36.09 / download-failed, under
+ * the "Couldn't download" line). Stretches to the width its parent gives it.
  */
 @Composable
 fun KargaButton(
@@ -47,8 +49,18 @@ fun KargaButton(
     /** False lets the pill wrap its label (with the width [modifier] asks for), for a row of answers at the end of a card (K72). */
     fillWidth: Boolean = true,
 ) {
-    val fill = if (kind == KargaButtonKind.Primary) KargaTokenColors.bgInverse else Color.Transparent
-    val labelColor = if (kind == KargaButtonKind.Primary) KargaTokenColors.textInverse else KargaTokenColors.textPrimary
+    // the library's Secondary is a sunken pill with a border (Figma 25:29); the app has always drawn it text only,
+    // and its screens were approved like that. Ghost (25:44) is bare by definition, and is the one F36.09 draws.
+    val fill = when (kind) {
+        KargaButtonKind.Primary -> KargaTokenColors.bgInverse
+        KargaButtonKind.Secondary -> Color.Transparent
+        KargaButtonKind.Ghost -> Color.Transparent
+    }
+    val labelColor = when (kind) {
+        KargaButtonKind.Primary -> KargaTokenColors.textInverse
+        KargaButtonKind.Secondary -> KargaTokenColors.textPrimary
+        KargaButtonKind.Ghost -> KargaTokenColors.textPrimary
+    }
     val press = androidx.compose.runtime.remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
     Row(
         modifier
