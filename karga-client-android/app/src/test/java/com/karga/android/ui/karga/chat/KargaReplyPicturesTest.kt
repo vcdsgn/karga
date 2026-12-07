@@ -111,6 +111,9 @@ class KargaReplyPicturesTest {
         served = emptyMap()
     }
 
+    @org.junit.Before
+    fun warmThePlatformDecoder() = PictureFixtures.warmPlatformDecoder()
+
     @Test
     fun `a picture and a PDF keep the order of the tags - picture first, then the card, 14 dp apart`() {
         serve(wide to PictureFixtures.wide(), pdf to ByteArray(182_400) { 0x25 })

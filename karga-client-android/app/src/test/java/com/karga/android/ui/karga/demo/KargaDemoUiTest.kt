@@ -73,6 +73,8 @@ class KargaDemoUiTest {
 
     @Before
     fun setUp() {
+        // a suite that shows pictures warms the platform's decoder first (PictureFixtures.warmPlatformDecoder)
+        com.karga.android.ui.karga.chat.PictureFixtures.warmPlatformDecoder()
         demo = DemoChat(scope, voice(), temp.root)
         quits = 0
         pairedWith = null

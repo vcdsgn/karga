@@ -218,6 +218,9 @@ class KargaPictureViewerTest {
         compose.runOnUiThread { dialog.onBackPressedDispatcher.onBackPressed() }
     }
 
+    @org.junit.Before
+    fun warmThePlatformDecoder() = PictureFixtures.warmPlatformDecoder()
+
     @Test
     fun `one picture is shown at fit - it fills the width, centred under a bar with Back and no count`() {
         show()

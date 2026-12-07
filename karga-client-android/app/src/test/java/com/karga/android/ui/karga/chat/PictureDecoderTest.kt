@@ -40,6 +40,9 @@ class PictureDecoderTest {
     /** The chat's rule for a 412 dp phone at 3x: the column for a wide or square picture, 192 dp for a tall one. One instance: the keep knows a size by its target. */
     private val chat = PictureTargets.inline(columnPx = 1140, tallPx = 576)
 
+    @org.junit.Before
+    fun warmThePlatformDecoder() = PictureFixtures.warmPlatformDecoder()
+
     @Test
     fun `fitted keeps the ratio inside the box and never upscales`() {
         assertEquals(PictureBox(1140, 660), fitted(3800, 2200, PictureBox(1140, 1140)))

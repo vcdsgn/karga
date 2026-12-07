@@ -141,6 +141,9 @@ class KargaReceivedPictureTest {
 
     // ── the rule for the block's size (task 5, A2) ───────────────────────────────────────────────────────────────
 
+    @org.junit.Before
+    fun warmThePlatformDecoder() = PictureFixtures.warmPlatformDecoder()
+
     @Test
     fun `the size of a block follows the picture's ratio`() {
         // F36.01, F36.09, F36.10: until the bounds are known, 380 x 220
