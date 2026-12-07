@@ -181,7 +181,7 @@ internal fun rememberPictureState(
             value = PictureDecode.Failed("short file")
             return@produceState
         }
-        value = withContext(Dispatchers.IO) {
+        val decoded = withContext(Dispatchers.IO) {
             try {
                 decoder.decode(bytes, box, maxEdge)
             } catch (oom: OutOfMemoryError) {
@@ -190,6 +190,10 @@ internal fun rememberPictureState(
                 PictureDecode.Failed(fault.message ?: fault.javaClass.simpleName)
             }
         }
+        // decoded off the main thread, and handed over on it. This coroutine's context is the main one in the app,
+        // and an unconfined one in a test, which would otherwise carry the state write, and the recomposition it
+        // starts, on the I/O thread, where the view hierarchy may not be touched.
+        withContext(Dispatchers.Main.immediate) { value = decoded }
     }
     val retry: () -> Unit = {
         attempt++

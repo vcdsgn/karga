@@ -227,6 +227,29 @@ class KargaReplyPicturesTest {
     }
 
     @Test
+    fun `a decoded picture is handed to the composition on the main thread`() {
+        // Compose may be written to from any thread, but a write is what starts a recomposition, and in a test that
+        // starts where the write happens. A picture handed over on the I/O thread would recompose, and lay out,
+        // there, which the view hierarchy refuses (ViewRootImpl: "Only the original thread that created a view
+        // hierarchy can touch its views"). Without the hand-over on the main thread this fails in most runs, not
+        // all: a test scheduler that happens to hold work queued sends the continuation to the main thread instead.
+        val offMain = java.util.concurrent.CopyOnWriteArrayList<String>()
+        // the apply observer runs where the global snapshot is advanced, which is the thread that wrote
+        val writes = androidx.compose.runtime.snapshots.Snapshot.registerApplyObserver { _, _ ->
+            if (android.os.Looper.myLooper() != android.os.Looper.getMainLooper()) offMain += Thread.currentThread().name!!
+        }
+        try {
+            serve(wide to PictureFixtures.wide(), tall to PictureFixtures.tall())
+            show("The valley at sundown.\n\nMEDIA:$wide\nMEDIA:$tall")
+            awaitPictures()
+            compose.waitForIdle()
+        } finally {
+            writes.dispose()
+        }
+        assertTrue("no state of the composition is written from a worker thread, was: $offMain", offMain.isEmpty())
+    }
+
+    @Test
     fun `the reply decodes off the main thread`() {
         val threads = mutableListOf<Boolean>()
         val recording = PictureDecoder { file, target, maxEdge ->
