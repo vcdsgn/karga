@@ -1,0 +1,8 @@
+# Build output and per-user state of the Xcode project and the Swift package never enter the repository.
+.build/
+.swiftpm/
+DerivedData/
+xcuserdata/
+*.xcuserdatad/
+*.xcscmblueprint
+.DS_Store
