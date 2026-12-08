@@ -40,6 +40,8 @@ final class FakeGateway: @unchecked Sendable {
         var answersPings = true
         /// Answers the upgrade with a wrong accept key.
         var corruptAccept = false
+        /// Whether the gateway answers the JSON-RPC `ping`; `false` simulates a gateway that went silent.
+        var answersRpcPings = true
         /// The `result` of the `client.capabilities` reply.
         var capabilitiesResult = #"{"server_requests":["approval","clarify"],"canonical_clarify_batch":true}"#
 
@@ -205,6 +207,8 @@ final class FakeGateway: @unchecked Sendable {
         buffers[id] = nil
         upgraded.remove(id)
         partial[id] = nil
+        // an ObjectIdentifier is an address: a reconnect may land on the same one, and must get its hello
+        helloSent.remove(id)
     }
 
     private func receive(_ connection: NWConnection) {
@@ -432,7 +436,7 @@ extension FakeGateway {
         guard let json = JSONValue.parseLenient(text), let method = json["method"]?.stringValue else { return }
         let reply: JSONValue
         switch method {
-        case "ping":
+        case "ping" where script.answersRpcPings:
             reply = ["jsonrpc": "2.0", "id": json["id"] ?? .null, "result": ["pong": true]]
         case "client.capabilities":
             reply = ["jsonrpc": "2.0", "id": json["id"] ?? .null, "result": JSONValue.parseLenient(script.capabilitiesResult) ?? [:]]
