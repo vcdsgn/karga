@@ -112,6 +112,18 @@ public enum JSONValue: Sendable, Hashable {
         }
     }
 
+    /// The text of a primitive, the way Android's `jsonPrimitive.content` reads it: a string is itself, a
+    /// number and a boolean are their text. `nil` for `null`, an object and an array.
+    public var primitiveContent: String? {
+        switch self {
+        case .string(let text): text
+        case .int(let value): "\(value)"
+        case .double(let value): "\(value)"
+        case .bool(let value): value ? "true" : "false"
+        case .null, .object, .array: nil
+        }
+    }
+
     public var isNull: Bool { if case .null = self { return true }; return false }
     public var boolValue: Bool? { if case .bool(let value) = self { return value }; return nil }
     public var intValue: Int64? {
@@ -180,7 +192,8 @@ extension JSONValue: Codable {
 }
 
 extension JSONValue: ExpressibleByNilLiteral, ExpressibleByBooleanLiteral, ExpressibleByIntegerLiteral,
-    ExpressibleByFloatLiteral, ExpressibleByStringLiteral, ExpressibleByArrayLiteral, ExpressibleByDictionaryLiteral {
+    ExpressibleByFloatLiteral, ExpressibleByStringLiteral, ExpressibleByStringInterpolation, ExpressibleByArrayLiteral,
+    ExpressibleByDictionaryLiteral {
     public init(nilLiteral: ()) { self = .null }
     public init(booleanLiteral value: Bool) { self = .bool(value) }
     public init(integerLiteral value: Int64) { self = .int(value) }
