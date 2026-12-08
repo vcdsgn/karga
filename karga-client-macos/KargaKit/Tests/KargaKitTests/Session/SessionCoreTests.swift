@@ -25,6 +25,7 @@ final class SessionScript: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         calls.append(method)
+        lastParamsValue[method] = params
         switch method {
         case GatewayMethods.sessionMostRecent:
             return mostRecent
@@ -42,6 +43,8 @@ final class SessionScript: @unchecked Sendable {
             return result
         case GatewayMethods.promptSubmit:
             return submit
+        case GatewayMethods.sessionInterrupt:
+            return ["interrupted": true]
         default:
             return nil
         }
@@ -61,11 +64,6 @@ final class SessionScript: @unchecked Sendable {
 
     private var lastParamsValue: [String: JSONValue] = [:]
 
-    func record(_ method: String, _ params: JSONValue) {
-        lock.lock()
-        lastParamsValue[method] = params
-        lock.unlock()
-    }
 }
 
 /// The session core against the in-process fake gateway: spec §4.1 (open), §4.4 (reconcile: replay gap,
@@ -82,10 +80,7 @@ struct SessionCoreTests {
     private func makeGateway(_ script: SessionScript) -> FakeGateway {
         let gateway = FakeGateway()
         gateway.script.hello = [.text(ready(script.epoch))]
-        gateway.script.rpcHandler = { [script] method, params in
-            script.record(method, params)
-            return script.handler(method, params)
-        }
+        gateway.script.rpcHandler = { [script] method, params in script.handler(method, params) }
         return gateway
     }
 

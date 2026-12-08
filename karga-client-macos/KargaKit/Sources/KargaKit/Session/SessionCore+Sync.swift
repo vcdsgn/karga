@@ -56,7 +56,7 @@ extension SessionCore {
             if state.phase == .live || everConnected, state.phase != .cached {
                 state.phase = .resuming
             }
-            if case .connecting = status.state, let detail = status.detail, everConnected {
+            if case .connecting = status.state, let detail = status.detail {
                 state.lastError = detail
             }
             publish(persist: false)
@@ -230,5 +230,39 @@ extension SessionCore {
         if outcome == .needsTranscript {
             await refetch()
         }
+    }
+}
+
+// MARK: - for the window
+
+extension SessionCore {
+    /// The Karga chats on this identity, newest first (the listing cannot filter by source; M0).
+    public func listChats() async -> [SessionListRow] {
+        guard let result = try? await owner.call(GatewayMethods.sessionList, params: JSONValue.encoding(SessionListParams(limit: config.listLimit)), timeout: config.rpcTimeout),
+              let list = result.decodingLenient(as: SessionListResult.self) else { return [] }
+        return list.kargaChats
+    }
+
+    /// Another chat in the window: the transcript resets, the session resumes, the gap replays.
+    public func select(_ sessionId: String) async {
+        guard sessionId != state.sessionId else { return }
+        state.sessionId = sessionId
+        state.title = nil
+        state.transcript = Transcript()
+        state.info = nil
+        state.openRequests = []
+        state.latestSeq = nil
+        state.continueTitle = nil
+        publish(persist: false)
+        guard case .connected = await owner.currentState else { return }
+        syncing = true
+        defer { syncing = false }
+        await sync(first: false)
+    }
+
+    /// Stops the running turn (the composer's stop button).
+    public func interrupt() async throws {
+        guard let sessionId = state.sessionId else { throw ConnectionOwner.OwnerError.notConnected }
+        _ = try await owner.call(GatewayMethods.sessionInterrupt, params: JSONValue.encoding(SessionInterruptParams(sessionId: sessionId)), timeout: config.rpcTimeout)
     }
 }

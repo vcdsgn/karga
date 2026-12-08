@@ -44,6 +44,8 @@ final class FakeGateway: @unchecked Sendable {
         var answersRpcPings = true
         /// Answers the other calls: the result for `(method, params)`, or `nil` to stay silent.
         var rpcHandler: (@Sendable (String, JSONValue) -> JSONValue?)?
+        /// The answer to `POST /v1/pair`: status and body, or `nil` for 404.
+        var pairResponse: (status: Int, body: String)?
         /// The `result` of the `client.capabilities` reply.
         var capabilitiesResult = #"{"server_requests":["approval","clarify"],"canonical_clarify_batch":true}"#
 
@@ -268,6 +270,12 @@ extension FakeGateway {
             queue.asyncAfter(deadline: .now() + delay) { [weak self] in
                 guard let self, self.connections[id] != nil else { return }
                 self.respond(connection, status: self.script.challengeStatus, contentType: "application/json", body: self.script.challengeBody)
+            }
+        } else if request.path.hasPrefix("/v1/pair") {
+            if let answer = script.pairResponse {
+                respond(connection, status: answer.status, contentType: "application/json", body: answer.body)
+            } else {
+                respond(connection, status: 404, contentType: "text/plain", body: "not found")
             }
         } else if request.path.hasPrefix("/ws") {
             if let status = script.upgradeStatus {

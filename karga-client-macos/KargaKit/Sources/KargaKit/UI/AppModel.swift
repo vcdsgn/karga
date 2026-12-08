@@ -1,0 +1,251 @@
+import Combine
+import Foundation
+import Observation
+
+/// What the window shows, as one object: the paired identity, the connection, the session core's state, the
+/// chat list, and the composer's draft. Lives in the package so its logic is tested without a screen; the app
+/// target holds only views.
+@MainActor
+@Observable
+public final class AppModel {
+    public enum PairingState: Hashable, Sendable {
+        case unknown
+        case unpaired
+        case pairing
+        case paired(ServerAddress)
+        case failed(String)
+    }
+
+    public private(set) var state = SessionState()
+    /// Every state in order, for the app's notifications and for tests; `state` is the latest.
+    public nonisolated let stateChanges: AsyncStream<SessionState>
+    private let stateContinuation: AsyncStream<SessionState>.Continuation
+    public private(set) var chats: [SessionListRow] = []
+    public private(set) var pairing: PairingState = .unknown
+    public private(set) var fingerprint: String?
+    public var draft = "" {
+        didSet { reportUI() }
+    }
+    public var readingHistory = false {
+        didSet { reportUI() }
+    }
+
+    public let appName: String
+    public let profile: String
+    private let identityFactory: @Sendable (ServerAddress) -> any IdentityStore
+    private let defaults: UserDefaults
+    private let cacheRoot: URL?
+    private let serverOverride: ServerAddress?
+    private let fetcher: any ChallengeFetcher
+    private var core: SessionCore?
+    private var owner: ConnectionOwner?
+    private var watchers: SystemWatchers?
+    private var observation: Task<Void, Never>?
+
+    /// - Parameters:
+    ///   - appName: the Application Support folder name (`Karga Dev` or `Karga`), so identities never share a cache
+    ///   - identityFactory: the seed store for a server (the keychain, one item per bundle ID and server)
+    ///   - defaults: where the paired server is remembered (the standard defaults are per bundle ID)
+    ///   - cacheRoot: `nil` for the default location; a temporary folder in tests and under `KARGA_DEV_IDENTITY`
+    ///   - serverOverride: a development server that replaces the remembered one (KARGA_DEV_SERVER)
+    public init(appName: String, profile: String = "default", identityFactory: @escaping @Sendable (ServerAddress) -> any IdentityStore,
+                defaults: UserDefaults, cacheRoot: URL? = nil, serverOverride: ServerAddress? = nil, fetcher: any ChallengeFetcher = URLSessionChallengeFetcher()) {
+        self.appName = appName
+        self.profile = profile
+        self.identityFactory = identityFactory
+        self.defaults = defaults
+        self.cacheRoot = cacheRoot
+        self.serverOverride = serverOverride
+        self.fetcher = fetcher
+        let (stream, continuation) = AsyncStream.makeStream(of: SessionState.self, bufferingPolicy: .bufferingNewest(64))
+        stateChanges = stream
+        stateContinuation = continuation
+    }
+
+    public var serverLabel: String? {
+        guard case .paired(let server) = pairing else { return nil }
+        return "\(server.host):\(server.port)"
+    }
+
+    public var canSend: Bool {
+        state.isLive && !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    public var isStreaming: Bool {
+        state.transcript.inflight != nil
+    }
+
+    // MARK: lifecycle
+
+    /// The remembered identity, or the pairing prompt.
+    public func start() async {
+        guard core == nil else { return }
+        guard let server = rememberedServer() else {
+            pairing = .unpaired
+            return
+        }
+        let identity = identityFactory(server)
+        guard let seed = try? identity.loadSeed(), let key = try? SoftwareDeviceKey(rawRepresentation: seed) else {
+            pairing = .unpaired
+            return
+        }
+        pairing = .paired(server)
+        await connect(to: server, key: key)
+    }
+
+    /// Joins with a `karga-pair://` code: a fresh device key signs the join, and the seed is kept for that server.
+    public func pair(code: String) async {
+        pairing = .pairing
+        do {
+            let offer = try PairingURI.parse(code)
+            let server = ServerAddress(host: offer.host, port: offer.port)
+            let key = SoftwareDeviceKey()
+            switch await PairingClient().join(offer: offer, signer: key) {
+            case .paired(let printed):
+                try identityFactory(server).saveSeed(key.rawRepresentation)
+                remember(server)
+                fingerprint = printed
+                pairing = .paired(server)
+                await connect(to: server, key: key)
+            case .refused(let refusal):
+                pairing = .failed(PairingResult.refused(refusal).userMessage)
+            case .failed:
+                pairing = .failed("The server did not answer. Check the address and your connection.")
+            }
+        } catch let failure as PairingURIFailure {
+            pairing = .failed(failure.errorDescription ?? "Not a pairing code.")
+        } catch {
+            pairing = .failed("Pairing failed: \(error.localizedDescription)")
+        }
+    }
+
+    /// Forgets this device on this Mac: the seed goes, the cache stays where it is (never shared anyway).
+    public func unpair() async {
+        await tearDown()
+        if let server = rememberedServer() {
+            try? identityFactory(server).deleteSeed()
+            forget(server)
+        }
+        fingerprint = nil
+        state = SessionState()
+        chats = []
+        pairing = .unpaired
+    }
+
+    // MARK: actions
+
+    public func send(_ text: String) async {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, let core else { return }
+        draft = ""
+        await core.send(trimmed)
+    }
+
+    public func stop() async {
+        try? await core?.interrupt()
+    }
+
+    public func select(_ chat: SessionListRow) async {
+        await core?.select(chat.id)
+    }
+
+    public func refreshChats() async {
+        guard let core else { return }
+        let listed = await core.listChats()
+        if !listed.isEmpty {
+            chats = listed
+        }
+    }
+
+    public func resend(_ entryID: String) async {
+        await core?.resend(entryID)
+    }
+
+    public func dismiss(_ entryID: String) async {
+        await core?.dismiss(entryID)
+    }
+
+    public func checkAgain() async {
+        await core?.checkAgain()
+    }
+
+    public func setBackground(_ background: Bool) {
+        Task { await owner?.setBackground(background) }
+    }
+
+    // MARK: wiring
+
+    private func connect(to server: ServerAddress, key: SoftwareDeviceKey) async {
+        let fetcher = self.fetcher
+        let owner = ConnectionOwner(key: key, fetcher: fetcher, factory: { server in
+            WebSocketTransport(server: server, key: key, fetcher: fetcher)
+        })
+        let root = cacheRoot ?? (try? CacheLocation.defaultRoot(appName: appName, server: server, profile: profile))
+        let store: any SessionStore = root.map { FileSessionStore(root: $0) } ?? InMemorySessionStore()
+        let core = SessionCore(server: server, owner: owner, store: store)
+        self.owner = owner
+        self.core = core
+        let watchers = SystemWatchers(owner: owner)
+        watchers.start()
+        self.watchers = watchers
+        observe(core)
+        await core.open()
+    }
+
+    private func tearDown() async {
+        observation?.cancel()
+        observation = nil
+        watchers?.stop()
+        watchers = nil
+        if let core {
+            await core.close()
+        }
+        core = nil
+        owner = nil
+    }
+
+    private func observe(_ core: SessionCore) {
+        observation = Task { [weak self] in
+            var wasLive = false
+            for await state in core.states {
+                guard let self else { return }
+                self.state = state
+                self.stateContinuation.yield(state)
+                if state.phase == .live, !wasLive {
+                    await self.refreshChats()
+                }
+                wasLive = state.phase == .live
+            }
+        }
+    }
+
+    private func reportUI() {
+        guard let core else { return }
+        let draft = draft
+        let readingHistory = readingHistory
+        Task { await core.uiChanged(draft: draft, readingHistory: readingHistory) }
+    }
+
+    // MARK: the remembered server
+
+    private var hostKey: String { "karga.server.\(profile).host" }
+    private var portKey: String { "karga.server.\(profile).port" }
+
+    private func rememberedServer() -> ServerAddress? {
+        if let serverOverride {
+            return serverOverride
+        }
+        guard let host = defaults.string(forKey: hostKey), defaults.object(forKey: portKey) != nil else { return nil }
+        return ServerAddress(host: host, port: defaults.integer(forKey: portKey))
+    }
+
+    private func remember(_ server: ServerAddress) {
+        defaults.set(server.host, forKey: hostKey)
+        defaults.set(server.port, forKey: portKey)
+    }
+
+    private func forget(_ server: ServerAddress) {
+        defaults.removeObject(forKey: hostKey)
+        defaults.removeObject(forKey: portKey)
+    }
+}

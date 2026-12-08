@@ -1,14 +1,66 @@
 import XCTest
 
-/// M1.1: the Karga Dev app launches and opens one window. Later milestones drive the bare UI from here.
-///
-/// `swift test` in `KargaKit/` runs the package's unit and contract tests; this target is the device-level
-/// check that the app itself comes up (03-engineering-plan.md M1.1).
+/// The Karga Dev app at the window level (03-engineering-plan.md M1.1, M1.7). The live logic is proven in the
+/// package (`AppModelTests`); these run the app with `KARGA_DEV_IDENTITY=memory`, an identity and a cache
+/// that live for one launch, so nothing here touches the keychain or a server.
 final class KargaUITests: XCTestCase {
+    /// The chat fixture's device key seed (testdata/contracts, make_fixtures.py `seed()`), base64.
+    private static let fixtureSeed = "IKUQU9FMebVrxUsqHS8zonluIWt5/rizd/iL+N8GH1c="
+
+    private func launch(_ environment: [String: String]) -> XCUIApplication {
+        let app = XCUIApplication()
+        app.launchEnvironment = environment
+        app.launch()
+        return app
+    }
+
+    private func element(_ app: XCUIApplication, _ identifier: String) -> XCUIElement {
+        app.descendants(matching: .any).matching(identifier: identifier).firstMatch
+    }
+
     @MainActor
     func testLaunchOpensOneWindow() {
         let app = XCUIApplication()
         app.launch()
         XCTAssertTrue(app.windows.firstMatch.waitForExistence(timeout: 15), "no window after launch")
+    }
+
+    @MainActor
+    func testAnUnknownDeviceSeesThePairingPrompt() {
+        let app = launch(["KARGA_DEV_IDENTITY": "memory"])
+        XCTAssertTrue(app.windows.firstMatch.waitForExistence(timeout: 15), "no window after launch")
+        XCTAssertTrue(element(app, "karga.pairing").waitForExistence(timeout: 10), "no pairing prompt")
+        XCTAssertTrue(element(app, "karga.pairing.code").exists, "no code field")
+        XCTAssertTrue(element(app, "karga.pairing.submit").exists, "no pair button")
+        XCTAssertFalse(element(app, "karga.composer").exists, "nothing to compose before pairing")
+    }
+
+    @MainActor
+    func testACodeThatIsNotACodeSaysSo() {
+        let app = launch(["KARGA_DEV_IDENTITY": "memory"])
+        let code = element(app, "karga.pairing.code")
+        XCTAssertTrue(code.waitForExistence(timeout: 10), "no code field")
+        code.click()
+        code.typeText("not a code")
+        element(app, "karga.pairing.submit").click()
+        let failure = element(app, "karga.pairing.failure")
+        XCTAssertTrue(failure.waitForExistence(timeout: 10), "no failure message")
+        XCTAssertFalse(failure.label.isEmpty, "the failure is words")
+    }
+
+    @MainActor
+    func testAPairedDeviceShowsTheWindowAndSaysWhyItIsNotLive() {
+        let app = launch(["KARGA_DEV_IDENTITY": "memory", "KARGA_DEV_SEED": Self.fixtureSeed, "KARGA_DEV_SERVER": "127.0.0.1:9"])
+        let composer = element(app, "karga.composer")
+        XCTAssertTrue(composer.waitForExistence(timeout: 15), "no composer")
+        XCTAssertTrue(element(app, "karga.sidebar").exists, "no chat list")
+        XCTAssertTrue(element(app, "karga.transcript").exists, "no transcript")
+        XCTAssertTrue(element(app, "karga.server").exists, "the server is shown in the sidebar")
+        XCTAssertFalse(element(app, "karga.send").isEnabled, "nothing to send before the chat is live")
+        // nothing listens on the discard port: the status line says so in words, never colour alone
+        let status = element(app, "karga.status")
+        XCTAssertTrue(status.waitForExistence(timeout: 10), "no status line")
+        expectation(for: NSPredicate(format: "label CONTAINS[c] 'Connecting'"), evaluatedWith: status)
+        waitForExpectations(timeout: 30)
     }
 }
