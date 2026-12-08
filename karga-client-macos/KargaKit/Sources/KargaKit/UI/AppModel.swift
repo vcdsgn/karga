@@ -1,6 +1,6 @@
-import Combine
 import Foundation
 import Observation
+import OSLog
 
 /// What the window shows, as one object: the paired identity, the connection, the session core's state, the
 /// chat list, and the composer's draft. Lives in the package so its logic is tested without a screen; the app
@@ -32,6 +32,8 @@ public final class AppModel {
 
     public let appName: String
     public let profile: String
+    /// Phase changes and send states with their times, for the round trip's timings (M1.8): no text, ever.
+    private static let log = Logger(subsystem: Bundle.main.bundleIdentifier ?? "com.karga.macos", category: "karga.session")
     private let identityFactory: @Sendable (ServerAddress) -> any IdentityStore
     private let defaults: UserDefaults
     private let cacheRoot: URL?
@@ -41,6 +43,8 @@ public final class AppModel {
     private var owner: ConnectionOwner?
     private var watchers: SystemWatchers?
     private var observation: Task<Void, Never>?
+    private var openedAt: Date?
+    private var loggedSends: [String: DeliveryState] = [:]
 
     /// - Parameters:
     ///   - appName: the Application Support folder name (`Karga Dev` or `Karga`), so identities never share a cache
@@ -185,6 +189,8 @@ public final class AppModel {
         let core = SessionCore(server: server, owner: owner, store: store)
         self.owner = owner
         self.core = core
+        openedAt = Date()
+        loggedSends = [:]
         let watchers = SystemWatchers(owner: owner)
         watchers.start()
         self.watchers = watchers
@@ -207,8 +213,13 @@ public final class AppModel {
     private func observe(_ core: SessionCore) {
         observation = Task { [weak self] in
             var wasLive = false
+            var lastPhase: SessionState.Phase?
+            var lastEpoch: String?
             for await state in core.states {
                 guard let self else { return }
+                self.logTransitions(from: self.state, to: state, lastPhase: lastPhase, lastEpoch: lastEpoch)
+                lastPhase = state.phase
+                lastEpoch = state.epoch
                 self.state = state
                 self.stateContinuation.yield(state)
                 if state.phase == .live, !wasLive {
@@ -217,6 +228,33 @@ public final class AppModel {
                 wasLive = state.phase == .live
             }
         }
+    }
+
+    private func logTransitions(from previous: SessionState, to state: SessionState, lastPhase: SessionState.Phase?, lastEpoch: String?) {
+        let elapsed = Self.ms(since: openedAt)
+        if lastPhase != state.phase {
+            let from = lastPhase.map { String(describing: $0) } ?? "start"
+            let detail = state.lastError.map { " · " + $0 } ?? ""
+            let to = String(describing: state.phase)
+            Self.log.notice("\(elapsed, privacy: .public) ms phase \(from, privacy: .public) → \(to, privacy: .public)\(detail, privacy: .public)")
+        }
+        if let lastEpoch, lastEpoch != state.epoch {
+            Self.log.notice("\(elapsed, privacy: .public) ms epoch changed")
+        }
+        for entry in state.outbox {
+            if loggedSends[entry.id] != entry.state {
+                loggedSends[entry.id] = entry.state
+                Self.log.notice("\(elapsed, privacy: .public) ms send \(entry.id.prefix(8), privacy: .public) \(entry.state.rawValue, privacy: .public) attempt \(entry.attempts, privacy: .public)")
+            }
+        }
+        if let rowId = state.transcript.rows.last?.rowId, rowId > (previous.transcript.maxConfirmedRowID ?? 0) {
+            Self.log.notice("\(elapsed, privacy: .public) ms confirmed row \(rowId, privacy: .public) · \(state.transcript.rows.count, privacy: .public) rows")
+        }
+    }
+
+    private static func ms(since date: Date?) -> Int {
+        guard let date else { return 0 }
+        return Int(Date().timeIntervalSince(date) * 1000)
     }
 
     private func reportUI() {
