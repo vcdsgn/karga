@@ -43,6 +43,8 @@ public actor ConnectionOwner {
 
     public enum OwnerError: Error, Sendable, Hashable, LocalizedError {
         case notConnected
+        /// The socket went while the call was on the wire: whether the gateway received it is unknown.
+        case connectionLost
         case timeout
         case rpc(RpcError)
         case parked
@@ -50,6 +52,7 @@ public actor ConnectionOwner {
         public var errorDescription: String? {
             switch self {
             case .notConnected: "not connected"
+            case .connectionLost: "the connection was lost before the answer"
             case .timeout: "the gateway did not answer in time"
             case .rpc(let error): error.message
             case .parked: "the connection is parked"
@@ -264,7 +267,7 @@ public actor ConnectionOwner {
             readyTask?.cancel()
             readyTask = nil
             socketUp = false
-            failAllPending(OwnerError.notConnected)
+            failAllPending(OwnerError.connectionLost)
             _ = await connecting.value
             guard !Task.isCancelled, generation == mine else { return }
             switch verdict {
@@ -415,7 +418,7 @@ extension ConnectionOwner {
         readyTask?.cancel()
         readyTask = nil
         socketUp = false
-        failAllPending(OwnerError.notConnected)
+        failAllPending(OwnerError.connectionLost)
         if let transport {
             self.transport = nil
             await transport.disconnect()

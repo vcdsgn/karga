@@ -1,0 +1,189 @@
+import Foundation
+
+/// What the device shows and whether it may act, as one value the UI observes.
+public struct SessionState: Sendable, Hashable {
+    public enum Phase: Sendable, Hashable {
+        case idle
+        case opening
+        /// The last chat, from cache; actions disabled until the first sync.
+        case cached
+        case resuming
+        case live
+        case unavailable(String)
+    }
+
+    public var phase: Phase = .idle
+    public var sessionId: String?
+    public var title: String?
+    public var source: String?
+    public var transcript = Transcript()
+    public var info: SessionInfoPayload?
+    public var openRequests: [OpenRequestEntry] = []
+    /// The outbox as it stands: parked sends and the ones still to be decided.
+    public var outbox: [OutboxEntry] = []
+    /// Spec §4.1 step 3: a more recent Karga chat exists that this device did not switch to.
+    public var continueTitle: String?
+    public var epoch: String?
+    public var latestSeq: Int64?
+    public var lastError: String?
+    public var cachedAt: Date?
+
+    public init() {}
+
+    public var isLive: Bool {
+        phase == .live
+    }
+
+    public var actionsDisabled: Bool {
+        !isLive
+    }
+}
+
+/// The session core: spec §4.1 (open: cache, most recent Karga chat, resume, attach, replay, reconcile),
+/// §4.3 (sending with an absence-checked outbox) and §4.4 (reconcile by Hermes identity) over the connection
+/// owner. One chat at a time; the Mac's one window.
+public actor SessionCore {
+    public struct Config: Sendable, Hashable {
+        public var profile = "default"
+        public var listLimit: Int64 = 50
+        public var rpcTimeout: TimeInterval = 30
+        /// How far apart a send's local time and Hermes' row time may be and still be the same send.
+        public var attributionSkew: TimeInterval = 300
+        /// Deltas reach disk at most this often; everything else is written at once.
+        public var snapshotDebounce: TimeInterval = 2
+
+        public init() {}
+    }
+
+    public nonisolated let states: AsyncStream<SessionState>
+    private let continuation: AsyncStream<SessionState>.Continuation
+
+    public nonisolated let server: ServerAddress
+    nonisolated let owner: ConnectionOwner
+    nonisolated let store: any SessionStore
+    nonisolated let watermarks: any WatermarkStore
+    nonisolated let config: Config
+
+    var state = SessionState()
+    var outbox = Outbox()
+    var draft = ""
+    var readingHistory = false
+    private var opened = false
+    var everConnected = false
+    var syncing = false
+    var refetching = false
+    var loops: [Task<Void, Never>] = []
+    private var saveTask: Task<Void, Never>?
+
+    public init(server: ServerAddress, owner: ConnectionOwner, store: any SessionStore, watermarks: any WatermarkStore = InMemoryWatermarks(), config: Config = Config()) {
+        let (stream, continuation) = AsyncStream.makeStream(of: SessionState.self, bufferingPolicy: .bufferingNewest(1))
+        states = stream
+        self.continuation = continuation
+        self.server = server
+        self.owner = owner
+        self.store = store
+        self.watermarks = watermarks
+        self.config = config
+    }
+
+    public var currentState: SessionState {
+        state
+    }
+
+    // MARK: lifecycle
+
+    /// Spec §4.1: the cached chat at once, then the most recent Karga chat, resume, replay, reconcile.
+    public func open() async {
+        guard !opened else { return }
+        opened = true
+        state.phase = .opening
+        publish(persist: false)
+        if let snapshot = try? await store.loadSnapshot() {
+            adopt(snapshot)
+        }
+        outbox = (try? await store.loadOutbox()) ?? Outbox()
+        state.outbox = outbox.entries
+        publish(persist: false)
+        startLoops()
+        _ = await owner.serve(server)
+    }
+
+    public func close() async {
+        for task in loops {
+            task.cancel()
+        }
+        loops.removeAll()
+        saveTask?.cancel()
+        await persist()
+        await owner.park()
+    }
+
+    // MARK: the UI's facts (spec §4.1 step 3: switch only with no draft and not reading history)
+
+    public func uiChanged(draft: String, readingHistory: Bool) async {
+        self.draft = draft
+        self.readingHistory = readingHistory
+    }
+
+    var maySwitch: Bool {
+        draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !readingHistory
+    }
+
+    // MARK: publishing and persistence
+
+    func publish(persist shouldPersist: Bool = true, immediate: Bool = true) {
+        continuation.yield(state)
+        guard shouldPersist else { return }
+        saveTask?.cancel()
+        let delay = immediate ? 0 : config.snapshotDebounce
+        saveTask = Task { [weak self] in
+            if delay > 0 {
+                try? await Task.sleep(for: .seconds(delay))
+            }
+            guard !Task.isCancelled else { return }
+            await self?.persist()
+        }
+    }
+
+    func persist() async {
+        guard let sessionId = state.sessionId else { return }
+        let snapshot = SessionSnapshot(sessionId: sessionId, title: state.title, source: state.source, transcript: state.transcript, info: state.info,
+                                      openRequests: state.openRequests, epoch: state.epoch, latestSeq: state.latestSeq)
+        try? await store.save(snapshot: snapshot)
+        try? await store.save(outbox: outbox)
+    }
+
+    func adopt(_ snapshot: SessionSnapshot) {
+        state.sessionId = snapshot.sessionId
+        state.title = snapshot.title
+        state.source = snapshot.source
+        state.transcript = snapshot.transcript
+        state.info = snapshot.info
+        state.openRequests = snapshot.openRequests
+        state.epoch = snapshot.epoch
+        state.latestSeq = snapshot.latestSeq
+        state.cachedAt = snapshot.savedAt
+        state.phase = .cached
+        Task { [weak self] in
+            await self?.seedWatermarks(from: snapshot)
+        }
+    }
+
+    private func seedWatermarks(from snapshot: SessionSnapshot) async {
+        let stored = await watermarks.snapshot()
+        if stored.epoch == nil, let epoch = snapshot.epoch {
+            await watermarks.setEpoch(epoch)
+        }
+        if stored.seq(for: snapshot.sessionId) == nil, let seq = snapshot.latestSeq {
+            await watermarks.setSeq(sessionId: snapshot.sessionId, seq: seq)
+        }
+    }
+
+    func fail(_ detail: String) {
+        state.lastError = detail
+        if !everConnected {
+            state.phase = .unavailable(detail)
+        }
+        publish(persist: false)
+    }
+}

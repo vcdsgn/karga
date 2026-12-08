@@ -42,6 +42,8 @@ final class FakeGateway: @unchecked Sendable {
         var corruptAccept = false
         /// Whether the gateway answers the JSON-RPC `ping`; `false` simulates a gateway that went silent.
         var answersRpcPings = true
+        /// Answers the other calls: the result for `(method, params)`, or `nil` to stay silent.
+        var rpcHandler: (@Sendable (String, JSONValue) -> JSONValue?)?
         /// The `result` of the `client.capabilities` reply.
         var capabilitiesResult = #"{"server_requests":["approval","clarify"],"canonical_clarify_batch":true}"#
 
@@ -77,6 +79,7 @@ final class FakeGateway: @unchecked Sendable {
     private var closeFramesValue = 0
     private var requestsValue: [HTTPRequest] = []
     private var clientFramesValue: [String] = []
+    private var sentFramesValue: [String] = []
 
     init(script: Script = Script()) {
         self.script = script
@@ -330,7 +333,15 @@ extension FakeGateway {
         }
     }
 
+    /// What the gateway wrote to its clients, in order (text frames as their text).
+    var sentFrames: [String] {
+        queue.sync { sentFramesValue }
+    }
+
     private func sendFrame(_ connection: NWConnection, opcode: UInt8, payload: Data, then: (@Sendable () -> Void)? = nil) {
+        if opcode == 0x1, let text = String(data: payload, encoding: .utf8) {
+            sentFramesValue.append("\(ObjectIdentifier(connection))-\(text.prefix(60))")
+        }
         var frame = Data([0x80 | opcode])
         let length = payload.count
         if length < 126 {
@@ -441,7 +452,8 @@ extension FakeGateway {
         case "client.capabilities":
             reply = ["jsonrpc": "2.0", "id": json["id"] ?? .null, "result": JSONValue.parseLenient(script.capabilitiesResult) ?? [:]]
         default:
-            return
+            guard let handler = script.rpcHandler, let result = handler(method, json["params"] ?? [:]) else { return }
+            reply = ["jsonrpc": "2.0", "id": json["id"] ?? .null, "result": result]
         }
         sendFrame(connection, opcode: 0x1, payload: Data(reply.text.utf8))
     }
