@@ -3,6 +3,21 @@
 What changed in each release of the Android app and the server, newest first. The version is the app's
 `versionName`, with its Play `versionCode`. Decisions are numbered as in [docs/BRIEF.md](docs/BRIEF.md).
 
+## 0.1.6 (versionCode 8), 2026-12-08
+
+### Added
+
+- **Pictures from the agent show as pictures.** When the agent sends a picture with a reply (PNG, JPEG,
+  WebP, GIF, BMP or HEIC), it shows in the reply, as wide as the text, and several pictures stand one under
+  the other. While a picture is still loading, or could not be downloaded, its place says so; one that
+  could not be downloaded offers Retry.
+- **A tap opens a picture full screen.** Swipe between the pictures of a reply. Double-tap or pinch to
+  zoom, drag to move around, and tap the picture to hide the bars and use the whole screen. Back returns
+  to the same reply.
+- **The demo sends pictures too,** so this can be tried without a server.
+
+No change on the server: pictures arrive over the route that already brings files.
+
 ## 0.1.5 (versionCode 7), 2026-12-07
 
 ### Fixed
