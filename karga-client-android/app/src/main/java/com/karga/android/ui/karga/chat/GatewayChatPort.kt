@@ -245,8 +245,10 @@ internal class GatewayChatPort(
                 } finally {
                     submitting = null
                 }
-                // M2.0: what the server did with the prompt says whose the turn that starts next is
-                ownStartsNext = result.status == PromptSubmitStatus.STREAMING
+                // M2.0: what the server did with the prompt says whose the turn that starts next is. Only while no
+                // start came before the answer: a start that beat the ack was decided by the rows (beginTurn), and the
+                // flag must not stay for another device's later turn
+                ownStartsNext = result.status == PromptSubmitStatus.STREAMING && runningTurnId == null
                 ownQueuedPrompt = text.takeIf { result.status == PromptSubmitStatus.QUEUED || result.status == PromptSubmitStatus.REDIRECTED }
                 ownFollowsRunning = result.status == PromptSubmitStatus.STEERED
                 keepPictures(result.userRowId, pictures)
@@ -329,7 +331,7 @@ internal class GatewayChatPort(
     @Volatile
     private var submitting: String? = null
 
-    /** An own prompt the server acknowledged as streaming: the turn that starts next is the phone's. */
+    /** An own prompt the server acknowledged as streaming: the turn that starts next is the phone's, and only the next one. */
     private var ownStartsNext = false
 
     /** An own prompt the server queued: the turn that starts once the running one ends may be the phone's. */
@@ -505,7 +507,8 @@ internal class GatewayChatPort(
                 if (!isOpenChat(event.frame.params.sessionId)) continue
                 val type = event.frame.params.type
                 if (index <= inRows && (type == GatewayEvents.MESSAGE_DELTA || type == GatewayEvents.MESSAGE_INTERIM)) continue
-                route(scope, client, event)
+                // not route(): holding is still on, and a held event must not be held again (it would never come out)
+                dispatch(scope, client, event)
             }
         } finally {
             holding = false
@@ -602,8 +605,10 @@ internal class GatewayChatPort(
         resetTurn()
         val id = turnId?.takeIf { it.isNotBlank() } ?: JOINED_TURN_ID
         runningTurnId = id
-        if (ownStartsNext) {
-            ownStartsNext = false
+        // taken here, at every start, and nowhere else: the flag never outlives the turn it names
+        val acknowledgedOwn = ownStartsNext
+        ownStartsNext = false
+        if (acknowledgedOwn) {
             ownRunning = true
             turnChannel?.send(TypedChatUpdate.TurnStarted(id, "", "", own = true))
             return
@@ -626,7 +631,14 @@ internal class GatewayChatPort(
             rowsFollowed = true
             rememberRuntime(resumed)
             val inflight = resumed?.inflight
-            ownRunning = candidate != null && isSamePrompt(inflight?.user, candidate)
+            // the rows name whose turn it is. Without an answer (the timeout, a socket that dropped) the prompt this
+            // phone is submitting is the only one that could have started the run before its ack, so the turn is its own;
+            // a queued prompt's turn is not guessed: another device's text in the phone's own row is the worse error
+            ownRunning = when {
+                candidate == null -> false
+                resumed == null -> submitting != null
+                else -> isSamePrompt(inflight?.user, candidate)
+            }
             val replySoFar = inflight?.assistant.orEmpty()
             if (ownRunning) {
                 turnChannel?.send(TypedChatUpdate.TurnStarted(id, candidate.orEmpty(), replySoFar, own = true))
@@ -674,6 +686,11 @@ internal class GatewayChatPort(
             held += event
             return
         }
+        dispatch(scope, client, event)
+    }
+
+    /// One event to the screen of its turn, readable or not: one frame the phone cannot read must not end the listening.
+    private suspend fun dispatch(scope: CoroutineScope, client: GatewayClient, event: GatewayFrame.Event) {
         try {
             routeEvent(scope, client, event)
         } catch (malformed: SerializationException) {
@@ -733,6 +750,8 @@ internal class GatewayChatPort(
                 }
                 if (ownFollowsRunning) turnChannel?.send(TypedChatUpdate.Complete)
                 if (ownRunning) ownQueuedPrompt = null
+                // a start always comes before its complete: a flag still set here names a turn that ran unseen
+                ownStartsNext = false
                 lastTurnOwn = ownRunning
                 ownRunning = false
                 ownFollowsRunning = false
@@ -1841,7 +1860,7 @@ internal class GatewayChatPort(
         /** The id the port gives a running turn it joined (M2.0): its real id came before the phone listened. */
         const val JOINED_TURN_ID = "joined"
 
-        /** How long a turn's first events wait for the server to say whose turn it is; then the phone's own is assumed. */
+        /** How long a turn's first events wait for the server to say whose turn it is; a prompt still on its way is then the phone's own. */
         const val JOIN_RESUME_MS = 8_000L
     }
 }

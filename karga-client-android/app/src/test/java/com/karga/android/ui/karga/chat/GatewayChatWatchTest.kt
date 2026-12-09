@@ -16,6 +16,7 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
@@ -396,6 +397,72 @@ class GatewayChatWatchTest {
         settle()
         assertEquals("no resume for a turn the server said it streams", 1, h.frames("session.resume").size)
         assertEquals(listOf(TypedChatUpdate.TurnStarted("t1", "", "", own = true), TypedChatUpdate.Delta("Hello")), own)
+        assertTrue(watched.isEmpty())
+    }
+
+    @Test
+    fun `a start that beats its ack is the phone's own by the rows, and the ack leaves nothing for the next start`() = wired { h ->
+        h.sessions.save(SessionStore.OwnSession(storedSessionId = "stored-1", runtimeSessionId = "rt-1"))
+        val (watched, _) = following(h)
+        h.answerLatest("session.resume", resumed(running = false))
+        runCurrent()
+
+        val own = mutableListOf<TypedChatUpdate>()
+        backgroundScope.launch { h.port.send("Hi").collect { own += it } }
+        runCurrent()
+        // the server starts the run before it answers the prompt (the M0 probe): the start comes first
+        h.transport.frame(start("rt-1", 1, "t1"))
+        settle()
+        assertEquals("decided by the rows: one resume, whose prompt runs", 2, h.frames("session.resume").size)
+        h.answerLatest("session.resume", resumed(running = true, "user" to "Hi", inflightUser = "Hi"))
+        runCurrent()
+        assertEquals(listOf(TypedChatUpdate.TurnStarted("t1", "Hi", "", own = true)), own)
+        // the ack comes after the start already ran: it names no turn, so it must not leave the flag standing
+        h.answerLatest("prompt.submit", """{"status":"streaming","user_row_id":5}""")
+        runCurrent()
+        h.transport.frame(complete("rt-1", 2))
+        settle()
+        assertEquals(TypedChatUpdate.Complete, own.last())
+
+        // another device's turn starts next: shown from its rows as another device's, never taken for the phone's own
+        h.transport.frame(start("rt-1", 3, "t2"))
+        h.transport.frame(delta("rt-1", 4, "t2", 0, "The Mac's reply"))
+        settle()
+        assertEquals("asked about, as any turn the phone did not start", 3, h.frames("session.resume").size)
+        h.answerLatest(
+            "session.resume",
+            resumed(running = true, "user" to "Hi", "assistant" to "Hello", "user" to "From the Mac", inflightUser = "From the Mac", inflightAssistant = "The Mac's reply"),
+        )
+        runCurrent()
+        assertEquals(listOf(TypedChatUpdate.TurnStarted("t2", "From the Mac", "The Mac's reply", own = false)), watched)
+        assertEquals("the phone's own send heard nothing of another device's turn", 2, own.size)
+    }
+
+    @Test
+    fun `a turn that starts while the phone's prompt is on its way is its own when the rows cannot be read`() = wired { h ->
+        h.sessions.save(SessionStore.OwnSession(storedSessionId = "stored-1", runtimeSessionId = "rt-1"))
+        val (watched, _) = following(h)
+        h.answerLatest("session.resume", resumed(running = false))
+        runCurrent()
+
+        val own = mutableListOf<TypedChatUpdate>()
+        backgroundScope.launch { h.port.send("Hi").collect { own += it } }
+        runCurrent()
+        // the start beats the ack, and the resume it asks for gets no answer (a socket that dropped)
+        h.transport.frame(start("rt-1", 1, "t1"))
+        h.transport.frame(delta("rt-1", 2, "t1", 0, "Hello"))
+        settle()
+        assertEquals(2, h.frames("session.resume").size)
+        advanceTimeBy(8_000L + 1)  // JOIN_RESUME_MS: the resume at the turn's start times out
+        settle()
+        // the prompt was on its way when the run started: nothing else could have started it
+        assertEquals(listOf(TypedChatUpdate.TurnStarted("t1", "Hi", "", own = true), TypedChatUpdate.Delta("Hello")), own)
+        assertTrue("the watcher was not given an empty turn of another device", watched.isEmpty())
+        h.answerLatest("prompt.submit", """{"status":"streaming","user_row_id":5}""")
+        runCurrent()
+        h.transport.frame(complete("rt-1", 3))
+        settle()
+        assertEquals(listOf(TypedChatUpdate.TurnStarted("t1", "Hi", "", own = true), TypedChatUpdate.Delta("Hello"), TypedChatUpdate.Complete), own)
         assertTrue(watched.isEmpty())
     }
 }
