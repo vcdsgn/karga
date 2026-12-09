@@ -15,6 +15,7 @@ import com.karga.android.contract.generated.StatusUpdatePayload
 import com.karga.android.contract.generated.ToolCompletePayload
 import com.karga.android.contract.generated.ToolStartPayload
 import kotlinx.serialization.Serializable
+import com.karga.android.contract.generated.PromptSubmitStatus
 import com.karga.android.contract.generated.SessionResumeParams
 import com.karga.android.contract.generated.SessionResumeResult
 import com.karga.android.contract.payloadAs
@@ -39,7 +40,8 @@ import com.karga.android.ui.chat.ModelChoices
 import com.karga.android.ui.chat.ModelSwitch
 import com.karga.android.ui.chat.SettingResult
 import com.karga.android.ui.chat.SteerResult
-import com.karga.android.ui.chat.transcriptTurns
+import com.karga.android.ui.chat.promptOf
+import com.karga.android.ui.chat.resumedTurns
 import com.karga.android.ui.chat.sentAttachments
 import com.karga.android.ui.chat.ChatBranchResult
 import com.karga.android.ui.chat.ChatRenameResult
@@ -59,12 +61,14 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
@@ -75,21 +79,26 @@ import kotlinx.coroutines.channels.ProducerScope
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
-import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.channelFlow
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import com.karga.android.contract.generated.ClarifyQuestion
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.channels.SendChannel
 
 /**
@@ -154,7 +163,18 @@ internal class GatewayChatPort(
             }
             // the reply's end may have been sent while no socket was attached: the transcript has it either way
             val running = resumed.running == true
-            chatResyncs.tryEmit(ChatResync(turnsOf(resumed, stored), running, askedAt))
+            openChat.value = stored
+            openRuntime = resumed.sessionId
+            if (running) runningTurnId = runningTurnId ?: JOINED_TURN_ID
+            chatResyncs.tryEmit(
+                ChatResync(
+                    turns = rowsOf(resumed, stored, runningTurnId ?: JOINED_TURN_ID),
+                    running = running,
+                    askedAt = askedAt,
+                    runningPrompt = resumed.inflight?.user?.let(::promptOf).takeIf { running },
+                    queuedPrompt = resumed.queued?.user?.let(::promptOf),
+                ),
+            )
             android.util.Log.i(TAG, "reconnect: chat re-attached running=$running messages=${resumed.messages.size}")
         } catch (cancelled: CancellationException) {
             throw cancelled
@@ -219,7 +239,16 @@ internal class GatewayChatPort(
             var jobs = subscribe(client, sessionId)
             // the pictures' thumbnails stay with the row the server gives this message, so a reopened chat shows them again
             suspend fun submit(id: String) {
-                val result = client.promptSubmit(id, text)
+                submitting = text
+                val result = try {
+                    client.promptSubmit(id, text)
+                } finally {
+                    submitting = null
+                }
+                // M2.0: what the server did with the prompt says whose the turn that starts next is
+                ownStartsNext = result.status == PromptSubmitStatus.STREAMING
+                ownQueuedPrompt = text.takeIf { result.status == PromptSubmitStatus.QUEUED || result.status == PromptSubmitStatus.REDIRECTED }
+                ownFollowsRunning = result.status == PromptSubmitStatus.STEERED
                 keepPictures(result.userRowId, pictures)
             }
             try {
@@ -229,6 +258,7 @@ internal class GatewayChatPort(
                 if (stale.code != STALE_SESSION) throw IOException(stale.message ?: "The prompt was not accepted.", stale)
                 // the server no longer knows this session (it restarted): open a new one and send once more
                 sessions.clear()
+                openChat.value = null
                 sessionId = sessionFor(client)
                 runningSession = sessionId
                 jobs = subscribe(client, sessionId)
@@ -248,93 +278,379 @@ internal class GatewayChatPort(
     }
 
     /**
-     * Listens for this session's deltas, completion and approvals. It starts before the prompt goes out, so the first
-     * delta or approval is not missed.
+     * Listens for this session's requests and, while the open chat has no watcher (M2.0), for its events. It starts
+     * before the prompt goes out, so the first delta or approval is not missed. While [watch] follows the chat, its one
+     * router covers every turn of the chat, the phone's own included, and these collectors stay out of its way.
      */
     private fun ProducerScope<TypedChatUpdate>.subscribe(client: GatewayClient, sessionId: String): List<Job> {
-        // a reconnect can resume the chat under a new runtime id (reattach moves runningSession to it): the turn's
-        // events and requests then arrive under that id, and the turn must still hear them
         fun isThisTurn(id: String?): Boolean = id != null && (id == sessionId || id == runningSession)
-        // when the reasoning started and whether its end was sent, so "Thought for Ns" is written once, when the reply begins
-        var reasoningStarted: Long? = null
-        var reasoningEnded = false
         val events = launch(start = CoroutineStart.UNDISPATCHED) {
-            client.events.filter { isThisTurn(it.frame.params.sessionId) }.collect { event ->
-                when (event.frame.params.type) {
-                    GatewayEvents.REASONING_DELTA -> {
-                        markEvent(token = false)
-                        if (reasoningStarted == null) reasoningStarted = System.currentTimeMillis()
-                        send(TypedChatUpdate.ReasoningDelta(event.payloadAs(ReasoningTextPayload.serializer()).text))
-                    }
-                    // thinking.delta is the CLI spinner line ("(｡•́︿•̀｡) pondering..."), not the model's reasoning.
-                    // Hermes Desktop keeps it out of the transcript (message-stream.ts); so does Karga. Before this,
-                    // it was appended to the reasoning, so "pondering..." showed as thought even with reasoning off.
-                    GatewayEvents.THINKING_DELTA -> Unit
-                    GatewayEvents.MESSAGE_DELTA -> {
-                        markEvent(token = true)
-                        val started = reasoningStarted
-                        if (started != null && !reasoningEnded) {
-                            reasoningEnded = true
-                            send(TypedChatUpdate.ReasoningFinished(maxOf(1L, (System.currentTimeMillis() - started) / 1000)))
-                        }
-                        send(TypedChatUpdate.Delta(Gateway.decodeMessageDelta(event).text))
-                    }
-                    GatewayEvents.TOOL_START -> markEvent(token = false).let {
-                        send(TypedChatUpdate.ToolStarted(toolCallFromStart(event.payloadAs(ToolStartPayload.serializer()))))
-                    }
-                    GatewayEvents.TOOL_COMPLETE -> {
-                        val done = event.payloadAs(ToolCompletePayload.serializer())
-                        send(TypedChatUpdate.ToolFinished(done.toolId, done.resultText))
-                    }
-                    GatewayEvents.MESSAGE_COMPLETE -> {
-                        logTurn()
-                        val done = event.payloadAs(MessageCompletePayload.serializer())
-                        val error = done.error
-                        if (error != null) close(IOException(error))
-                        else send(TypedChatUpdate.Complete)
-                    }
-                    // Hermes' background review summary: it follows the reply, so the listening goes on after Complete
-                    GatewayEvents.REVIEW_SUMMARY ->
-                        send(TypedChatUpdate.ReviewNotice(event.payloadAs(ReviewSummaryPayload.serializer()).text))
-                    // the goal's state lines ("↻ Continuing toward goal …", "✓ Goal achieved …") go to the goal banner (F20.04)
-                    GatewayEvents.STATUS_UPDATE ->
-                        event.payloadAs(StatusUpdatePayload.serializer()).takeIf { it.kind == GOAL_STATUS_KIND }?.let { goalStatusLines.tryEmit(it.text) }
-                    else -> Unit
-                }
-            }
+            client.events.filter { isThisTurn(it.frame.params.sessionId) }.collect { if (!routerRunning) route(this, client, it) }
         }
         val asks = launch(start = CoroutineStart.UNDISPATCHED) {
-            client.prompts.collect { prompt ->
-                if (prompt is AgentPrompt.Approval && isThisTurn(prompt.params.sessionId)) {
-                    approvals[prompt.srqId] = prompt
-                    send(
-                        TypedChatUpdate.ApprovalAsked(
-                            TurnApproval(
-                                requestId = prompt.srqId,
-                                command = prompt.params.command,
-                                reason = prompt.params.description,
-                                allowSession = prompt.params.allowSession == true,
-                                allowAlways = prompt.params.allowPermanent == true,
-                            ),
-                        ),
-                    )
+            client.prompts.collect { if (!routerRunning && isThisTurn(promptSession(it))) routePrompt(it) }
+        }
+        // a request Hermes withdrew (its wait timed out, or it was answered elsewhere) leaves the turn: its card can no
+        // longer be answered (V, 2026-11-26: a clarify that timed out stayed up, and answering it crashed the app)
+        val withdrawn = launch(start = CoroutineStart.UNDISPATCHED) {
+            client.prompts.collect { if (it is AgentPrompt.Cancelled && !routerRunning) withdraw(it.srqId) }
+        }
+        return listOf(events, asks, withdrawn)
+    }
+
+    // ── the open chat's running turn (M2.0) ──────────────────────────────
+    // A chat is one stream of turns on the server, whoever starts them. The port names the turn that runs right now
+    // and whose it is, and every event and request goes to the screen of that turn: the phone's own send, or the
+    // watcher, which shows another device's turn from the server's rows (no event carries its prompt text, M0's F-B).
+
+    /** The stored id of the open chat, once the phone has one; [watch] follows it from then on. Null when none. */
+    private val openChat = MutableStateFlow<String?>(null)
+
+    /** The open chat's runtime id on the server; a reconnect can give it another one. */
+    @Volatile
+    private var openRuntime: String? = null
+
+    /** The watcher's channel, open while the chat is followed; the router runs while it is. */
+    @Volatile
+    private var watchChannel: SendChannel<TypedChatUpdate>? = null
+
+    /** Whether [watch]'s router is running: the phone's own sends then leave the events to it. */
+    @Volatile
+    private var routerRunning = false
+
+    /** The turn running right now, by the id its `message.start` carried, or [JOINED_TURN_ID] for one the phone joined. */
+    @Volatile
+    private var runningTurnId: String? = null
+
+    /** The running turn is this phone's own send. */
+    private var ownRunning = false
+
+    /** The prompt this phone is submitting, until the server answers. */
+    @Volatile
+    private var submitting: String? = null
+
+    /** An own prompt the server acknowledged as streaming: the turn that starts next is the phone's. */
+    private var ownStartsNext = false
+
+    /** An own prompt the server queued: the turn that starts once the running one ends may be the phone's. */
+    private var ownQueuedPrompt: String? = null
+
+    /** An own prompt the server steered into the running turn: that turn's end ends the phone's send too. */
+    private var ownFollowsRunning = false
+
+    /** Whether the turn that ended last was the phone's own, so what follows a reply reaches the right screen. */
+    private var lastTurnOwn = true
+
+    /** The turn's events are held while the server is asked whose turn it is and what its rows are. */
+    private var holding = false
+    private val held = ArrayList<GatewayFrame.Event>()
+
+    // when the reasoning started and whether its end was sent, so "Thought for Ns" is written once, when the reply begins
+    private var reasoningStarted: Long? = null
+    private var reasoningEnded = false
+
+    /**
+     * The turns of the open chat that this phone did not start, live (M2.0). Collected from the moment the phone has
+     * a chat: one that runs on the server when the phone joins is shown from the server's rows and followed from
+     * there, and one another device starts later is shown when it starts. A chat opened in its place is followed
+     * instead. Nothing is collected while the connection is down; the chat is resumed on reconnect as before.
+     */
+    override fun watch(): Flow<TypedChatUpdate> = flow {
+        // the chat the phone already has is the open one before any path names it
+        if (openChat.value == null) openChat.value = sessions.own()?.storedSessionId
+        // one buffer between the chat's followers and the screen: whoever sends, the collector is the only reader
+        val out = Channel<TypedChatUpdate>(Channel.BUFFERED)
+        watchChannel = out
+        try {
+            coroutineScope {
+                val follower = launch(start = CoroutineStart.UNDISPATCHED) { followChat(this, out) }
+                try {
+                    for (update in out) emit(update)
+                } finally {
+                    follower.cancel()
                 }
             }
+        } finally {
+            watchChannel = null
         }
-        val clarify = launch(start = CoroutineStart.UNDISPATCHED) {
-            client.prompts.collect { prompt ->
-                if (prompt is AgentPrompt.Clarify && isThisTurn(prompt.params.sessionId)) {
-                    questions[prompt.srqId] = prompt
-                    val only = prompt.params.questions.singleOrNull()
-                    if (only == null) {
-                        // a set (Hermes asks 1-5): the first question opens the card; each answer locks it and the
-                        // next takes its place. This used to answer with nothing, which Hermes reads as decline-all.
-                        val set = ClarifySequence(prompt.srqId, prompt.params.questions)
-                        clarifySets[prompt.srqId] = set
-                        send(TypedChatUpdate.QuestionAsked(turnQuestion(set.requestId, set.current, set.position, set.questions.size)))
-                        return@collect
-                    }
-                    send(
+    }
+
+    /**
+     * Follows the open chat, and the next one when it is replaced (F17): a turn running there as the phone joins is
+     * shown from the server's rows, and every turn it starts from now on is routed, on [out].
+     */
+    private suspend fun followChat(scope: CoroutineScope, out: SendChannel<TypedChatUpdate>) {
+        var followed: String? = null
+        openChat.collect { stored ->
+            if (stored == null || stored == followed) return@collect
+            followed = stored
+            follower?.cancel()
+            follower = scope.launch(start = CoroutineStart.UNDISPATCHED) { followOne(this, out, stored) }
+        }
+    }
+
+    /** The follower of the chat followed now; replaced when another chat is opened. */
+    private var follower: Job? = null
+
+    /** One chat, until it is replaced or the watcher goes away: its router ends with it. */
+    private suspend fun followOne(scope: CoroutineScope, out: SendChannel<TypedChatUpdate>, stored: String) {
+        val client = awaitOnline() ?: return
+        holding = true
+        routerRunning = true
+        try {
+            scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                client.events.filter { it.frame.params.sessionId == openRuntime }.collect { route(scope, client, it) }
+            }
+            scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                client.prompts.collect { if (isOpenChat(promptSession(it))) routePrompt(it) }
+            }
+            scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                client.prompts.collect { if (it is AgentPrompt.Cancelled) withdraw(it.srqId) }
+            }
+            joinOpenChat(client, stored)
+            holding = false
+            held.forEach { route(scope, client, it) }
+            held.clear()
+            awaitCancellation()
+        } finally {
+            routerRunning = false
+            holding = false
+            held.clear()
+        }
+    }
+
+    /** A turn that runs on the server as the phone joins it is shown from the server's rows and followed from here. */
+    private suspend fun joinOpenChat(client: GatewayClient, stored: String) {
+        val askedAt = System.nanoTime()
+        val resumed = try {
+            client.sessionResume(SessionResumeParams(sessionId = stored, source = "karga"))
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            android.util.Log.w(TAG, "watch: chat not resumed on join: ${failure.javaClass.simpleName}")
+            return
+        }
+        rememberRuntime(resumed)
+        val inflight = resumed.inflight
+        if (resumed.running != true || inflight == null) return
+        resetTurn()
+        runningTurnId = JOINED_TURN_ID
+        ownRunning = false
+        sendRows(resumed, askedAt, running = true)
+        watchChannel?.send(TypedChatUpdate.TurnStarted(JOINED_TURN_ID, promptOf(inflight.user), inflight.assistant, own = false))
+    }
+
+    /** The server's rows of the open chat, the running turn among them, as the screen's truth for a turn it did not start. */
+    private suspend fun sendRows(resumed: SessionResumeResult, askedAt: Long, running: Boolean) {
+        val turns = rowsOf(resumed, resumed.storedSessionId ?: openChat.value ?: return, runningTurnId ?: JOINED_TURN_ID)
+        chatResyncs.tryEmit(
+            ChatResync(
+                turns = turns,
+                running = running,
+                askedAt = askedAt,
+                runningPrompt = resumed.inflight?.user?.let(::promptOf).takeIf { running },
+                queuedPrompt = resumed.queued?.user?.let(::promptOf),
+            ),
+        )
+    }
+
+    /** The server's runtime id of the open chat is remembered where a reconnect or a send looks for it. */
+    private suspend fun rememberRuntime(resumed: SessionResumeResult?) {
+        resumed ?: return
+        openRuntime = resumed.sessionId
+        val own = sessions.own() ?: return
+        if (own.runtimeSessionId != resumed.sessionId) sessions.save(own.copy(runtimeSessionId = resumed.sessionId))
+        if (runningSession == own.runtimeSessionId) runningSession = resumed.sessionId
+    }
+
+    private fun isOpenChat(id: String?): Boolean = id != null && (id == openRuntime || id == runningSession)
+
+    private fun resetTurn() {
+        reasoningStarted = null
+        reasoningEnded = false
+    }
+
+    /** Whose prompt runs now, and the rows another device's turn is shown from; the turn's events wait for it. */
+    private suspend fun beginTurn(scope: CoroutineScope, client: GatewayClient, turnId: String?) {
+        resetTurn()
+        val id = turnId?.takeIf { it.isNotBlank() } ?: JOINED_TURN_ID
+        runningTurnId = id
+        if (ownStartsNext) {
+            ownStartsNext = false
+            ownRunning = true
+            turnChannel?.send(TypedChatUpdate.TurnStarted(id, "", "", own = true))
+            return
+        }
+        holding = true
+        val candidate = ownQueuedPrompt ?: submitting
+        scope.launch {
+            val askedAt = System.nanoTime()
+            val stored = openChat.value
+            val resumed = try {
+                stored?.let { withTimeoutOrNull(JOIN_RESUME_MS) { client.sessionResume(SessionResumeParams(sessionId = it, source = "karga")) } }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                android.util.Log.w(TAG, "watch: chat not resumed at turn start: ${failure.javaClass.simpleName}")
+                null
+            }
+            rememberRuntime(resumed)
+            val inflight = resumed?.inflight
+            ownRunning = candidate != null && isSamePrompt(inflight?.user, candidate)
+            if (ownRunning) {
+                turnChannel?.send(TypedChatUpdate.TurnStarted(id, candidate.orEmpty(), inflight?.assistant.orEmpty(), own = true))
+            } else {
+                if (resumed != null) sendRows(resumed, askedAt, running = true)
+                watchChannel?.send(TypedChatUpdate.TurnStarted(id, inflight?.user?.let(::promptOf).orEmpty(), inflight?.assistant.orEmpty(), own = false))
+            }
+            holding = false
+            held.forEach { route(scope, client, it) }
+            held.clear()
+        }
+    }
+
+    /** Two prompts are the same message when they match, with or without the plumbing the server keeps pictures in. */
+    private fun isSamePrompt(a: String?, b: String): Boolean =
+        a != null && (a == b || promptOf(a) == promptOf(b))
+
+    private fun turnIdOf(event: GatewayFrame.Event): String? =
+        (event.frame.params.payload as? JsonObject)?.get("turn_id")?.jsonPrimitive?.contentOrNull
+
+    private fun offsetOf(event: GatewayFrame.Event): Int? =
+        (event.frame.params.payload as? JsonObject)?.get("offset")?.jsonPrimitive?.intOrNull
+
+    private fun promptSession(prompt: AgentPrompt): String? = when (prompt) {
+        is AgentPrompt.Approval -> prompt.params.sessionId
+        is AgentPrompt.Clarify -> prompt.params.sessionId
+        is AgentPrompt.Secret -> prompt.params.sessionId
+        is AgentPrompt.Sudo -> prompt.params.sessionId
+        else -> null
+    }
+
+    private fun target(): SendChannel<TypedChatUpdate>? = if (ownRunning) turnChannel else watchChannel
+
+    /**
+     * One event of the open chat, to the screen of the turn it belongs to. Nothing is asked of the server on this
+     * path itself: a slow answer must not hold the stream back, so the rows are read aside and the turn's events wait
+     * for them only while a turn begins.
+     */
+    private suspend fun route(scope: CoroutineScope, client: GatewayClient, event: GatewayFrame.Event) {
+        if (holding) {
+            held += event
+            return
+        }
+        try {
+            routeEvent(scope, client, event)
+        } catch (malformed: SerializationException) {
+            // one frame the phone cannot read must not end the listening for the chat (M2.0)
+            android.util.Log.w(TAG, "watch: event not read: ${event.frame.params.type}: ${malformed.javaClass.simpleName}")
+        }
+    }
+
+    private suspend fun routeEvent(scope: CoroutineScope, client: GatewayClient, event: GatewayFrame.Event) {
+        val out = target()
+        when (event.frame.params.type) {
+            GatewayEvents.MESSAGE_START -> beginTurn(scope, client, turnIdOf(event))
+            GatewayEvents.REASONING_DELTA -> {
+                markEvent(token = false)
+                if (reasoningStarted == null) reasoningStarted = System.currentTimeMillis()
+                out?.send(TypedChatUpdate.ReasoningDelta(event.payloadAs(ReasoningTextPayload.serializer()).text))
+            }
+            // thinking.delta is the CLI spinner line ("(｡•́︿•̀｡) pondering..."), not the model's reasoning.
+            // Hermes Desktop keeps it out of the transcript (message-stream.ts); so does Karga. Before this,
+            // it was appended to the reasoning, so "pondering..." showed as thought even with reasoning off.
+            GatewayEvents.THINKING_DELTA -> Unit
+            GatewayEvents.MESSAGE_DELTA -> {
+                markEvent(token = true)
+                val started = reasoningStarted
+                if (started != null && !reasoningEnded) {
+                    reasoningEnded = true
+                    out?.send(TypedChatUpdate.ReasoningFinished(maxOf(1L, (System.currentTimeMillis() - started) / 1000)))
+                }
+                val text = Gateway.decodeMessageDelta(event).text
+                // the server's offset says where this text belongs: another device's turn, joined from the server's
+                // rows, takes only what comes after what the screen has
+                out?.send(TypedChatUpdate.Delta(text, if (ownRunning) null else offsetOf(event)))
+            }
+            GatewayEvents.TOOL_START -> markEvent(token = false).let {
+                out?.send(TypedChatUpdate.ToolStarted(toolCallFromStart(event.payloadAs(ToolStartPayload.serializer()))))
+            }
+            GatewayEvents.TOOL_COMPLETE -> {
+                val done = event.payloadAs(ToolCompletePayload.serializer())
+                out?.send(TypedChatUpdate.ToolFinished(done.toolId, done.resultText))
+            }
+            GatewayEvents.MESSAGE_COMPLETE -> {
+                logTurn()
+                val done = event.payloadAs(MessageCompletePayload.serializer())
+                val error = done.error
+                if (error != null && ownRunning) {
+                    turnChannel?.close(IOException(error))
+                } else {
+                    // another device's turn that failed ends here too: its rows, read next, say what went wrong
+                    out?.send(TypedChatUpdate.Complete)
+                }
+                if (ownFollowsRunning) turnChannel?.send(TypedChatUpdate.Complete)
+                if (ownRunning) ownQueuedPrompt = null
+                lastTurnOwn = ownRunning
+                ownRunning = false
+                ownFollowsRunning = false
+                runningTurnId = null
+                // another device's turn ended: its rows are the truth about what it said
+                if (!lastTurnOwn && watchChannel != null) scope.launch { refreshRows(client) }
+            }
+            // Hermes' background review summary: it follows the reply, so the listening goes on after Complete
+            GatewayEvents.REVIEW_SUMMARY ->
+                (if (lastTurnOwn) turnChannel else watchChannel)?.send(TypedChatUpdate.ReviewNotice(event.payloadAs(ReviewSummaryPayload.serializer()).text))
+            // the goal's state lines ("↻ Continuing toward goal …", "✓ Goal achieved …") go to the goal banner (F20.04)
+            GatewayEvents.STATUS_UPDATE ->
+                event.payloadAs(StatusUpdatePayload.serializer()).takeIf { it.kind == GOAL_STATUS_KIND }?.let { goalStatusLines.tryEmit(it.text) }
+            else -> Unit
+        }
+    }
+
+    /** Reads the open chat's rows once more, off the event path, after a turn the screen did not stream from its start. */
+    private suspend fun refreshRows(client: GatewayClient) {
+        val stored = openChat.value ?: return
+        val askedAt = System.nanoTime()
+        try {
+            val resumed = client.sessionResume(SessionResumeParams(sessionId = stored, source = "karga"))
+            rememberRuntime(resumed)
+            sendRows(resumed, askedAt, running = resumed.running == true)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            android.util.Log.w(TAG, "watch: rows not read: ${failure.javaClass.simpleName}")
+        }
+    }
+
+    /** What Hermes asks for during the open chat's running turn (F11–F13), on the screen of that turn. */
+    private suspend fun routePrompt(prompt: AgentPrompt) {
+        when (prompt) {
+            is AgentPrompt.Approval -> {
+                approvals[prompt.srqId] = prompt
+                target()?.send(
+                    TypedChatUpdate.ApprovalAsked(
+                        TurnApproval(
+                            requestId = prompt.srqId,
+                            command = prompt.params.command,
+                            reason = prompt.params.description,
+                            allowSession = prompt.params.allowSession == true,
+                            allowAlways = prompt.params.allowPermanent == true,
+                        ),
+                    ),
+                )
+            }
+            is AgentPrompt.Clarify -> {
+                questions[prompt.srqId] = prompt
+                val only = prompt.params.questions.singleOrNull()
+                if (only == null) {
+                    // a set (Hermes asks 1-5): the first question opens the card; each answer locks it and the
+                    // next takes its place. This used to answer with nothing, which Hermes reads as decline-all.
+                    val set = ClarifySequence(prompt.srqId, prompt.params.questions)
+                    clarifySets[prompt.srqId] = set
+                    target()?.send(TypedChatUpdate.QuestionAsked(turnQuestion(set.requestId, set.current, set.position, set.questions.size)))
+                } else {
+                    target()?.send(
                         TypedChatUpdate.QuestionAsked(
                             TurnQuestion(
                                 requestId = prompt.srqId,
@@ -345,34 +661,30 @@ internal class GatewayChatPort(
                     )
                 }
             }
-        }
-        val secret = launch(start = CoroutineStart.UNDISPATCHED) {
-            client.prompts.collect { prompt ->
-                if (prompt is AgentPrompt.Secret && isThisTurn(prompt.params.sessionId)) {
-                    secrets[prompt.srqId] = prompt
-                    send(TypedChatUpdate.SecretAsked(TurnSecret(prompt.srqId, TurnSecretKind.Secret, prompt.params.prompt)))
-                } else if (prompt is AgentPrompt.Sudo && isThisTurn(prompt.params.sessionId)) {
-                    secrets[prompt.srqId] = prompt
-                    send(TypedChatUpdate.SecretAsked(TurnSecret(prompt.srqId, TurnSecretKind.Sudo, prompt.params.command)))
-                }
+            is AgentPrompt.Secret -> {
+                secrets[prompt.srqId] = prompt
+                target()?.send(TypedChatUpdate.SecretAsked(TurnSecret(prompt.srqId, TurnSecretKind.Secret, prompt.params.prompt)))
             }
-        }
-        // a request Hermes withdrew (its wait timed out, or it was answered elsewhere) leaves the turn: its card can no
-        // longer be answered (V, 2026-11-26: a clarify that timed out stayed up, and answering it crashed the app)
-        val withdrawn = launch(start = CoroutineStart.UNDISPATCHED) {
-            client.prompts.collect { prompt ->
-                if (prompt !is AgentPrompt.Cancelled) return@collect
-                val id = prompt.srqId
-                val removed = listOf(approvals.remove(id), questions.remove(id), clarifySets.remove(id), secrets.remove(id))
-                val ours = removed.any { it != null }
-                if (ours) send(TypedChatUpdate.Withdrawn(id))
+            is AgentPrompt.Sudo -> {
+                secrets[prompt.srqId] = prompt
+                target()?.send(TypedChatUpdate.SecretAsked(TurnSecret(prompt.srqId, TurnSecretKind.Sudo, prompt.params.command)))
             }
+            else -> Unit
         }
-        return listOf(events, asks, clarify, secret, withdrawn)
+    }
+
+    /** A request Hermes withdrew leaves the turn it was asked in; both screens drop it, and a card that is not there is nothing. */
+    private suspend fun withdraw(id: String) {
+        val removed = listOf(approvals.remove(id), questions.remove(id), clarifySets.remove(id), secrets.remove(id))
+        if (removed.any { it != null }) {
+            turnChannel?.send(TypedChatUpdate.Withdrawn(id))
+            watchChannel?.send(TypedChatUpdate.Withdrawn(id))
+        }
     }
 
     override suspend fun interrupt(): Boolean {
-        val sessionId = runningSession ?: return false
+        // the open chat's turn runs under its runtime id whether this phone started it or another device did (M2.0)
+        val sessionId = runningSession ?: openRuntime ?: return false
         val client = clients.value ?: return false
         return try {
             client.sessionInterrupt(sessionId)
@@ -475,8 +787,10 @@ internal class GatewayChatPort(
                     mintedShell = false,
                 ),
             )
+            openChat.value = stored
+            openRuntime = resumed.sessionId
             // the pictures this phone kept for the chat's rows go back on their messages (F19.05, issue #4)
-            turnsOf(resumed, stored)
+            rowsOf(resumed, stored, JOINED_TURN_ID)
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (failure: Exception) {
@@ -494,11 +808,12 @@ internal class GatewayChatPort(
 
     /**
      * The resumed transcript as turns, with the pictures this phone kept for the chat's rows back on their messages
-     * (F19.05, issue #4): every path that reads a transcript goes through here, so none shows the server's plumbing.
+     * (F19.05, issue #4) and the turn that runs marked as such (M2.0): every path that reads a transcript goes
+     * through here, so none shows the server's plumbing, and a turn in flight is never a finished, empty reply.
      */
-    private suspend fun turnsOf(resumed: SessionResumeResult, storedSessionId: String): List<TypedChatTurn> {
+    private suspend fun rowsOf(resumed: SessionResumeResult, storedSessionId: String, turnId: String): List<TypedChatTurn> {
         val kept = sentPictures?.kept(storedSessionId).orEmpty()
-        return transcriptTurns(resumed.messages) { rowId, refs -> sentAttachments(kept[rowId].orEmpty(), refs) }
+        return resumedTurns(resumed, turnId) { rowId, refs -> sentAttachments(kept[rowId].orEmpty(), refs) }
     }
 
     /**
@@ -1214,14 +1529,17 @@ internal class GatewayChatPort(
                     mintedShell = false,
                 ),
             )
+            openChat.value = resumed.storedSessionId ?: stored.storedSessionId
+            openRuntime = resumed.sessionId
             android.util.Log.i(TAG, "history: resumed messages=${resumed.messages.size}")
-            turnsOf(resumed, resumed.storedSessionId ?: stored.storedSessionId)
+            rowsOf(resumed, resumed.storedSessionId ?: stored.storedSessionId, JOINED_TURN_ID)
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (rejected: RpcException) {
             // diagnostics carry the exception class and message only, never chat content
             android.util.Log.w(TAG, "history: resume rejected: ${rejected.javaClass.simpleName}: ${rejected.message}")
             sessions.clear()
+            openChat.value = null
             emptyList()
         } catch (failure: Exception) {
             android.util.Log.w(TAG, "history: failed: ${failure.javaClass.simpleName}: ${failure.message}")
@@ -1311,13 +1629,43 @@ internal class GatewayChatPort(
             TurnApprovalAnswer.Always -> ApprovalChoice.ALWAYS
             TurnApprovalAnswer.Deny -> ApprovalChoice.DENY
         }
-        val delivered = client.respondApproval(prompt, choice)
-        if (delivered) approvals.remove(requestId)
-        return delivered
+        // Through Hermes' own `approval.respond` (M2.0, A2), so the card closes on every attached device; the answer
+        // goes out in the background and the card hears what the server made of it. One answer a tap.
+        if (!answering.add(requestId)) return false
+        answerScope.launch {
+            try {
+                when (client.answerApproval(prompt, choice)) {
+                    GatewayClient.ApprovalOutcome.Delivered -> {
+                        // as the answer frame did: the card keeps the answer until the turn ends or Hermes withdraws it
+                        approvals.remove(requestId)
+                    }
+                    // answered or timed out elsewhere: the card goes, as any withdrawn request does
+                    GatewayClient.ApprovalOutcome.Settled -> withdraw(requestId)
+                    // Hermes still waits for an answer: the card asks again
+                    GatewayClient.ApprovalOutcome.Refused, GatewayClient.ApprovalOutcome.Unsent -> refused(requestId)
+                }
+            } finally {
+                answering.remove(requestId)
+            }
+        }
+        return true
+    }
+
+    /** The approvals whose answer is on its way to the server (M2.0): a second tap of the same card sends nothing. */
+    private val answering = ConcurrentHashMap.newKeySet<String>()
+
+    /** An answer that did not reach the agent: the card is open again on the screen that sent it. */
+    private suspend fun refused(id: String) {
+        turnChannel?.send(TypedChatUpdate.AnswerRefused(id))
+        watchChannel?.send(TypedChatUpdate.AnswerRefused(id))
     }
 
     private suspend fun sessionFor(client: GatewayClient): String {
-        sessions.own()?.let { return it.runtimeSessionId }
+        sessions.own()?.let {
+            openChat.value = it.storedSessionId
+            openRuntime = it.runtimeSessionId
+            return it.runtimeSessionId
+        }
         val created = client.sessionCreate(SessionCreateParams(source = "karga"))
         sessions.save(
             SessionStore.OwnSession(
@@ -1343,6 +1691,12 @@ internal class GatewayChatPort(
 
         /** Signals within this window belong to the same reconnect. */
         const val REATTACH_ONCE_MS = 5_000L
+
+        /** The id the port gives a running turn it joined (M2.0): its real id came before the phone listened. */
+        const val JOINED_TURN_ID = "joined"
+
+        /** How long a turn's first events wait for the server to say whose turn it is; then the phone's own is assumed. */
+        const val JOIN_RESUME_MS = 8_000L
     }
 }
 

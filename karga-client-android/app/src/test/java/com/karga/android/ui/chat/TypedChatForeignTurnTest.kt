@@ -1,0 +1,259 @@
+package com.karga.android.ui.chat
+
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/**
+ * A turn another device started is shown live on this phone while the chat is open (M2.0, A4): the prompt row comes
+ * from the server (no event carries another device's text, M0's F-B), the reply streams as if the phone had asked,
+ * Stop works, and the phone's own prompt queued behind it is never fed the other device's text.
+ */
+@OptIn(ExperimentalCoroutinesApi::class)
+class TypedChatForeignTurnTest {
+
+    private val resyncs = MutableSharedFlow<ChatResync>(extraBufferCapacity = 8)
+
+    /** What the port's `watch` delivers, in order; the test pushes into it. */
+    private val watched = MutableSharedFlow<TypedChatUpdate>(extraBufferCapacity = 16)
+
+    private var interrupts = 0
+    private var approvalsAnswered = 0
+    private var questionsAnswered = 0
+
+    private fun port(own: Flow<TypedChatUpdate> = flow { awaitCancellation() }) = object : TypedChatPort {
+        override fun send(text: String): Flow<TypedChatUpdate> = own
+        override val resyncs: Flow<ChatResync> = this@TypedChatForeignTurnTest.resyncs
+        override fun watch(): Flow<TypedChatUpdate> = this@TypedChatForeignTurnTest.watched
+        override suspend fun interrupt(): Boolean { interrupts++; return true }
+        override fun answer(requestId: String, answer: TurnApprovalAnswer): Boolean { approvalsAnswered++; return true }
+        override fun answerQuestion(requestId: String, answer: String): Boolean { questionsAnswered++; return true }
+    }
+
+    /** The controller, with its collectors subscribed: the first resync is not to be lost before they are. */
+    private fun TestScope.open(own: Flow<TypedChatUpdate> = flow { awaitCancellation() }): TypedChatController {
+        val controller = TypedChatController(port(own), backgroundScope)
+        runCurrent()
+        return controller
+    }
+
+    @Test
+    fun `an approval answer Hermes did not take leaves the card open again`() = runTest {
+        val controller = open(flow {
+            emit(TypedChatUpdate.ApprovalAsked(TurnApproval("srq-9", "ls", "Lists the folder", allowSession = true, allowAlways = false)))
+            awaitCancellation()
+        })
+        controller.edit("List the folder")
+        controller.send()
+        runCurrent()
+        controller.answerApproval(TurnApprovalAnswer.Once)
+        assertEquals(TurnApprovalAnswer.Once, controller.state.value.turns.last().approval?.answered)
+        watched.emit(TypedChatUpdate.AnswerRefused("srq-9"))
+        runCurrent()
+        assertNull("the card asks again", controller.state.value.turns.last().approval?.answered)
+    }
+
+    @Test
+    fun `a card on another device's turn behind the phone's queued prompt is answered on that turn`() = runTest {
+        val controller = open()
+        resyncs.emit(ChatResync(listOf(done("Hi", "Hello")), running = false, askedAt = System.nanoTime()))
+        runCurrent()
+        controller.edit("Phone prompt")
+        controller.send()
+        runCurrent()
+        watched.emit(TypedChatUpdate.TurnStarted("t11", "From the Mac", "", own = false))
+        watched.emit(TypedChatUpdate.QuestionAsked(TurnQuestion("srq-11", "Which folder?", listOf("A", "B"))))
+        runCurrent()
+        controller.answerQuestion("A")
+        val turns = controller.state.value.turns
+        assertEquals("A", turns[1].question?.answer)
+        assertNull("the phone's own turn has no card", turns[2].question)
+        assertEquals(1, questionsAnswered)
+    }
+
+    private fun done(prompt: String, reply: String) = TypedChatTurn(prompt, reply, TypedChatTurn.Status.Complete)
+    private fun running(prompt: String, reply: String, turnId: String) =
+        TypedChatTurn(prompt, reply, TypedChatTurn.Status.Sending, turnId = turnId)
+
+    @Test
+    fun `joining mid-turn shows the running turn with its text so far, and the reply goes on from there`() = runTest {
+        val controller = open()
+        // the port resumes the chat first: the server's rows, the running turn marked
+        resyncs.emit(
+            ChatResync(
+                turns = listOf(done("Hi", "Hello"), running("Check the backup", "Look", "t1")),
+                running = true, askedAt = System.nanoTime(), runningPrompt = "Check the backup",
+            ),
+        )
+        runCurrent()
+        var state = controller.state.value
+        assertTrue("the reply on the server is running here too", state.busy)
+        assertEquals("Look", state.turns.last().reply)
+
+        watched.emit(TypedChatUpdate.TurnStarted("t1", "Check the backup", "Look", own = false))
+        watched.emit(TypedChatUpdate.Delta("ing", offset = 4))
+        watched.emit(TypedChatUpdate.ToolStarted(ToolCall(ToolCall.Kind.Terminal, "restic check", "backup", running = true, id = "c1")))
+        runCurrent()
+        state = controller.state.value
+        assertEquals(2, state.turns.size)
+        assertEquals("Looking", state.turns.last().reply)
+        assertEquals(1, state.turns.last().tools.size)
+
+        watched.emit(TypedChatUpdate.Complete)
+        runCurrent()
+        state = controller.state.value
+        assertFalse(state.busy)
+        assertEquals(TypedChatTurn.Status.Complete, state.turns.last().status)
+        assertEquals("Looking", state.turns.last().reply)
+        assertTrue(state.turns.last().tools.none { it.running })
+    }
+
+    @Test
+    fun `a turn another device started while this phone is idle is shown live and can be stopped`() = runTest {
+        val controller = open()
+        resyncs.emit(ChatResync(listOf(done("Hi", "Hello")), running = false, askedAt = System.nanoTime()))
+        runCurrent()
+
+        watched.emit(TypedChatUpdate.TurnStarted("t2", "From the Mac", "", own = false))
+        watched.emit(TypedChatUpdate.Delta("Working"))
+        runCurrent()
+        var state = controller.state.value
+        assertEquals(listOf("Hi", "From the Mac"), state.turns.map { it.prompt })
+        assertTrue(state.busy)
+        assertEquals("Working", state.turns.last().reply)
+
+        // the server's rows arrive a moment later: the same running turn, with its text so far
+        resyncs.emit(
+            ChatResync(listOf(done("Hi", "Hello"), running("From the Mac", "Working", "t2")), running = true, askedAt = System.nanoTime(), runningPrompt = "From the Mac"),
+        )
+        runCurrent()
+        assertEquals(2, controller.state.value.turns.size)
+
+        controller.stop()
+        runCurrent()
+        state = controller.state.value
+        assertEquals(TypedChatTurn.Status.Interrupted, state.turns.last().status)
+        assertEquals("Working", state.turns.last().reply)
+        assertEquals("Hermes is asked to stop the other device's turn", 1, interrupts)
+    }
+
+    @Test
+    fun `the phone's prompt queued behind another device's turn is never fed that turn's text`() = runTest {
+        val ownStarts = CompletableDeferred<Unit>()
+        val own = flow {
+            ownStarts.await()
+            emit(TypedChatUpdate.TurnStarted("t4", "Phone prompt", "", own = true))
+            emit(TypedChatUpdate.Delta("The phone's own reply"))
+            emit(TypedChatUpdate.Complete)
+            awaitCancellation()
+        }
+        val controller = open(own)
+        resyncs.emit(ChatResync(listOf(done("Hi", "Hello")), running = false, askedAt = System.nanoTime()))
+        runCurrent()
+        controller.edit("Phone prompt")
+        controller.send()
+        runCurrent()
+        assertEquals("Phone prompt", controller.state.value.turns.last().prompt)
+
+        // the other device's turn starts while the phone's prompt waits in the queue
+        watched.emit(TypedChatUpdate.TurnStarted("t3", "From the Mac", "", own = false))
+        watched.emit(TypedChatUpdate.Delta("The Mac's reply"))
+        runCurrent()
+        var turns = controller.state.value.turns
+        assertEquals(listOf("Hi", "From the Mac", "Phone prompt"), turns.map { it.prompt })
+        assertEquals("The Mac's reply", turns[1].reply)
+        assertEquals("the phone's own turn has none of it", "", turns[2].reply)
+
+        // the server's rows: the running turn, then the phone's prompt still queued
+        resyncs.emit(
+            ChatResync(
+                turns = listOf(done("Hi", "Hello"), running("From the Mac", "The Mac's reply", "t3"), TypedChatTurn("Phone prompt", "", TypedChatTurn.Status.Sending)),
+                running = true, askedAt = System.nanoTime(), runningPrompt = "From the Mac", queuedPrompt = "Phone prompt",
+            ),
+        )
+        watched.emit(TypedChatUpdate.Complete)
+        runCurrent()
+        turns = controller.state.value.turns
+        assertEquals(TypedChatTurn.Status.Complete, turns[1].status)
+        assertEquals("the phone's prompt still waits", TypedChatTurn.Status.Sending, turns[2].status)
+        assertTrue(controller.state.value.busy)
+
+        // then the phone's turn starts and streams into the phone's own turn
+        ownStarts.complete(Unit)
+        runCurrent()
+        turns = controller.state.value.turns
+        assertEquals(3, turns.size)
+        assertEquals("The phone's own reply", turns[2].reply)
+        assertEquals(TypedChatTurn.Status.Complete, turns[2].status)
+        assertFalse(controller.state.value.busy)
+    }
+
+    @Test
+    fun `a resync that says nothing runs keeps a queued prompt the server still holds and ends one it lost`() = runTest {
+        val controller = open()
+        resyncs.emit(ChatResync(listOf(done("Hi", "Hello")), running = false, askedAt = System.nanoTime()))
+        runCurrent()
+        controller.edit("Phone prompt")
+        controller.send()
+        runCurrent()
+        val asked = System.nanoTime()
+
+        resyncs.emit(ChatResync(listOf(done("Hi", "Hello"), TypedChatTurn("Phone prompt", "", TypedChatTurn.Status.Sending)), running = false, askedAt = asked, queuedPrompt = "Phone prompt"))
+        runCurrent()
+        assertEquals("still waiting", TypedChatTurn.Status.Sending, controller.state.value.turns.last().status)
+
+        resyncs.emit(ChatResync(listOf(done("Hi", "Hello")), running = false, askedAt = asked))
+        runCurrent()
+        assertEquals("Hermes lost it: interrupted, the text kept for Retry", TypedChatTurn.Status.Interrupted, controller.state.value.turns.last().status)
+        assertEquals("Phone prompt", controller.state.value.turns.last().prompt)
+    }
+
+    @Test
+    fun `stale deltas are dropped and a gap is left to the server's rows`() = runTest {
+        val controller = open()
+        watched.emit(TypedChatUpdate.TurnStarted("t6", "From the Mac", "Look", own = false))
+        watched.emit(TypedChatUpdate.Delta("old", offset = 1))
+        watched.emit(TypedChatUpdate.Delta("ing", offset = 4))
+        watched.emit(TypedChatUpdate.Delta("ahead of a gap", offset = 40))
+        runCurrent()
+        assertEquals("Looking", controller.state.value.turns.last().reply)
+    }
+
+    @Test
+    fun `a card raised during another device's turn is answered here and a withdrawal closes it`() = runTest {
+        val controller = open()
+        watched.emit(TypedChatUpdate.TurnStarted("t7", "From the Mac", "", own = false))
+        watched.emit(TypedChatUpdate.ApprovalAsked(TurnApproval("srq-7", "rm -rf build", "Deletes the build folder", allowSession = true, allowAlways = false)))
+        runCurrent()
+        assertTrue(controller.state.value.turns.last().approval != null)
+        controller.answerApproval(TurnApprovalAnswer.Once)
+        assertEquals("the answer goes to the port", 1, approvalsAnswered)
+        assertEquals(TurnApprovalAnswer.Once, controller.state.value.turns.last().approval?.answered)
+
+        watched.emit(TypedChatUpdate.Withdrawn("srq-7"))
+        runCurrent()
+        assertNull("an answered card stays answered; nothing pending is left", controller.state.value.turns.last().approval?.takeIf { it.answered == null })
+    }
+
+    @Test
+    fun `a pending question on another device's turn is withdrawn with it`() = runTest {
+        val controller = open()
+        watched.emit(TypedChatUpdate.TurnStarted("t8", "From the Mac", "", own = false))
+        watched.emit(TypedChatUpdate.QuestionAsked(TurnQuestion("srq-8", "Which folder?", emptyList())))
+        watched.emit(TypedChatUpdate.Withdrawn("srq-8"))
+        runCurrent()
+        assertNull(controller.state.value.turns.last().question)
+    }
+
+}

@@ -350,6 +350,13 @@ internal fun interface TypedChatPort {
      */
     val resyncs: Flow<ChatResync> get() = emptyFlow()
 
+    /**
+     * The turns of the open chat that this phone did not start, live (M2.0): a turn another device started while the
+     * chat is open here, or one the phone joined. Delivered while collected; a port without it shows nothing of them
+     * until the next resync.
+     */
+    fun watch(): Flow<TypedChatUpdate> = emptyFlow()
+
     /** The earlier turns of the stored chat, oldest first, so a restart shows the conversation again (F06). */
     suspend fun history(): List<TypedChatTurn> = emptyList()
 
@@ -362,14 +369,30 @@ internal fun interface TypedChatPort {
  * could not say (its backend restarted); [running] is whether a reply is still going there. [askedAt] is when the
  * server was asked ([System.nanoTime]): a turn begun after that is not the one the answer is about.
  */
-internal data class ChatResync(val turns: List<TypedChatTurn>?, val running: Boolean, val askedAt: Long)
+internal data class ChatResync(
+    val turns: List<TypedChatTurn>?,
+    val running: Boolean,
+    val askedAt: Long,
+    /** The prompt of the turn running on the server, when it says so (a join or a turn another device started). */
+    val runningPrompt: String? = null,
+    /** The prompt the server still holds in the queue, when it says so. */
+    val queuedPrompt: String? = null,
+)
 
 /** What the server did with a message sent during a reply (F14). */
 internal enum class SteerResult { Queued, NotRunning, Failed }
 
 internal sealed interface TypedChatUpdate {
-    data class Delta(val text: String) : TypedChatUpdate
+    /** Reply text as it streams. [offset] is the text's place in the whole reply when the server says so (M2.0). */
+    data class Delta(val text: String, val offset: Int? = null) : TypedChatUpdate
     data object Complete : TypedChatUpdate
+    /**
+     * A turn of the open chat started (M2.0): [own] when this phone submitted it, else another device did and the
+     * port says which turn it is, with the prompt and the reply so far as the server holds them.
+     */
+    data class TurnStarted(val turnId: String, val prompt: String, val replySoFar: String, val own: Boolean) : TypedChatUpdate
+    /** An approval answer Hermes did not take (M2.0, A2): the card is pending again. */
+    data class AnswerRefused(val requestId: String) : TypedChatUpdate
     /** The agent asks before it runs a command (F11.01). The card stays until the user answers. */
     data class ApprovalAsked(val approval: TurnApproval) : TypedChatUpdate
     /** Hermes asks a question during the turn (F12.01). It waits until the user answers. */
@@ -506,6 +529,8 @@ internal data class TypedChatTurn(
      * there, so a steer sent after some text shows after it, not above the whole reply. Empty for turns from history.
      */
     val timeline: List<TurnMark> = emptyList(),
+    /** The server's id of this turn while it runs (M2.0); null for a completed row, for the phone's own unstarted turn and for a queued prompt. */
+    val turnId: String? = null,
 ) {
     enum class Status { Sending, Complete, Interrupted }
 }
@@ -575,6 +600,8 @@ internal data class TypedChatState(
     val staged: List<StagedAttachment> = emptyList(),
     /** A stored chat is being read from the server: the screen shows placeholders, not the empty greeting. */
     val loadingChat: Boolean = false,
+    /** The turn that is running right now, by its server id (M2.0): another device's, or this phone's once the port said it started. Null for the phone's own turn as it was before M2.0 (the last turn). */
+    val runningTurnId: String? = null,
 ) {
     val busy: Boolean get() = turns.lastOrNull()?.status == TypedChatTurn.Status.Sending
 
@@ -659,25 +686,40 @@ internal data class TypedChatState(
     } else this
 
     fun apply(update: TypedChatUpdate): TypedChatState {
-        // a review summary arrives after the reply has completed, so it stays on that turn whatever its status
-        if (update is TypedChatUpdate.ReviewNotice) return onLastTurn { copy(notices = notices + update.text) }
-        if (update is TypedChatUpdate.Withdrawn) return onLastTurn {
+        if (update is TypedChatUpdate.TurnStarted) return turnStarted(update)
+        // a review summary arrives after the reply has completed, so it stays on the turn it followed: the last one
+        // that is not waiting (behind another device's running turn the phone's own prompt may still be queued)
+        if (update is TypedChatUpdate.ReviewNotice) {
+            val settled = turns.indexOfLast { it.status != TypedChatTurn.Status.Sending }
+            return onTurn(if (settled < 0) turns.lastIndex else settled) { copy(notices = notices + update.text) }
+        }
+        if (update is TypedChatUpdate.Withdrawn) return updateRunning {
             copy(
                 approval = approval?.takeUnless { it.requestId == update.requestId && it.answered == null },
                 question = question?.takeUnless { it.requestId == update.requestId && it.answer == null },
                 secret = secret?.takeUnless { it.requestId == update.requestId },
             )
         }
-        return updateActive {
+        if (update is TypedChatUpdate.AnswerRefused) {
+            return updateRunning {
+                copy(approval = approval?.let { if (it.requestId == update.requestId) it.copy(answered = null) else it })
+            }
+        }
+        val next = updateRunning {
             when (update) {
-                is TypedChatUpdate.Delta -> copy(reply = reply + update.text)
+                is TypedChatUpdate.Delta -> when (update.offset) {
+                    // the server's offset says where this text belongs: older than what the screen has (a join
+                    // snapshot already holds it) is dropped, a gap is left to the server's rows, the rest is appended
+                    null, reply.length -> copy(reply = reply + update.text)
+                    else -> this
+                }
                 TypedChatUpdate.Complete -> copy(status = TypedChatTurn.Status.Complete, tools = tools.map { it.endedWithTurn() }).withoutOpenRequests()
                 // what Hermes asks for came after the text that introduced it: that text is closed here, so the screen
                 // draws it above the card (found on the S9: a card sat above its own sentence, live and in the demo)
                 is TypedChatUpdate.ApprovalAsked -> textClosed().copy(approval = update.approval)
                 is TypedChatUpdate.QuestionAsked -> textClosed().copy(question = update.question)
                 is TypedChatUpdate.SecretAsked -> textClosed().copy(secret = update.secret)
-                is TypedChatUpdate.ReviewNotice, is TypedChatUpdate.Withdrawn -> this
+                is TypedChatUpdate.ReviewNotice, is TypedChatUpdate.Withdrawn, is TypedChatUpdate.TurnStarted, is TypedChatUpdate.AnswerRefused -> this
                 is TypedChatUpdate.ReasoningDelta ->
                     copy(reasoning = TurnReasoning(TurnReasoningCopy.THINKING, reasoning?.detail.orEmpty() + update.text))
                 is TypedChatUpdate.ReasoningFinished ->
@@ -688,17 +730,77 @@ internal data class TypedChatState(
                     copy(tools = tools.map { if (it.id == update.id) it.settled(update.output) else it })
             }
         }
+        return if (update == TypedChatUpdate.Complete) next.copy(runningTurnId = null) else next
     }
 
-    fun streamEnded(): TypedChatState = updateActive {
-        copy(status = TypedChatTurn.Status.Interrupted, tools = tools.map { it.endedWithTurn() }).withoutOpenRequests()
+    /**
+     * A turn of the open chat started (M2.0). The phone's own: the waiting prompt is that turn from now on. Another
+     * device's: it is shown from what the server holds, after the turns on screen; when the phone's own prompt waits in
+     * the queue behind it, the other device's turn goes before that prompt, which is the server's order too. A turn the
+     * server's rows already showed as running (a join) is only completed with what was not known yet.
+     */
+    fun turnStarted(update: TypedChatUpdate.TurnStarted): TypedChatState {
+        if (update.own) {
+            if (!busy) return this
+            val last = turns.last()
+            return copy(
+                runningTurnId = update.turnId,
+                turns = turns.dropLast(1) + last.copy(
+                    turnId = update.turnId,
+                    reply = if (last.reply.isEmpty()) update.replySoFar else last.reply,
+                ),
+            )
+        }
+        val known = turns.indexOfFirst { it.turnId == update.turnId }
+        if (known >= 0) {
+            return copy(
+                runningTurnId = update.turnId,
+                turns = turns.mapIndexed { index, turn ->
+                    if (index != known) {
+                        turn
+                    } else {
+                        val withPrompt = if (turn.prompt.isBlank()) turn.copy(prompt = update.prompt) else turn
+                        if (withPrompt.reply.isEmpty()) withPrompt.copy(reply = update.replySoFar) else withPrompt
+                    }
+                },
+            )
+        }
+        val foreign = TypedChatTurn(prompt = update.prompt, reply = update.replySoFar, status = TypedChatTurn.Status.Sending, turnId = update.turnId)
+        val waitingOwn = turns.lastOrNull()?.takeIf { it.status == TypedChatTurn.Status.Sending && it.turnId == null && runningTurnId == null }
+        return if (waitingOwn != null) {
+            copy(runningTurnId = update.turnId, turns = turns.dropLast(1) + foreign + waitingOwn)
+        } else {
+            copy(runningTurnId = update.turnId, turns = turns + foreign)
+        }
     }
+
+    /** The phone's own turn ended before its reply did: the last turn, as before M2.0. */
+    fun streamEnded(): TypedChatState {
+        if (!busy) return this
+        val ended = onLastTurn {
+            copy(status = TypedChatTurn.Status.Interrupted, tools = tools.map { it.endedWithTurn() }).withoutOpenRequests()
+        }
+        val last = ended.turns.lastOrNull()
+        return if (last?.turnId != null && last.turnId == runningTurnId) ended.copy(runningTurnId = null) else ended
+    }
+
+    /** The running turn ended before its reply did (Stop during another device's turn): the phone's queued prompt keeps waiting. */
+    fun runningEnded(): TypedChatState = updateRunning {
+        copy(status = TypedChatTurn.Status.Interrupted, tools = tools.map { it.endedWithTurn() }).withoutOpenRequests()
+    }.let { if (runningTurnId != null) it.copy(runningTurnId = null) else it }
 
     private fun onLastTurn(update: TypedChatTurn.() -> TypedChatTurn): TypedChatState =
         if (turns.isEmpty()) this else copy(turns = turns.dropLast(1) + turns.last().update())
 
-    private fun updateActive(update: TypedChatTurn.() -> TypedChatTurn): TypedChatState =
-        if (busy) copy(turns = turns.dropLast(1) + turns.last().update()) else this
+    /** [update] on the running turn: the one the port named, else the last (the phone's own turn, as before M2.0). */
+    private fun updateRunning(update: TypedChatTurn.() -> TypedChatTurn): TypedChatState {
+        if (!busy) return this
+        val named = runningTurnId?.let { id -> turns.indexOfLast { it.turnId == id } } ?: -1
+        return onTurn(if (named >= 0) named else turns.lastIndex, update)
+    }
+
+    private fun onTurn(index: Int, update: TypedChatTurn.() -> TypedChatTurn): TypedChatState =
+        if (index < 0 || index >= turns.size) this else copy(turns = turns.subList(0, index) + turns[index].update() + turns.subList(index + 1, turns.size))
 }
 
 /**
@@ -722,6 +824,15 @@ internal open class TypedChatController(
 
     init {
         scope.launch { port.resyncs.collect { resync(it) } }
+        // turns of the open chat that this phone did not start, live (M2.0); a watch that fails ends quietly
+        scope.launch {
+            try {
+                port.watch().collect { update -> mutableState.value = mutableState.value.apply(update) }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: IOException) {
+            }
+        }
     }
 
     /**
@@ -737,22 +848,62 @@ internal open class TypedChatController(
         val current = mutableState.value
         if (current.loadingChat) return
         val server = update.turns
+        // the turn the server says is running, as the port marked it in its rows (M2.0)
+        val serverRunning = server?.lastOrNull { it.turnId != null && it.status == TypedChatTurn.Status.Sending }
         if (current.busy) {
-            if (update.running || turnBegunAt > update.askedAt) return
-            generation++
-            active?.cancel()
-            mutableState.value = if (server != null && server.endsWith(current.turns.last().prompt)) {
-                current.copy(turns = server)
-            } else {
-                current.streamEnded()
+            if (update.running) {
+                // the server does not say which turn runs: the reply on screen is left to its stream
+                if (serverRunning == null) return
+                // the server's rows are the truth, the running turn among them; a prompt this phone sent whose submit
+                // is not answered yet is not among them, so it stays where it is
+                val waiting = current.turns.lastOrNull()?.takeIf { it.status == TypedChatTurn.Status.Sending && it.turnId == null && !server.endsWith(it.prompt) }
+                mutableState.value = current.copy(
+                    turns = if (waiting != null) server + waiting else server,
+                    runningTurnId = serverRunning.turnId,
+                )
+                return
+            }
+            if (turnBegunAt > update.askedAt) return
+            val last = current.turns.last()
+            val runningHere = current.turns.firstOrNull { it.turnId != null && it.turnId == current.runningTurnId }
+            val queued = server?.lastOrNull()?.takeIf { it.status == TypedChatTurn.Status.Sending }
+            when {
+                // the server still holds the phone's prompt in its queue behind another device's turn: it keeps waiting
+                queued != null && runningHere != null && runningHere !== last ->
+                    mutableState.value = current.copy(turns = server, runningTurnId = null)
+                // the prompt ran and ended while this phone was not listening: the server's rows replace the screen's
+                server != null && server.endsWith(last.prompt) -> endOwn(current.copy(turns = server, runningTurnId = null))
+                // the prompt the server never received ends as interrupted and keeps its text for Retry
+                else -> {
+                    val before = server
+                        ?: current.turns.dropLast(1).map { ended ->
+                            if (ended.turnId == null) ended else ended.copy(status = TypedChatTurn.Status.Interrupted, tools = ended.tools.map { it.endedWithTurn() })
+                        }
+                    val lost = last.copy(status = TypedChatTurn.Status.Interrupted, tools = last.tools.map { it.endedWithTurn() }).withoutOpenRequests()
+                    endOwn(current.copy(turns = before + lost, runningTurnId = null))
+                }
             }
             return
         }
-        if (server.isNullOrEmpty() || update.running) return
+        if (server.isNullOrEmpty()) return
+        if (update.running) {
+            // a turn runs on the server while nothing runs here (the phone joined it, M2.0): it is shown in flight
+            if (serverRunning != null) mutableState.value = current.copy(turns = server, runningTurnId = serverRunning.turnId)
+            return
+        }
         val last = current.turns.lastOrNull()
         val missed = server.size > current.turns.size ||
-            (last?.status == TypedChatTurn.Status.Interrupted && server.endsWith(last.prompt) && server.last().reply.isNotEmpty())
-        if (missed) mutableState.value = current.copy(turns = server)
+            (last?.status == TypedChatTurn.Status.Interrupted && server.endsWith(last.prompt) && server.last().reply.isNotEmpty()) ||
+            // a turn another device started: the server's rows are the truth about its text (a gap the stream left)
+            (last?.turnId != null && server.endsWith(last.prompt) && server.last().reply != last.reply)
+        if (missed) mutableState.value = current.copy(turns = server, runningTurnId = null)
+    }
+
+    /** The phone's own turn is over: its stream is stopped, and a late update of it is ignored. */
+    private fun endOwn(state: TypedChatState) {
+        generation++
+        active?.cancel()
+        mutableState.value = state
     }
 
     /** Whether the last of these turns is the prompt [prompt] (the server's copy may carry attachment refs after it). */
@@ -888,34 +1039,39 @@ internal open class TypedChatController(
      */
     open fun answerSecret(value: String): Boolean {
         val current = mutableState.value
-        val turn = current.turns.lastOrNull() ?: return false
+        val turn = current.cardTurn() ?: return false
         val secret = turn.secret ?: return false
         if (!port.answerSecret(secret.requestId, value)) return false
-        mutableState.value = current.copy(turns = current.turns.dropLast(1) + turn.copy(secret = null))
+        mutableState.value = current.withTurn(turn) { copy(secret = null) }
         return true
     }
 
     /** Answers the open question on the active turn. An empty answer skips it. The card changes only when delivered. */
     open fun answerQuestion(answer: String) {
         val current = mutableState.value
-        val turn = current.turns.lastOrNull() ?: return
+        val turn = current.cardTurn() ?: return
         val question = turn.question ?: return
         if (question.answer != null) return
         if (!port.answerQuestion(question.requestId, answer)) return
-        mutableState.value = current.copy(
-            turns = current.turns.dropLast(1) + turn.copy(question = question.copy(answer = answer)),
-        )
+        mutableState.value = current.withTurn(turn) { copy(question = question.copy(answer = answer)) }
     }
 
     open fun answerApproval(answer: TurnApprovalAnswer) {
         val current = mutableState.value
-        val turn = current.turns.lastOrNull() ?: return
+        val turn = current.cardTurn() ?: return
         val approval = turn.approval ?: return
         if (approval.answered != null) return
         if (!port.answer(approval.requestId, answer)) return
-        mutableState.value = current.copy(
-            turns = current.turns.dropLast(1) + turn.copy(approval = approval.copy(answered = answer)),
-        )
+        mutableState.value = current.withTurn(turn) { copy(approval = approval.copy(answered = answer)) }
+    }
+
+    /** The turn whose cards are on screen (M2.0): the running one, else the last. */
+    private fun TypedChatState.cardTurn(): TypedChatTurn? =
+        turns.firstOrNull { it.turnId != null && it.turnId == runningTurnId } ?: turns.lastOrNull()
+
+    private fun TypedChatState.withTurn(turn: TypedChatTurn, update: TypedChatTurn.() -> TypedChatTurn): TypedChatState {
+        val index = turns.indexOfFirst { it === turn }
+        return if (index < 0) this else copy(turns = turns.subList(0, index) + turn.update() + turns.subList(index + 1, turns.size))
     }
 
     /**
@@ -923,14 +1079,24 @@ internal open class TypedChatController(
      * to stop too. A late update from the stopped stream is ignored.
      */
     open fun stop() {
-        if (!mutableState.value.busy) return
-        generation++
-        active?.cancel()
-        mutableState.value = mutableState.value.streamEnded()
+        val current = mutableState.value
+        if (!current.busy) return
+        val runningHere = current.turns.firstOrNull { it.turnId != null && it.turnId == current.runningTurnId }
+        if (runningHere != null && runningHere !== current.turns.last()) {
+            // another device's turn runs and the phone's own prompt waits behind it: only the running turn ends here
+            mutableState.value = current.runningEnded()
+        } else {
+            generation++
+            active?.cancel()
+            mutableState.value = current.streamEnded()
+        }
         scope.launch { port.interrupt() }
     }
 
     private var historyLoaded = false
+
+    /** The turn the port marked as running in a transcript it read: none when the server has nothing in flight. */
+    private fun runningId(turns: List<TypedChatTurn>): String? = turns.lastOrNull { it.turnId != null && it.status == TypedChatTurn.Status.Sending }?.turnId
 
     /** Loads the stored chat's earlier turns, once. A chat that already has turns is left as it is. */
     fun loadHistory() {
@@ -946,7 +1112,8 @@ internal open class TypedChatController(
                 emptyList()
             }
             mutableState.value = if (turns.isNotEmpty() && mutableState.value.turns.isEmpty()) {
-                mutableState.value.copy(turns = turns, loadingChat = false)
+                // a turn the server has running as the chat is read is shown in flight, and followed (M2.0)
+                mutableState.value.copy(turns = turns, loadingChat = false, runningTurnId = runningId(turns))
             } else {
                 mutableState.value.copy(loadingChat = false)
             }
@@ -991,7 +1158,7 @@ internal open class TypedChatController(
                 emptyList()
             }
             // a chat that could not be loaded leaves the one before it, never its placeholders
-            mutableState.value = if (turns.isNotEmpty()) TypedChatState(draft = before.draft, turns = turns) else before.copy(loadingChat = false)
+            mutableState.value = if (turns.isNotEmpty()) TypedChatState(draft = before.draft, turns = turns, runningTurnId = runningId(turns)) else before.copy(loadingChat = false)
         }
         return true
     }

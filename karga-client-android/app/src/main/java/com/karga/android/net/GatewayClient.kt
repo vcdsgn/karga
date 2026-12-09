@@ -60,6 +60,10 @@ import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.atomic.AtomicLong
@@ -1049,6 +1053,53 @@ class GatewayClient(
             ),
         )
 
+    /** What Hermes came back with for an approval answer sent as `approval.respond`. */
+    enum class ApprovalOutcome {
+        /** The agent runs with the answer, and every attached device hears the request withdrawn. */
+        Delivered,
+        /** The request was already settled (answered or timed out elsewhere): nothing waits for an answer any more. */
+        Settled,
+        /** Hermes could not apply the answer: the request is still open, and the card asks again. */
+        Refused,
+        /** Nothing went out, or no answer came back. */
+        Unsent,
+    }
+
+    /**
+     * Answers an approval through Hermes' own `approval.respond` (M2.0, A2): the request is then withdrawn for every
+     * attached device, where an answer frame reaches the agent through this socket only and leaves another device's
+     * card standing. A `resolved` of 1 or more is [ApprovalOutcome.Delivered]; 0 is [ApprovalOutcome.Settled]. A
+     * Hermes without the method gets the answer frame, as before.
+     */
+    suspend fun answerApproval(prompt: AgentPrompt.Approval, choice: ApprovalChoice, all: Boolean? = null): ApprovalOutcome {
+        if (!socketUp || status.value !is TransportStatus.Online) return ApprovalOutcome.Unsent
+        val params = buildJsonObject {
+            prompt.params.sessionId?.let { put("session_id", it) }
+            // the approval's own id, the one Hermes files it under; without it Hermes would answer the oldest one
+            put("request_id", prompt.params.requestId)
+            put("choice", GatewayJson.encodeToJsonElement(ApprovalChoice.serializer(), choice).jsonPrimitive.content)
+            all?.let { put("all", it) }
+        }
+        val response = try {
+            request("approval.respond", params)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            return ApprovalOutcome.Unsent
+        }
+        val error = response.frame.error
+        if (error != null) {
+            return when (error.code) {
+                SRQ_UNSUPPORTED_CODE -> if (respondApproval(prompt, choice, all)) ApprovalOutcome.Delivered else ApprovalOutcome.Unsent
+                // the session is gone and no live session holds the request: nothing waits for an answer
+                STALE_SESSION -> ApprovalOutcome.Settled
+                else -> ApprovalOutcome.Refused
+            }
+        }
+        val resolved = (response.frame.result as? JsonObject)?.get("resolved")?.jsonPrimitive?.intOrNull ?: 0
+        return if (resolved >= 1) ApprovalOutcome.Delivered else ApprovalOutcome.Settled
+    }
+
     /** Single-question clarify; empty string = cancel-all (a result without `answers`, per the contract). */
     fun respondClarify(prompt: AgentPrompt.Clarify, answer: String): Boolean {
         // Upstream's multi-question set: a lone value answers the first question
@@ -1188,6 +1239,9 @@ class GatewayClient(
         private const val EVENT_BUFFER = 1024
         private const val PROMPT_BUFFER = 64
         private const val RESYNC_BUFFER = 16
+
+        /** Hermes' code for a session it no longer has; its answers by durable identity cover what can still be found. */
+        private const val STALE_SESSION = 4001
 
         /** JSON-RPC error code for "method not supported by this client". */
         const val SRQ_UNSUPPORTED_CODE = -32601
