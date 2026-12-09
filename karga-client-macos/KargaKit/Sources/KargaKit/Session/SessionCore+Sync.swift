@@ -155,7 +155,8 @@ extension SessionCore {
         state.sessionId = resumed.sessionId
         state.transcript.replaceConfirmed(with: resumed.messages, whole: !(resumed.messagesOmitted ?? false))
         if let inflight = resumed.inflight, (inflight.streaming ?? false) {
-            state.transcript.inflight = inflight
+            // the rows say what the turn holds so far: its pieces continue from their end (M2.0)
+            state.transcript.adoptInflight(inflight)
         } else if resumed.inflight == nil {
             state.transcript.inflight = nil
         }
@@ -187,6 +188,11 @@ extension SessionCore {
             if replayed.latestSeq > 0 {
                 await watermarks.setSeq(sessionId: sessionId, seq: replayed.latestSeq)
                 state.latestSeq = max(state.latestSeq ?? 0, replayed.latestSeq)
+            }
+            if state.transcript.stream.joined, state.transcript.inflight != nil {
+                // the turn still runs, and the gap's pieces were older than its rows (M2.0): the rows are read again,
+                // and the stream continues from their end
+                Task { await refetch() }
             }
         } catch {
             fail("replay failed: \(error)")
@@ -243,7 +249,13 @@ extension SessionCore {
     private func refetchOnce(sessionId: String, attempt: Int) async throws {
         let resumed = try await resume(sessionId)
         state.transcript.replaceConfirmed(with: resumed.messages, whole: !(resumed.messagesOmitted ?? false))
-        if resumed.inflight == nil {
+        if let inflight = resumed.inflight {
+            if (inflight.streaming ?? false), state.transcript.inflight != nil {
+                // the rows are ahead of a stream that was joined or that dropped a piece (M2.0): the screen takes their
+                // text, and the pieces that come next continue from their end
+                state.transcript.adoptInflight(inflight)
+            }
+        } else {
             state.transcript.inflight = nil
         }
         let maxRow = state.transcript.rows.compactMap(\.rowId).max() ?? 0
@@ -258,7 +270,11 @@ extension SessionCore {
         if let eventSession = event.sessionId, eventSession != state.sessionId {
             return
         }
-        var outcome = state.transcript.apply(event)
+        let replayedPiece = catchingUp && state.transcript.stream.joined
+            && (event.type == GatewayEvents.messageDelta || event.type == GatewayEvents.messageInterim)
+        // the gap's pieces of a turn whose rows were just shown are older than those rows (M2.0): nothing to place,
+        // and the rows are read again once the gap is applied
+        var outcome: Transcript.Outcome = replayedPiece ? .unchanged : state.transcript.apply(event)
         if event.type != GatewayEvents.messageDelta && event.type != GatewayEvents.reasoningDelta {
             // types and counts only, never text (M1.8 timings come from the unified log)
             let verdict = String(describing: outcome)

@@ -10,6 +10,10 @@ struct TranscriptTests {
         GatewayEventParams(type: type, sessionId: "fixture-session-0001", seq: seq, payload: JSONValue.parseLenient(payload))
     }
 
+    private func delta(_ text: String, offset: Int64, segment: Int64) -> GatewayEventParams {
+        GatewayEventParams(type: GatewayEvents.messageDelta, sessionId: "fixture-session-0001", seq: 4, payload: ["text": .string(text), "offset": .int(offset), "segment": .int(segment)])
+    }
+
     private func complete(user: Int64?, assistant: Int64?, text: String) -> GatewayEventParams {
         var persisted: [String: JSONValue] = ["row_ids": .array([user.map(JSONValue.int) ?? .null, assistant.map(JSONValue.int) ?? .null].filter { if case .null = $0 { return false }; return true })]
         if let user { persisted["user_row_id"] = .int(user) }
@@ -42,16 +46,87 @@ struct TranscriptTests {
     }
 
     @Test
-    func aSpliceContinuesWhereTheInflightTextEnds() {
+    func aJoinedTurnContinuesWhereTheRowsEnd() {
         var transcript = Transcript()
-        transcript.inflight = InflightTurn(user: nil, assistant: "Hel", streaming: true)
+        transcript.adoptInflight(InflightTurn(user: nil, assistant: "Hel", streaming: true))
         transcript.streamingTurnID = "t1"
-        transcript.apply(event(GatewayEvents.messageDelta, #"{"text":"lo","offset":3}"#))
+        transcript.apply(delta("lo", offset: 3, segment: 0))
         #expect(transcript.inflight?.assistantText == "Hello")
-        transcript.apply(event(GatewayEvents.messageDelta, #"{"text":"x","offset":1}"#))
-        #expect(transcript.inflight?.assistantText == "Hx", "a delta at an offset inside the text replaces from there")
-        transcript.apply(event(GatewayEvents.messageDelta, #"{"text":"!","offset":99}"#))
-        #expect(transcript.inflight?.assistantText == "Hx!", "an offset past a gap appends; the complete carries the truth")
+        // a piece the rows hold already, and one that leaves a hole, are nothing: the rows decide at the end
+        #expect(transcript.apply(delta("H", offset: 0, segment: 0)) == .unchanged)
+        #expect(transcript.apply(delta("far", offset: 9, segment: 0)) == .unchanged)
+        #expect(transcript.inflight?.assistantText == "Hello")
+    }
+
+    @Test
+    func offsetsCountUTF16Units() {
+        var transcript = Transcript()
+        // four graphemes, five UTF-16 units
+        transcript.adoptInflight(InflightTurn(user: nil, assistant: "Hi \u{1F44B}", streaming: true))
+        transcript.streamingTurnID = "t1"
+        transcript.apply(delta(" there", offset: 5, segment: 0))
+        #expect(transcript.inflight?.assistantText == "Hi \u{1F44B} there")
+        // a piece the rows hold already, at an offset that by grapheme count sat inside the emoji
+        transcript.apply(delta("…", offset: 3, segment: 0))
+        #expect(transcript.inflight?.assistantText == "Hi \u{1F44B} there", "a piece the rows hold is nothing, wherever its offset falls")
+    }
+
+    @Test
+    func aCommentaryBesideToolCallsStaysAndTheAnswerGoesOnAfterIt() {
+        var transcript = Transcript()
+        transcript.apply(event(GatewayEvents.messageStart, seq: 3, #"{"turn_id":"t1"}"#))
+        transcript.apply(delta("Let me check", offset: 0, segment: 0))
+        // the commentary closes the first segment; the answer streams as the next one, from offset 0
+        transcript.apply(event(GatewayEvents.messageInterim, seq: 4, #"{"text":"Let me check"}"#))
+        transcript.apply(delta("It is ", offset: 0, segment: 1))
+        transcript.apply(delta("42.", offset: 6, segment: 1))
+        #expect(transcript.inflight?.assistantText == "Let me checkIt is 42.", "the commentary is not replaced by the answer")
+    }
+
+    @Test
+    func aSecondCommentaryDoesNotEraseTheFirst() {
+        var transcript = Transcript()
+        transcript.apply(event(GatewayEvents.messageStart, seq: 3, #"{"turn_id":"t1"}"#))
+        transcript.apply(delta("One ", offset: 0, segment: 0))
+        transcript.apply(event(GatewayEvents.messageInterim, seq: 4, #"{"text":"One "}"#))
+        transcript.apply(delta("two ", offset: 0, segment: 1))
+        transcript.apply(event(GatewayEvents.messageInterim, seq: 5, #"{"text":"two "}"#))
+        transcript.apply(delta("done.", offset: 0, segment: 2))
+        #expect(transcript.inflight?.assistantText == "One two done.")
+    }
+
+    @Test
+    func aTurnJoinedAfterASealTakesTheNextSegmentFromItsStart() {
+        var transcript = Transcript()
+        transcript.adoptInflight(InflightTurn(user: nil, assistant: "Let me check", streaming: true))
+        transcript.streamingTurnID = "t1"
+        transcript.apply(event(GatewayEvents.messageInterim, seq: 4, #"{"text":"Let me check"}"#))
+        transcript.apply(delta("It is ", offset: 0, segment: 1))
+        transcript.apply(delta("42.", offset: 6, segment: 1))
+        #expect(transcript.inflight?.assistantText == "Let me checkIt is 42.")
+        #expect(transcript.apply(delta("late", offset: 20, segment: 1)) == .unchanged, "a hole waits for the rows")
+        #expect(transcript.inflight?.assistantText == "Let me checkIt is 42.")
+    }
+
+    @Test
+    func aTurnJoinedMidSegmentIsPlacedByTheFirstPiece() {
+        var transcript = Transcript()
+        // the commentary (13 units), then the answer's first three: the rows end inside the answer's segment
+        transcript.adoptInflight(InflightTurn(user: nil, assistant: "Let me checkIt ", streaming: true))
+        transcript.streamingTurnID = "t1"
+        transcript.apply(delta("is ", offset: 3, segment: 1))
+        transcript.apply(delta("42.", offset: 6, segment: 1))
+        #expect(transcript.inflight?.assistantText == "Let me checkIt is 42.")
+        // a piece of the sealed segment, re-streamed: inside what the screen holds
+        #expect(transcript.apply(delta("check", offset: 8, segment: 0)) == .unchanged)
+        #expect(transcript.inflight?.assistantText == "Let me checkIt is 42.")
+    }
+
+    @Test
+    func aStoredTranscriptWithoutTheStreamDecodes() {
+        let stored = #"{"rows":[],"inflight":{"assistant":"so far","streaming":true},"streamingTurnID":"t1","completedTurnIDs":[],"whole":false,"notices":[]}"#
+        let transcript = try? JSONDecoder().decode(Transcript.self, from: Data(stored.utf8))
+        #expect(transcript?.inflight?.assistantText == "so far", "a snapshot from before the stream was kept loads")
     }
 
     @Test

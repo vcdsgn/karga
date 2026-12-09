@@ -28,8 +28,9 @@ public struct MessageStartPayload: Sendable, Hashable, Codable {
     private enum CodingKeys: String, CodingKey { case turnId = "turn_id" }
 }
 
-/// `message.delta`: `text` continues the reply at `offset` of the `segment` of `turn_id`. A device that joined
-/// mid-turn splices at `offset == len(inflight.assistant)` (M0 trace §4).
+/// `message.delta`: `text` continues the reply at `offset` of the `segment` of `turn_id`. `offset` counts UTF-16 units
+/// and starts again at each `message.interim`; a device that joined mid-turn continues where the rows end, a piece
+/// the screen holds is nothing, and one that leaves a hole waits for the rows (M2.0, `StreamPlacer`; M0 trace §4).
 public struct StreamDeltaPayload: Sendable, Hashable, Codable {
     public var text: String
     public var turnId: String?

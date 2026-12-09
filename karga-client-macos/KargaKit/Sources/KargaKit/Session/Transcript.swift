@@ -49,6 +49,90 @@ public struct TranscriptRow: Sendable, Hashable, Codable, Identifiable {
     }
 }
 
+/// Where the running turn's reply is, in the server's coordinates (M2.0). `message.delta` carries each piece's
+/// `segment` and its `offset` in that segment, counted in UTF-16 units (`tui_gateway/stream_segments.py`), and the
+/// offset starts again at each `message.interim`: a commentary beside tool calls closes the segment and the answer
+/// streams as the next one. So a piece's place in the whole reply is where its segment began plus its offset, and a
+/// piece is appended only when it comes exactly at the end of what the screen holds: one the screen holds already is
+/// dropped, and so is one that leaves a hole (nothing after a hole would be placed right; the rows decide at the end).
+/// A Swift `String` counts grapheme clusters, so every length here is `utf16.count`.
+public struct StreamPlacer: Sendable, Hashable {
+    public enum Verdict: Sendable, Hashable {
+        /// The piece comes at the end of the screen's text: append it.
+        case append
+        /// The screen holds the piece already.
+        case held
+        /// The piece leaves a hole: something before it is missing.
+        case hole
+    }
+
+    /// The segment the stream is in; nil after rows were shown, until a piece or a seal says it.
+    private(set) var segment: Int64?
+    /// Where the current segment began in the whole reply.
+    private var base = 0
+    /// What the screen holds of the reply.
+    private(set) var shown = 0
+    /// The end of the reply as the server has streamed it so far, placed or dropped.
+    private var end = 0
+    /// An interim closed a segment after the latest rows, before any piece said which segment is current.
+    private var sealed = false
+    /// The rows were shown for this turn: its pieces may end in any segment, and the first one after them says which.
+    public private(set) var joined = false
+
+    init() {}
+
+    /// A turn seen from its start: the reply began at 0, in the first segment.
+    mutating func started() {
+        segment = 0
+        base = 0
+        shown = 0
+        end = 0
+        sealed = false
+        joined = false
+    }
+
+    /// The rows of a running turn: the screen holds `text` of the reply so far, and its stream continues from their end.
+    mutating func showRows(_ text: String) {
+        segment = nil
+        base = 0
+        shown = text.utf16.count
+        end = shown
+        sealed = false
+        joined = true
+    }
+
+    /// An interim closed the reply's segment: what streams next begins at the reply's end, from offset 0.
+    mutating func seal() {
+        if let segment {
+            self.segment = segment + 1
+            base = end
+        } else {
+            sealed = true
+        }
+    }
+
+    /// Where a piece belongs, and whether the screen takes it. A piece without an offset (a server that stamps none)
+    /// continues the screen's text, as before.
+    mutating func place(segment pieceSegment: Int64?, offset: Int64?, text: String) -> Verdict {
+        guard let offset else { return .append }
+        let length = text.utf16.count
+        let pieceSegment = pieceSegment ?? 0
+        if segment == nil {
+            // the rows end inside this piece's segment, at its offset; or, after a seal, where the segment began
+            segment = pieceSegment
+            base = sealed ? shown : shown - Int(offset)
+        } else if pieceSegment > segment! {
+            segment = pieceSegment
+            base = end
+        }
+        let at = base + Int(offset)
+        end = max(end, at + length)
+        guard at == shown else { return at < shown ? .held : .hole }
+        shown = end
+        return .append
+    }
+}
+
 /// What the device applies an event to: confirmed rows, the turn in flight, and what it knows about gaps.
 public struct Transcript: Sendable, Hashable, Codable {
     public var rows: [TranscriptRow] = []
@@ -59,6 +143,13 @@ public struct Transcript: Sendable, Hashable, Codable {
     /// truncated replay). An absence can only be proven against a whole transcript (spec §4.3).
     public var whole: Bool = false
     public var notices: [String] = []
+    /// Where the running turn's reply is, in the server's coordinates: recomputed from the rows whenever they are
+    /// shown, so it is not persisted.
+    public var stream = StreamPlacer()
+
+    private enum CodingKeys: String, CodingKey {
+        case rows, inflight, streamingTurnID, completedTurnIDs, whole, notices
+    }
 
     public init() {}
 
@@ -94,6 +185,13 @@ public struct Transcript: Sendable, Hashable, Codable {
         case needsTranscript
     }
 
+    /// Shows the turn the server has running, from its rows: the reply so far is what the screen holds, and the
+    /// pieces that stream next continue from its end (a join, or rows read again while the turn runs).
+    public mutating func adoptInflight(_ turn: InflightTurn) {
+        inflight = turn
+        stream.showRows(turn.assistantText)
+    }
+
     /// Applies one live or replayed event. A replay never duplicates a row: a `message.complete` for a turn
     /// already complete updates that row in place, a delta after the complete changes nothing.
     @discardableResult
@@ -123,26 +221,34 @@ public struct Transcript: Sendable, Hashable, Codable {
         }
         inflight = InflightTurn(user: nil, assistant: "", streaming: true, status: "running")
         streamingTurnID = turnID
+        stream.started()
         return .changed
     }
 
     private mutating func applyDelta(_ payload: JSONValue) -> Outcome {
         guard var turn = inflight, streamingTurnID.map({ !completedTurnIDs.contains($0) }) ?? true else { return .unchanged }
         guard let delta = payload.decodingLenient(as: StreamDeltaPayload.self) else { return .unchanged }
-        if let offset = delta.offset, offset <= turn.assistantText.count {
-            // splice: a device that joined mid-turn continues exactly where its inflight text ends (M0)
-            let split = turn.assistantText.index(turn.assistantText.startIndex, offsetBy: Int(offset))
-            turn.assistant = String(turn.assistantText[..<split]) + delta.text
-        } else {
-            turn.assistant = turn.assistantText + delta.text
-        }
+        // the server's stamp says where this piece belongs (M2.0): a device that joined mid-turn continues exactly
+        // where the rows end, a piece the screen holds is nothing, and one that leaves a hole waits for the rows
+        guard stream.place(segment: delta.segment, offset: delta.offset, text: delta.text) == .append else { return .unchanged }
+        turn.assistant = turn.assistantText + delta.text
         inflight = turn
         return .changed
     }
 
     private mutating func applyInterim(_ payload: JSONValue) -> Outcome {
         guard var turn = inflight else { return .unchanged }
-        turn.assistant = payload["text"]?.flattenedText ?? turn.assistant
+        // only a screen that holds nothing of this turn (it joined as the commentary closed) takes the commentary
+        // from here: the rows' rule, from their end
+        if turn.assistantText.isEmpty {
+            let text = payload["text"]?.flattenedText ?? ""
+            if !text.isEmpty {
+                turn.assistant = text
+                stream.showRows(text)
+            }
+        }
+        // a commentary beside tool calls closes the reply's segment: the answer streams as the next one, from offset 0
+        stream.seal()
         inflight = turn
         return .changed
     }
@@ -167,6 +273,7 @@ public struct Transcript: Sendable, Hashable, Codable {
         }
         inflight = nil
         streamingTurnID = nil
+        stream = StreamPlacer()
         if let warning = complete.warning, !warning.isEmpty {
             notices.append(warning)
         }
