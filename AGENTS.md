@@ -100,7 +100,10 @@ User-visible Android work needs device evidence: a screencap and a crash-free lo
 
 ## Commits and hand-off
 
-- One commit per task: `KARGA-<ID>: <what changed>`. Report its hash.
+- One commit per task: `KARGA-<COMPONENT>: <what changed>`, the component named as its directory is: `KARGA-CORE:`,
+  `KARGA-WHISPER:`, `KARGA-CLIENT-ANDROID:`, `KARGA-CLIENT-MACOS:`. A change that is no single component's names its
+  area (`KARGA-CI:`, `KARGA-DOCS:`, `KARGA-RELEASE:`, `KARGA-SETUP:`). Subjects already published keep what they say.
+  Report the hash.
 - A release (a Play upload or a release tag) adds its entry to CHANGELOG.md in the commit that raises `versionCode` (K77).
 - In the hand-off, state what changed, what ran (with counts), any service restarts, and what could not be verified.
 - Keep proposed, implemented, tested and deployed distinct. A failing or partial change is not done.
