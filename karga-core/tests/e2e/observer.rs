@@ -44,6 +44,9 @@ struct GwState {
     /// When set, `session.active_list` answers a JSON-RPC error instead
     /// (the fail-open lane).
     active_list_error: Arc<std::sync::atomic::AtomicBool>,
+    /// `session.history` answers by session id, as the test scripts them
+    /// (`{count, messages}`); an unscripted session answers an empty history.
+    history: Arc<Mutex<HashMap<String, serde_json::Value>>>,
     sinks: Arc<Mutex<Vec<mpsc::UnboundedSender<AxMessage>>>>,
 }
 
@@ -60,6 +63,7 @@ struct MockGateway {
     rows: Arc<Mutex<Vec<serde_json::Value>>>,
     live: Arc<Mutex<Vec<serde_json::Value>>>,
     active_list_error: Arc<std::sync::atomic::AtomicBool>,
+    history: Arc<Mutex<HashMap<String, serde_json::Value>>>,
     inject_tx: mpsc::UnboundedSender<serde_json::Value>,
     close_tx: mpsc::UnboundedSender<()>,
 }
@@ -74,6 +78,7 @@ impl MockGateway {
         let rows: Arc<Mutex<Vec<serde_json::Value>>> = Arc::default();
         let live: Arc<Mutex<Vec<serde_json::Value>>> = Arc::default();
         let active_list_error = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let history: Arc<Mutex<HashMap<String, serde_json::Value>>> = Arc::default();
         let sinks: Arc<Mutex<Vec<mpsc::UnboundedSender<AxMessage>>>> = Arc::default();
         let (inject_tx, mut inject_rx) = mpsc::unbounded_channel::<serde_json::Value>();
         let (close_tx, mut close_rx) = mpsc::unbounded_channel::<()>();
@@ -85,6 +90,7 @@ impl MockGateway {
                 rows: rows.clone(),
                 live: live.clone(),
                 active_list_error: active_list_error.clone(),
+                history: history.clone(),
                 sinks: sinks.clone(),
             }),
         );
@@ -117,6 +123,7 @@ impl MockGateway {
             rows,
             live,
             active_list_error,
+            history,
             inject_tx,
             close_tx,
         }
@@ -138,6 +145,14 @@ impl MockGateway {
     /// Set the live-registry rows `session.active_list` answers with.
     fn set_live(&self, live: Vec<serde_json::Value>) {
         *self.live.lock().unwrap() = live;
+    }
+
+    /// Script the transcript `session.history` answers for `sid`.
+    fn set_history(&self, sid: &str, messages: Vec<serde_json::Value>) {
+        self.history.lock().unwrap().insert(
+            sid.to_string(),
+            serde_json::json!({"count": messages.len(), "messages": messages}),
+        );
     }
 
     /// Make `session.active_list` answer an error (fail-open lane).
@@ -272,6 +287,13 @@ async fn gw_conn(socket: WebSocket, st: GwState) {
             "session.resume" => serde_json::json!({
                 "session_id": v["params"]["session_id"],
             }),
+            "session.history" => st
+                .history
+                .lock()
+                .unwrap()
+                .get(v["params"]["session_id"].as_str().unwrap_or(""))
+                .cloned()
+                .unwrap_or_else(|| serde_json::json!({"count": 0, "messages": []})),
             "ping" => serde_json::json!({"pong": true}),
             _ => {
                 continue;
@@ -848,4 +870,48 @@ async fn active_list_error_fails_open() {
     })
     .await;
     assert_eq!(sc.metrics.snapshot().sweep_growth_pushes, 1);
+}
+
+/// 2026-12-10 (the notifications-with-nothing-behind-them trace): a Bot
+/// Chat row grows the moment the job's own row lands — the turn runs in the
+/// gateway process, where `session.active_list` cannot see it — so that
+/// growth is not a finished turn. The push waits until the row lies still and
+/// `session.history` ends with the assistant's reply: ONE push, after it.
+#[tokio::test]
+async fn a_bot_chat_growth_pushes_once_its_reply_row_is_there() {
+    let gw = MockGateway::spawn().await;
+    let sk = test_key(37);
+    let bot_row = |count: i64| row("s-bot", "Bot Chat", "karga", count, Some("s-bot"));
+    let job_row = serde_json::json!({
+        "role": "user",
+        "text": "[Cronjob \"newsletter cleaner\" output — scheduled job, not the user.]",
+    });
+    gw.set_rows(vec![bot_row(10)]);
+    let sc = spawn_obs_sidecar(gw.addr, &sk).await;
+    wait_for_method(&gw, "session.list").await; // the baseline: never a push
+    tokio::time::sleep(Duration::from_millis(500)).await;
+
+    // The job's row lands: the turn has only started.
+    gw.set_rows(vec![bot_row(11)]);
+    gw.set_history("s-bot", vec![job_row.clone()]);
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert_eq!(sc.metrics.snapshot().push_sent, 0, "the job's own row never pushes");
+
+    // The reply is stored and the row lies still: asked about after the settle
+    // delay, pushed once.
+    gw.set_rows(vec![bot_row(12)]);
+    gw.set_history(
+        "s-bot",
+        vec![job_row, serde_json::json!({"role": "assistant", "text": "Nothing to clean today."})],
+    );
+    wait_until("settle push", Duration::from_secs(25), || {
+        sc.metrics.snapshot().push_sent == 1
+    })
+    .await;
+    assert!(
+        !gw.method_calls("session.history").is_empty(),
+        "the reply's row was read before the push"
+    );
+    tokio::time::sleep(Duration::from_secs(7)).await;
+    assert_eq!(sc.metrics.snapshot().push_sent, 1, "exactly one push for the turn");
 }

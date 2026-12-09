@@ -14,6 +14,10 @@
 //! - runs the 5-minute `session.list` sweep with high-water marks in the
 //!   push state file (`message_count` only — the bulk listing carries no
 //!   `live_message_count`, contract §3 N12 correction);
+//! - for a Bot Chat row that grew, pushes only once the row lies still and
+//!   its last message is the assistant's reply: a cron job's turn runs in
+//!   another process than the dashboard, so the `session.active_list` guard
+//!   cannot see it, and the first store is the job's own row;
 //! - suppresses every push while the sidecar has a live `/ws` client
 //!   session for the target device (`LiveDevices`).
 
@@ -47,6 +51,13 @@ const HOLD_CAP: usize = 16;
 /// (tui_gateway/change_watcher.py:288,301), so a debounce past the floor
 /// sees a finished turn's terminal store, not a mid-stream one.
 const TRIGGER_DEBOUNCE: Duration = Duration::from_millis(2500);
+/// A Bot Chat row that grew must lie still this long before the observer asks
+/// whether its turn is finished, and is asked again at this rhythm while no
+/// reply row is there yet.
+const SETTLE_DELAY: Duration = Duration::from_secs(5);
+/// How long the observer waits for the reply's row after the row last moved
+/// before it pushes anyway: a possibly-mid-turn wake beats a missing doorbell.
+const SETTLE_FAIL_OPEN: Duration = Duration::from_secs(120);
 
 /// In-flight pass state (one `session.list` +, if it found growth, one
 /// `session.active_list` running-guard), plus the armed trigger timer.
@@ -61,8 +72,15 @@ struct SweepFlow {
     pending_marks: Option<HashMap<String, SweepMark>>,
     /// Growth the guard is deciding on.
     pending_growth: Vec<(String, i64)>,
-    /// Trigger label of the running pass: "sweep" (300 s backstop) or
-    /// "reply" (sessions.changed).
+    /// The rows of the last pass that are the Bot Chat, by id: their turns
+    /// are not visible to the guard.
+    bot_chat: HashSet<String>,
+    /// Outstanding `session.history` id, the row it asks about, and when it was sent.
+    pending_history: Option<(u64, String, tokio::time::Instant)>,
+    /// The rows of the last `session.list` answer, for the rows waited for.
+    last_rows: Vec<serde_json::Value>,
+    /// Trigger label of the running pass: "sweep" (300 s backstop), "reply"
+    /// (sessions.changed) or "settle" (a Bot Chat row that is waited for).
     via: &'static str,
     /// Trailing-edge timer armed by `sessions.changed` (N12.7).
     changed_at: Option<tokio::time::Instant>,
@@ -97,6 +115,7 @@ pub fn spawn(
             live,
             metrics,
             held: HashSet::new(),
+            settling: HashMap::new(),
             baselined: false,
             next_id: 1,
         };
@@ -110,9 +129,80 @@ struct Observer {
     metrics: Arc<Metrics>,
     /// Session ids this connection holds (Bot Chat + sweep growth resumes).
     held: HashSet<String>,
+    /// Bot Chat rows that grew and are waited for, by id.
+    settling: HashMap<String, SettleWatch>,
     /// First successful `session.list` baselines without pushing.
     baselined: bool,
     next_id: u64,
+}
+
+/// A Bot Chat row that grew. Its turn runs in the gateway process, not in the
+/// one that answers `session.active_list` ("live TUI sessions in this
+/// process", tui_gateway/methods_session.py), so the guard reads the row as
+/// idle while the turn has only started, and the job's own row is the growth.
+/// The push waits until the row lies still and `session.history` ends with
+/// the assistant's reply.
+#[derive(Clone, Copy, Debug)]
+struct SettleWatch {
+    /// The row's `message_count` as last seen.
+    count: i64,
+    /// When that count last moved.
+    quiet_since: tokio::time::Instant,
+    /// When the row is asked about next.
+    next_check: tokio::time::Instant,
+}
+
+impl SettleWatch {
+    fn new(count: i64, now: tokio::time::Instant) -> Self {
+        Self { count, quiet_since: now, next_check: now + SETTLE_DELAY }
+    }
+
+    /// What the sweep saw of the row.
+    fn saw(&mut self, count: i64, now: tokio::time::Instant) {
+        if count > self.count {
+            self.count = count;
+            self.quiet_since = now;
+            self.next_check = now + SETTLE_DELAY;
+        }
+    }
+
+    /// Whether the row is asked about now, and whether the wait is over without a reply.
+    fn verdict(&self, now: tokio::time::Instant) -> SettleVerdict {
+        if now < self.next_check {
+            SettleVerdict::Wait
+        } else if now.duration_since(self.quiet_since) >= SETTLE_FAIL_OPEN {
+            SettleVerdict::FailOpen
+        } else {
+            SettleVerdict::Check
+        }
+    }
+
+    /// When the row is looked at next.
+    fn deadline(&self) -> tokio::time::Instant {
+        self.next_check
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum SettleVerdict {
+    /// Not yet: the row moved recently, or was just asked about.
+    Wait,
+    /// Ask `session.history` whether the reply's row is there.
+    Check,
+    /// No reply row for SETTLE_FAIL_OPEN: push anyway (fail-open).
+    FailOpen,
+}
+
+/// Whether a `session.history` answer ends with the assistant's reply: the
+/// last message has role `assistant` (the projection drops an empty text, so
+/// an assistant row there is a reply with text; a turn still working ends
+/// with the job's row or a tool row).
+fn reply_row_present(history: &serde_json::Value) -> bool {
+    history["messages"]
+        .as_array()
+        .and_then(|m| m.last())
+        .map(|last| last["role"].as_str() == Some("assistant") && last["text"].as_str().is_some_and(|t| !t.trim().is_empty()))
+        .unwrap_or(false)
 }
 
 impl Observer {
@@ -228,6 +318,9 @@ impl Observer {
             pending_active: None,
             pending_marks: None,
             pending_growth: Vec::new(),
+            bot_chat: HashSet::new(),
+            pending_history: None,
+            last_rows: Vec::new(),
             via: "sweep",
             changed_at: None,
         };
@@ -241,13 +334,15 @@ impl Observer {
         loop {
             // Materialize the three timers (a far-future sleep for "off").
             let far = tokio::time::Instant::now() + FAR_FUTURE;
+            let settle_at = self.settling.values().map(SettleWatch::deadline).min().unwrap_or(far);
             let mut debounce_sleep = Box::pin(tokio::time::sleep_until(debounce.unwrap_or(far)));
             let mut sweep_sleep = Box::pin(tokio::time::sleep_until(next_sweep));
             let mut changed_sleep =
                 Box::pin(tokio::time::sleep_until(flow.changed_at.unwrap_or(far)));
             let mut ping_sleep = Box::pin(tokio::time::sleep_until(next_ping));
-            let (mut debounced, mut swept, mut triggered, mut pinged) =
-                (false, false, false, false);
+            let mut settle_sleep = Box::pin(tokio::time::sleep_until(settle_at));
+            let (mut debounced, mut swept, mut triggered, mut pinged, mut settled) =
+                (false, false, false, false, false);
 
             let msg = tokio::select! {
                 m = ws.next() => m,
@@ -255,7 +350,40 @@ impl Observer {
                 _ = &mut sweep_sleep => { swept = true; None }
                 _ = &mut changed_sleep => { triggered = true; None }
                 _ = &mut ping_sleep => { pinged = true; None }
+                _ = &mut settle_sleep => { settled = true; None }
             };
+
+            if settled {
+                // A Bot Chat row waited for is looked at: the table is pulled and the row's
+                // history read once it lies still (the same guarded pass, labelled "settle").
+                // A history read the dashboard never answered is asked again, not waited for forever.
+                if flow
+                    .pending_history
+                    .as_ref()
+                    .is_some_and(|(_, _, sent_at)| sent_at.elapsed() > 3 * SETTLE_DELAY)
+                {
+                    tracing::warn!("observer: session.history unanswered; asking again");
+                    flow.pending_history = None;
+                }
+                if flow.pending_list.is_none()
+                    && flow.pending_active.is_none()
+                    && flow.pending_history.is_none()
+                {
+                    flow.via = "settle";
+                    let id = self
+                        .send(
+                            &mut ws,
+                            "session.list",
+                            serde_json::json!({"include_hidden": true}),
+                        )
+                        .await;
+                    if id == 0 {
+                        return true;
+                    }
+                    flow.pending_list = Some(id);
+                }
+                continue;
+            }
 
             if debounced {
                 debounce = None;
@@ -366,10 +494,15 @@ impl Observer {
                         flow.pending_list = None;
                         if let Some(result) = result {
                             let rows = result["sessions"].as_array().cloned().unwrap_or_default();
-                            let (marks, growth) = self.process_list(ws, &rows, pcfg).await;
+                            flow.bot_chat.clear();
+                            flow.last_rows = rows.clone();
+                            let (marks, growth) =
+                                self.process_list(ws, &rows, pcfg, &mut flow.bot_chat).await;
                             if growth.is_empty() {
-                                // No growth: finalize now.
+                                // No growth: finalize now (the rows may still tell a waited-for
+                                // Bot Chat row where it stands).
                                 self.hub.state().set_sweep_marks(marks);
+                                self.settle_check(ws, flow).await;
                             } else {
                                 // N12.7: growth needs the running-guard —
                                 // one `session.active_list` (live registry,
@@ -446,16 +579,68 @@ impl Observer {
                             }
                         }
                         // Marks are swapped atomically (state file 0600).
+                        let counts: HashMap<String, i64> = finished
+                            .iter()
+                            .filter_map(|(sid, _)| marks.get(sid).map(|m| (sid.clone(), m.message_count)))
+                            .collect();
                         self.hub.state().set_sweep_marks(marks);
-                        if !finished.is_empty() {
-                            for (sid, delta) in &finished {
+                        let now = tokio::time::Instant::now();
+                        let mut pushed = false;
+                        for (sid, delta) in &finished {
+                            let count = counts.get(sid).copied().unwrap_or(0);
+                            if flow.bot_chat.contains(sid) {
+                                // The turn runs where the guard cannot see it: the growth is the
+                                // job's own row, and the push waits for the reply's (settle_check).
+                                match self.settling.get_mut(sid) {
+                                    Some(watch) => watch.saw(count, now),
+                                    None => {
+                                        self.settling
+                                            .insert(sid.clone(), SettleWatch::new(count, now));
+                                    }
+                                }
+                                tracing::debug!(
+                                    sid = %sid, delta, count,
+                                    "growth: a Bot Chat turn waits for its reply row"
+                                );
+                            } else {
                                 tracing::info!(
                                     sid = %sid, delta, via = flow.via,
                                     "growth push: turn finished"
                                 );
+                                pushed = true;
                             }
+                        }
+                        if pushed {
                             self.metrics.sweep_growth_push();
                             self.fire(flow.via).await;
+                        }
+                        self.settle_check(ws, flow).await;
+                    }
+                } else if let Some((want, sid, _)) = flow.pending_history.clone() {
+                    if responds_to(&id, want) {
+                        flow.pending_history = None;
+                        let now = tokio::time::Instant::now();
+                        // Only a row still waited for is pushed for (the fail-open bound may have
+                        // let it go while this answer was on its way).
+                        if result.as_ref().is_some_and(reply_row_present) && self.settling.remove(&sid).is_some() {
+                            tracing::info!(
+                                sid = %sid,
+                                "growth push: Bot Chat turn finished (its reply row is there)"
+                            );
+                            self.metrics.sweep_growth_push();
+                            self.fire("settle").await;
+                        } else {
+                            // The turn still runs, or the answer was not the history: the row is
+                            // asked about again after the delay, and gives up at the fail-open bound.
+                            if let Some(err) = &error {
+                                tracing::warn!(
+                                    code = %err["code"],
+                                    "session.history error; the Bot Chat row is asked about again"
+                                );
+                            }
+                            if let Some(watch) = self.settling.get_mut(&sid) {
+                                watch.next_check = now + SETTLE_DELAY;
+                            }
                         }
                     }
                 }
@@ -490,6 +675,7 @@ impl Observer {
                     flow.pending_active = None;
                     flow.pending_marks = None;
                     flow.pending_growth.clear();
+                    flow.pending_history = None;
                     flow.pending_list = Some(id);
                 }
                 t if t == COMPLETE_EVENT => {
@@ -567,6 +753,7 @@ impl Observer {
         ws: &mut Ws,
         rows: &[serde_json::Value],
         pcfg: &PushConfig,
+        bot_chat: &mut HashSet<String>,
     ) -> (HashMap<String, SweepMark>, Vec<(String, i64)>) {
         let old = self.hub.state().sweep_marks();
         let first_run = !self.baselined;
@@ -618,8 +805,11 @@ impl Observer {
             );
             // Hold management: Bot Chat is always held; a karga row with
             // growth is held so later turns arrive live (cap 16).
-            if title == "Bot Chat" && !self.held.contains(id) {
-                to_resume.push(id.to_string());
+            if title == "Bot Chat" {
+                bot_chat.insert(id.to_string());
+                if !self.held.contains(id) {
+                    to_resume.push(id.to_string());
+                }
             } else if source == "karga"
                 && !self.held.contains(id)
                 && growth.iter().any(|(g, _)| g == id)
@@ -664,6 +854,60 @@ impl Observer {
             }
         }
         (new_marks, growth)
+    }
+
+    /// After a `session.list` answer was processed: its rows say where the Bot Chat
+    /// rows waited for stand, and the first that lies still is asked about (one
+    /// `session.history` at a time; its answer decides the push).
+    async fn settle_check(&mut self, ws: &mut Ws, flow: &mut SweepFlow) {
+        let now = tokio::time::Instant::now();
+        for (sid, watch) in self.settling.iter_mut() {
+            let count = flow
+                .last_rows
+                .iter()
+                .find(|r| r["id"].as_str() == Some(sid.as_str()))
+                .and_then(|r| r["message_count"].as_i64());
+            if let Some(count) = count {
+                watch.saw(count, now);
+            }
+        }
+        let mut give_up: Vec<String> = Vec::new();
+        let mut ask: Option<String> = None;
+        for (sid, watch) in self.settling.iter() {
+            if flow.pending_history.as_ref().is_some_and(|(_, asked, _)| asked == sid) {
+                continue; // its answer is on the way and decides
+            }
+            match watch.verdict(now) {
+                SettleVerdict::Wait => {}
+                SettleVerdict::FailOpen => give_up.push(sid.clone()),
+                SettleVerdict::Check => {
+                    if flow.pending_history.is_none() {
+                        ask = Some(sid.clone());
+                        break;
+                    }
+                }
+            }
+        }
+        for sid in &give_up {
+            self.settling.remove(sid);
+            tracing::warn!(
+                sid = %sid,
+                "growth push: a Bot Chat row lay still without a reply row; pushing anyway (fail-open)"
+            );
+        }
+        if !give_up.is_empty() {
+            self.metrics.sweep_growth_push();
+            self.fire("settle").await;
+        }
+        if let Some(sid) = ask {
+            let id = self
+                .send(ws, "session.history", serde_json::json!({"session_id": sid}))
+                .await;
+            if id == 0 {
+                return;
+            }
+            flow.pending_history = Some((id, sid, now));
+        }
     }
 
     /// Fan a trigger out to every registered device, suppressed per device
@@ -928,5 +1172,60 @@ mod wire_tests {
             }
             _ => panic!("error reply is a response"),
         }
+    }
+}
+
+#[cfg(test)]
+mod settle_tests {
+    use super::*;
+
+    #[test]
+    fn a_bot_chat_row_waits_until_it_lies_still() {
+        let t0 = tokio::time::Instant::now();
+        let mut watch = SettleWatch::new(41, t0);
+        assert_eq!(watch.verdict(t0), SettleVerdict::Wait, "not at once: the turn has only started");
+        assert_eq!(watch.verdict(t0 + SETTLE_DELAY), SettleVerdict::Check);
+        // the reply's row lands: the count moves, and the row is asked about a delay later
+        watch.saw(42, t0 + SETTLE_DELAY + Duration::from_secs(3));
+        assert_eq!(watch.count, 42);
+        assert_eq!(watch.verdict(t0 + SETTLE_DELAY + Duration::from_secs(3)), SettleVerdict::Wait);
+        assert_eq!(watch.deadline(), t0 + 2 * SETTLE_DELAY + Duration::from_secs(3));
+        // a row that did not move says nothing new
+        watch.saw(42, t0 + 2 * SETTLE_DELAY);
+        assert_eq!(watch.count, 42);
+    }
+
+    #[test]
+    fn a_row_that_never_gets_its_reply_gives_up_fail_open() {
+        let t0 = tokio::time::Instant::now();
+        let watch = SettleWatch::new(41, t0);
+        let quiet = t0 + SETTLE_FAIL_OPEN;
+        assert_eq!(watch.verdict(quiet - Duration::from_millis(1)), SettleVerdict::Check);
+        assert_eq!(watch.verdict(quiet), SettleVerdict::FailOpen);
+        // a row that moved again is not given up on: it is asked about a delay after the move
+        let mut watch = SettleWatch::new(41, t0);
+        watch.saw(42, t0 + SETTLE_FAIL_OPEN - Duration::from_secs(10));
+        assert_eq!(watch.deadline(), t0 + SETTLE_FAIL_OPEN - Duration::from_secs(10) + SETTLE_DELAY);
+        assert_eq!(watch.verdict(watch.deadline() - Duration::from_millis(1)), SettleVerdict::Wait);
+        assert_eq!(watch.verdict(watch.deadline()), SettleVerdict::Check);
+    }
+
+    #[test]
+    fn the_history_ends_with_the_assistant_reply_only_once_the_turn_is_done() {
+        let history = |messages: &[(&str, &str)]| {
+            serde_json::json!({ "count": messages.len(), "messages": messages
+                .iter()
+                .map(|(role, text)| serde_json::json!({"role": role, "text": text}))
+                .collect::<Vec<_>>() })
+        };
+        assert!(!reply_row_present(&history(&[])), "no rows: nothing to wake for");
+        assert!(
+            !reply_row_present(&history(&[("user", "[Cronjob \"newsletter cleaner\"] run the cleanup")])),
+            "the job's own row is the growth: the turn has only started"
+        );
+        assert!(!reply_row_present(&history(&[("user", "the job"), ("assistant", "let me look"), ("tool", "")])));
+        assert!(!reply_row_present(&history(&[("user", "the job"), ("assistant", "   ")])), "an assistant row without text is no reply");
+        assert!(reply_row_present(&history(&[("user", "the job"), ("assistant", "Nothing to clean today.")])));
+        assert!(reply_row_present(&history(&[("user", "the job"), ("assistant", "looking"), ("tool", ""), ("assistant", "Done: 3 rows.")])));
     }
 }
