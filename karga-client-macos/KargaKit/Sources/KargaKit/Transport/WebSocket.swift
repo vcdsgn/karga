@@ -296,7 +296,8 @@ public final class WebSocketConnection: @unchecked Sendable {
         if length < 126 {
             frame.append(0x80 | UInt8(length))
         } else if length <= 0xFFFF {
-            frame.append(contentsOf: [0x80 | 126, UInt8(length >> 8), UInt8(length & 0xFF)])
+            // typed by hand: GitHub's newer Swift reads the bare `0x80 | 126` in this literal as an Int
+            frame.append(contentsOf: [UInt8(0x80 | 126), UInt8(length >> 8), UInt8(length & 0xFF)])
         } else {
             frame.append(0x80 | 127)
             for shift in stride(from: 56, through: 0, by: -8) {
