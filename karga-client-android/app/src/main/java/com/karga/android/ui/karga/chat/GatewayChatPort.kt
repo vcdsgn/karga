@@ -345,6 +345,36 @@ internal class GatewayChatPort(
     private var holding = false
     private val held = ArrayList<GatewayFrame.Event>()
 
+    /** How many of the held events arrived before the server's answer: its rows hold their text already. -1 without an answer. */
+    private var heldInRows = -1
+
+    /** The rows read are of a turn whose start the phone saw: the pieces held before the answer place the stream exactly. */
+    private var rowsFollowed = false
+
+    // ── where the running turn's reply is, in the server's coordinates (M2.0) ───────────────────
+    // The server stamps every piece of a reply with its `segment` and its `offset` in that segment, in UTF-16 units
+    // (tui_gateway/stream_segments.py), and starts the offset again at each interim: a commentary beside tool calls
+    // closes the segment and the answer streams as the next one. So a piece's place in the whole reply is where its
+    // segment began plus its offset. Counted here in UTF-16 units, as Kotlin measures a string.
+
+    /** What the screen holds of the running turn's reply: a piece continues from here. */
+    private var streamShown = 0
+
+    /** The end of the reply as the server has streamed it so far, held or shown. */
+    private var streamEnd = 0
+
+    /** The segment the stream is in; -1 until a piece or a seal after the latest rows says it. */
+    private var streamSegment = -1
+
+    /** Where the current segment began in the whole reply. */
+    private var streamBase = 0
+
+    /** An interim closed a segment after the latest rows, before any piece said which segment is current. */
+    private var streamSealed = false
+
+    /** What the screen holds of the reply once the pieces the rows hold are counted (a turn seen from its start). */
+    private var rowsReply = 0
+
     // when the reasoning started and whether its end was sent, so "Thought for Ns" is written once, when the reply begins
     private var reasoningStarted: Long? = null
     private var reasoningEnded = false
@@ -399,7 +429,8 @@ internal class GatewayChatPort(
         routerRunning = true
         try {
             scope.launch(start = CoroutineStart.UNDISPATCHED) {
-                client.events.filter { it.frame.params.sessionId == openRuntime }.collect { route(scope, client, it) }
+                // while the chat is asked about, every event is held: the chat's runtime id is known only from its answer
+                client.events.collect { if (holding || isOpenChat(it.frame.params.sessionId)) route(scope, client, it) }
             }
             scope.launch(start = CoroutineStart.UNDISPATCHED) {
                 client.prompts.collect { if (isOpenChat(promptSession(it))) routePrompt(it) }
@@ -408,9 +439,7 @@ internal class GatewayChatPort(
                 client.prompts.collect { if (it is AgentPrompt.Cancelled) withdraw(it.srqId) }
             }
             joinOpenChat(client, stored)
-            holding = false
-            held.forEach { route(scope, client, it) }
-            held.clear()
+            replayHeld(scope, client)
             awaitCancellation()
         } finally {
             routerRunning = false
@@ -430,6 +459,9 @@ internal class GatewayChatPort(
             android.util.Log.w(TAG, "watch: chat not resumed on join: ${failure.javaClass.simpleName}")
             return
         }
+        // the server appends a piece to its rows before it emits it: what arrived before this answer is in the rows read next
+        heldInRows = held.size
+        rowsFollowed = false
         rememberRuntime(resumed)
         val inflight = resumed.inflight
         if (resumed.running != true || inflight == null) return
@@ -440,9 +472,104 @@ internal class GatewayChatPort(
         watchChannel?.send(TypedChatUpdate.TurnStarted(JOINED_TURN_ID, promptOf(inflight.user), inflight.assistant, own = false))
     }
 
+    /**
+     * The events held while the server was asked, oldest first. A piece that arrived before the answer is in the rows,
+     * so the screen holds it under the running turn already: it is not sent again.
+     */
+    private suspend fun replayHeld(scope: CoroutineScope, client: GatewayClient) {
+        val inRows = heldInRows
+        heldInRows = -1
+        try {
+            // the pieces the rows hold are counted first, from the turn's start: they say in which segment, and where in it, the rows end
+            if (rowsFollowed && !ownRunning) {
+                for (index in 0 until minOf(inRows, held.size)) {
+                    val event = held[index]
+                    if (!isOpenChat(event.frame.params.sessionId)) continue
+                    try {
+                        when (event.frame.params.type) {
+                            GatewayEvents.MESSAGE_DELTA -> placeInStream(segmentOf(event), offsetOf(event), pieceOf(event).length, inRows = true)
+                            GatewayEvents.MESSAGE_INTERIM -> sealStream()
+                        }
+                    } catch (malformed: SerializationException) {
+                        android.util.Log.w(TAG, "watch: event not read: ${event.frame.params.type}: ${malformed.javaClass.simpleName}")
+                    }
+                }
+                streamShown = rowsReply
+                rowsFollowed = false
+            }
+            // then everything is routed in order; what arrives meanwhile waits in the list, behind it (holding is still on)
+            var index = 0
+            while (index < held.size) {
+                val event = held[index]
+                index += 1
+                if (!isOpenChat(event.frame.params.sessionId)) continue
+                val type = event.frame.params.type
+                if (index <= inRows && (type == GatewayEvents.MESSAGE_DELTA || type == GatewayEvents.MESSAGE_INTERIM)) continue
+                route(scope, client, event)
+            }
+        } finally {
+            holding = false
+            held.clear()
+        }
+    }
+
+    /**
+     * The screen holds [snapshot] of the running turn's reply, the server's rows at one moment: its stream continues
+     * from their end. Of a turn seen from its start the reply began at 0, in the first segment, and the pieces the rows
+     * hold are counted before anything streams; of one joined late the rows may end in any segment, and the first
+     * piece after them says which.
+     */
+    private fun positionStream(snapshot: String?, fromStart: Boolean = false) {
+        rowsReply = snapshot?.length ?: 0
+        streamShown = if (fromStart) 0 else rowsReply
+        streamEnd = streamShown
+        streamSegment = if (fromStart) 0 else -1
+        streamBase = 0
+        streamSealed = false
+    }
+
+    /** An interim closed the reply's segment: what streams next starts at the reply's end, from offset 0. */
+    private fun sealStream() {
+        if (streamSegment < 0) {
+            streamSealed = true
+        } else {
+            streamSegment += 1
+            streamBase = streamEnd
+        }
+    }
+
+    /**
+     * Whether a piece of another device's reply comes next on the screen, and the reply length it continues from; null
+     * when the rows will say it instead. A piece the screen holds already (the rows of a join end where the stream
+     * was then) is dropped, and so is one that leaves a hole: nothing after a hole is placed right again, and the rows
+     * are read when the turn ends. A piece the server re-streams from the start of its segment lands inside what the
+     * screen holds, and is dropped the same way. A piece already in the rows ([inRows]) only moves the stream's end.
+     */
+    private fun placeInStream(segment: Int, offset: Int?, length: Int, inRows: Boolean = false): Int? {
+        if (offset == null) return if (inRows) null else streamShown.also { streamShown += length }
+        if (streamSegment < 0) {
+            // the rows end inside this piece's segment, at its offset; or, after a seal, where the segment began
+            streamSegment = segment
+            streamBase = if (streamSealed) streamEnd else streamEnd - offset
+        } else if (segment > streamSegment) {
+            streamSegment = segment
+            streamBase = streamEnd
+        }
+        val at = streamBase + offset
+        val end = at + length
+        if (end > streamEnd) streamEnd = end
+        if (inRows || at != streamShown) return null
+        streamShown = end
+        return at
+    }
+
+    private fun pieceOf(event: GatewayFrame.Event): String = Gateway.decodeMessageDelta(event).text
+
     /** The server's rows of the open chat, the running turn among them, as the screen's truth for a turn it did not start. */
     private suspend fun sendRows(resumed: SessionResumeResult, askedAt: Long, running: Boolean) {
         val turns = rowsOf(resumed, resumed.storedSessionId ?: openChat.value ?: return, runningTurnId ?: JOINED_TURN_ID)
+        // the screen's running turn takes its text so far from these rows: the stream is placed from their end
+        if (running) positionStream(resumed.inflight?.assistant)
         chatResyncs.tryEmit(
             ChatResync(
                 turns = turns,
@@ -494,18 +621,22 @@ internal class GatewayChatPort(
                 android.util.Log.w(TAG, "watch: chat not resumed at turn start: ${failure.javaClass.simpleName}")
                 null
             }
+            // the server appends a piece to its rows before it emits it: what arrived before this answer is in the rows
+            heldInRows = if (resumed != null) held.size else -1
+            rowsFollowed = true
             rememberRuntime(resumed)
             val inflight = resumed?.inflight
             ownRunning = candidate != null && isSamePrompt(inflight?.user, candidate)
+            val replySoFar = inflight?.assistant.orEmpty()
             if (ownRunning) {
-                turnChannel?.send(TypedChatUpdate.TurnStarted(id, candidate.orEmpty(), inflight?.assistant.orEmpty(), own = true))
+                turnChannel?.send(TypedChatUpdate.TurnStarted(id, candidate.orEmpty(), replySoFar, own = true))
             } else {
                 if (resumed != null) sendRows(resumed, askedAt, running = true)
-                watchChannel?.send(TypedChatUpdate.TurnStarted(id, inflight?.user?.let(::promptOf).orEmpty(), inflight?.assistant.orEmpty(), own = false))
+                // seen from its start: the pieces the rows hold are counted from 0 before anything streams
+                positionStream(replySoFar, fromStart = true)
+                watchChannel?.send(TypedChatUpdate.TurnStarted(id, inflight?.user?.let(::promptOf).orEmpty(), replySoFar, own = false))
             }
-            holding = false
-            held.forEach { route(scope, client, it) }
-            held.clear()
+            replayHeld(scope, client)
         }
     }
 
@@ -518,6 +649,10 @@ internal class GatewayChatPort(
 
     private fun offsetOf(event: GatewayFrame.Event): Int? =
         (event.frame.params.payload as? JsonObject)?.get("offset")?.jsonPrimitive?.intOrNull
+
+    /** The piece's segment, as the server stamps it; 0 from a server that stamps none. */
+    private fun segmentOf(event: GatewayFrame.Event): Int =
+        (event.frame.params.payload as? JsonObject)?.get("segment")?.jsonPrimitive?.intOrNull ?: 0
 
     private fun promptSession(prompt: AgentPrompt): String? = when (prompt) {
         is AgentPrompt.Approval -> prompt.params.sessionId
@@ -568,10 +703,17 @@ internal class GatewayChatPort(
                     out?.send(TypedChatUpdate.ReasoningFinished(maxOf(1L, (System.currentTimeMillis() - started) / 1000)))
                 }
                 val text = Gateway.decodeMessageDelta(event).text
-                // the server's offset says where this text belongs: another device's turn, joined from the server's
-                // rows, takes only what comes after what the screen has
-                out?.send(TypedChatUpdate.Delta(text, if (ownRunning) null else offsetOf(event)))
+                if (ownRunning) {
+                    out?.send(TypedChatUpdate.Delta(text))
+                } else {
+                    // the server's stamp says where this piece belongs: another device's turn, joined from the server's
+                    // rows, takes only the piece that comes after what the screen has (placeInStream)
+                    val from = placeInStream(segmentOf(event), offsetOf(event), text.length)
+                    if (from != null) out?.send(TypedChatUpdate.Delta(text, from))
+                }
             }
+            // a commentary beside tool calls closes the reply's segment: the answer streams as the next one, from offset 0
+            GatewayEvents.MESSAGE_INTERIM -> if (!ownRunning) sealStream()
             GatewayEvents.TOOL_START -> markEvent(token = false).let {
                 out?.send(TypedChatUpdate.ToolStarted(toolCallFromStart(event.payloadAs(ToolStartPayload.serializer()))))
             }
@@ -595,6 +737,7 @@ internal class GatewayChatPort(
                 ownRunning = false
                 ownFollowsRunning = false
                 runningTurnId = null
+                positionStream(null)
                 // another device's turn ended: its rows are the truth about what it said
                 if (!lastTurnOwn && watchChannel != null) scope.launch { refreshRows(client) }
             }
@@ -789,6 +932,7 @@ internal class GatewayChatPort(
             )
             openChat.value = stored
             openRuntime = resumed.sessionId
+            if (resumed.running == true) positionStream(resumed.inflight?.assistant)
             // the pictures this phone kept for the chat's rows go back on their messages (F19.05, issue #4)
             rowsOf(resumed, stored, JOINED_TURN_ID)
         } catch (cancelled: CancellationException) {
@@ -1532,6 +1676,8 @@ internal class GatewayChatPort(
             openChat.value = resumed.storedSessionId ?: stored.storedSessionId
             openRuntime = resumed.sessionId
             android.util.Log.i(TAG, "history: resumed messages=${resumed.messages.size}")
+            // the chat's turn that runs is shown from these rows: a piece that streams next continues from their end
+            if (resumed.running == true) positionStream(resumed.inflight?.assistant)
             rowsOf(resumed, resumed.storedSessionId ?: stored.storedSessionId, JOINED_TURN_ID)
         } catch (cancelled: CancellationException) {
             throw cancelled

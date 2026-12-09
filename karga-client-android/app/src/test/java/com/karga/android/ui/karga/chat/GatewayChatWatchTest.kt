@@ -34,7 +34,8 @@ import org.robolectric.annotation.Config
  * Turns of the open chat that this phone did not start, through the real client over a scripted socket (M2.0): a turn
  * the phone joins is shown from the server's rows and followed from there; one another device starts later is shown
  * when it starts, with the phone's own queued prompt kept out of it; the phone's own turn, acknowledged as streaming,
- * is never asked about.
+ * is never asked about. The pieces of another device's reply are placed by the server's stamps (segment, offset), the
+ * way Hermes emits them (`tui_gateway/stream_segments.py`).
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
@@ -88,9 +89,15 @@ class GatewayChatWatchTest {
     private fun start(session: String, seq: Long, turn: String) =
         """{"jsonrpc":"2.0","method":"event","params":{"type":"message.start","session_id":"$session","seq":$seq,"payload":{"turn_id":"$turn"}}}"""
 
-    private fun delta(session: String, seq: Long, turn: String, offset: Int, text: String) =
+    /** A piece of the reply, stamped as the server stamps it: the turn, the segment, the offset in it (UTF-16 units). */
+    private fun delta(session: String, seq: Long, turn: String, offset: Int, text: String, segment: Int = 0) =
         """{"jsonrpc":"2.0","method":"event","params":{"type":"message.delta","session_id":"$session","seq":$seq,""" +
-            """"payload":{"offset":$offset,"segment":"text","text":"$text","turn_id":"$turn"}}}"""
+            """"payload":{"offset":$offset,"segment":$segment,"text":"$text","turn_id":"$turn"}}}"""
+
+    /** A commentary beside tool calls, sealed: the segment closes and the next piece starts at offset 0 of the next one. */
+    private fun interim(session: String, seq: Long, turn: String, segment: Int, text: String, alreadyStreamed: Boolean = true) =
+        """{"jsonrpc":"2.0","method":"event","params":{"type":"message.interim","session_id":"$session","seq":$seq,""" +
+            """"payload":{"text":"$text","already_streamed":$alreadyStreamed,"turn_id":"$turn","segment":$segment}}}"""
 
     /** The reply's end, in Hermes' shape since the turn status names exist (`complete`, `error`, `interrupted`). */
     private fun complete(session: String, seq: Long) =
@@ -119,7 +126,7 @@ class GatewayChatWatchTest {
     private fun TestScope.following(h: Harness): Pair<MutableList<TypedChatUpdate>, MutableList<ChatResync>> {
         val watched = mutableListOf<TypedChatUpdate>()
         val resyncs = mutableListOf<ChatResync>()
-        backgroundScope.launch { h.port.watch().collect { println("DBG collector got $it on ${Thread.currentThread().name}"); watched += it } }
+        backgroundScope.launch { h.port.watch().collect { watched += it } }
         backgroundScope.launch { h.port.resyncs.collect { resyncs += it } }
         runCurrent()
         return watched to resyncs
@@ -143,19 +150,15 @@ class GatewayChatWatchTest {
         assertEquals(TypedChatTurn("From the Mac", "Look", TypedChatTurn.Status.Sending, turnId = "joined"), join.turns?.last())
 
         h.transport.frame(delta("rt-1", 10, "t9", 4, "ing"))
+        // a piece the server re-streams from the start of the segment lands inside what the rows hold: dropped
         h.transport.frame(delta("rt-1", 11, "t9", 2, "older than the rows"))
         h.transport.frame(complete("rt-1", 12))
         settle()
-        println("DBG assert now watched=$watched")
-        repeat(3) { runCurrent(); println("DBG after extra pass $it watched=$watched") }
-        advanceUntilIdle()
-        println("DBG after advanceUntilIdle watched=$watched")
         assertEquals(
             listOf(
                 TypedChatUpdate.TurnStarted("joined", "From the Mac", "Look", own = false),
-                // the server's offsets travel with the text: the screen drops what its rows already hold (TypedChat)
+                // the server's offset travels with the text: the screen is told where the piece continues from (TypedChat)
                 TypedChatUpdate.Delta("ing", 4),
-                TypedChatUpdate.Delta("older than the rows", 2),
                 TypedChatUpdate.Complete,
             ),
             watched,
@@ -178,22 +181,148 @@ class GatewayChatWatchTest {
         assertTrue("nothing runs: the screen is as history left it", watched.isEmpty())
 
         h.transport.frame(start("rt-1", 20, "t7"))
+        // the server appends a piece to its rows before it emits it: this one is in the rows the answer carries
         h.transport.frame(delta("rt-1", 21, "t7", 0, "Working"))
         settle()
         assertEquals("whose turn it is, is asked of the server", 2, h.frames("session.resume").size)
         assertTrue("nothing is shown before the answer", watched.isEmpty())
         h.answerLatest(
             "session.resume",
-            resumed(running = true, "user" to "Hi", "assistant" to "Hello", "user" to "From the Mac", inflightUser = "From the Mac"),
+            resumed(running = true, "user" to "Hi", "assistant" to "Hello", "user" to "From the Mac", inflightUser = "From the Mac", inflightAssistant = "Working"),
         )
         runCurrent()
-        assertEquals(
-            listOf(TypedChatUpdate.TurnStarted("t7", "From the Mac", "", own = false), TypedChatUpdate.Delta("Working", 0)),
-            watched,
-        )
+        assertEquals(listOf(TypedChatUpdate.TurnStarted("t7", "From the Mac", "Working", own = false)), watched)
         val shown = resyncs.last()
         assertTrue(shown.running)
-        assertEquals(TypedChatTurn("From the Mac", "", TypedChatTurn.Status.Sending, turnId = "t7"), shown.turns?.last())
+        assertEquals(TypedChatTurn("From the Mac", "Working", TypedChatTurn.Status.Sending, turnId = "t7"), shown.turns?.last())
+    }
+
+    @Test
+    fun `another device's reply goes on after a commentary beside a tool call`() = wired { h ->
+        h.sessions.save(SessionStore.OwnSession(storedSessionId = "stored-1", runtimeSessionId = "rt-1"))
+        val (watched, _) = following(h)
+        h.answerLatest("session.resume", resumed(running = false))
+        runCurrent()
+
+        // the turn starts while the chat is open; the answer to "whose turn is it" comes after the first piece
+        h.transport.frame(start("rt-1", 40, "t5"))
+        h.transport.frame(delta("rt-1", 41, "t5", 0, "Let me "))
+        settle()
+        h.answerLatest("session.resume", resumed(running = true, inflightUser = "Check the backups", inflightAssistant = "Let me "))
+        runCurrent()
+        assertEquals(TypedChatUpdate.TurnStarted("t5", "Check the backups", "Let me ", own = false), watched.last())
+
+        // the commentary ends, is sealed as the segment's end, and the answer streams as the next segment from offset 0
+        h.transport.frame(delta("rt-1", 42, "t5", 7, "check."))
+        h.transport.frame(interim("rt-1", 43, "t5", segment = 0, text = "Let me check."))
+        h.transport.frame(delta("rt-1", 44, "t5", 0, "The backups", segment = 1))
+        h.transport.frame(delta("rt-1", 45, "t5", 11, " are fine", segment = 1))
+        settle()
+        advanceUntilIdle()
+        assertEquals(
+            listOf(
+                TypedChatUpdate.TurnStarted("t5", "Check the backups", "Let me ", own = false),
+                TypedChatUpdate.Delta("check.", 7),
+                TypedChatUpdate.Delta("The backups", 13),
+                TypedChatUpdate.Delta(" are fine", 24),
+            ),
+            watched,
+        )
+    }
+
+    @Test
+    fun `a seal the answer's rows already hold is not counted again`() = wired { h ->
+        h.sessions.save(SessionStore.OwnSession(storedSessionId = "stored-1", runtimeSessionId = "rt-1"))
+        val (watched, _) = following(h)
+        h.answerLatest("session.resume", resumed(running = false))
+        runCurrent()
+
+        // the commentary and its seal both streamed before the answer: its rows end inside the second segment
+        h.transport.frame(start("rt-1", 50, "t6"))
+        h.transport.frame(delta("rt-1", 51, "t6", 0, "Looking now"))
+        h.transport.frame(interim("rt-1", 52, "t6", segment = 0, text = "Looking now"))
+        h.transport.frame(delta("rt-1", 53, "t6", 0, "All good", segment = 1))
+        settle()
+        h.answerLatest(
+            "session.resume",
+            resumed(running = true, inflightUser = "Status?", inflightAssistant = "Looking nowAll good"),
+        )
+        runCurrent()
+        h.transport.frame(delta("rt-1", 54, "t6", 8, " today", segment = 1))
+        settle()
+        assertEquals(
+            listOf(
+                TypedChatUpdate.TurnStarted("t6", "Status?", "Looking nowAll good", own = false),
+                TypedChatUpdate.Delta(" today", 19),
+            ),
+            watched,
+        )
+    }
+
+    @Test
+    fun `a join mid-answer continues from where the rows end, inside a later segment`() = wired { h ->
+        h.sessions.save(SessionStore.OwnSession(storedSessionId = "stored-1", runtimeSessionId = "rt-1"))
+        val (watched, _) = following(h)
+        // the rows end inside the answer's segment, 6 units into it: the first piece after them says so
+        h.answerLatest("session.resume", resumed(running = true, inflightUser = "Status?", inflightAssistant = "Let me check.The ans"))
+        runCurrent()
+        h.transport.frame(delta("rt-1", 60, "t8", 6, "wer", segment = 1))
+        h.transport.frame(delta("rt-1", 61, "t8", 9, " is fine", segment = 1))
+        settle()
+        assertEquals(
+            listOf(
+                TypedChatUpdate.TurnStarted("joined", "Status?", "Let me check.The ans", own = false),
+                TypedChatUpdate.Delta("wer", 20),
+                TypedChatUpdate.Delta(" is fine", 23),
+            ),
+            watched,
+        )
+    }
+
+    @Test
+    fun `a join mid-commentary follows the answer that starts after it`() = wired { h ->
+        h.sessions.save(SessionStore.OwnSession(storedSessionId = "stored-1", runtimeSessionId = "rt-1"))
+        val (watched, _) = following(h)
+        // the rows end with the commentary; its seal comes next, then the answer from offset 0 of the next segment
+        h.answerLatest("session.resume", resumed(running = true, inflightUser = "Status?", inflightAssistant = "Let me check."))
+        runCurrent()
+        h.transport.frame(interim("rt-1", 62, "t8", segment = 0, text = "Let me check."))
+        h.transport.frame(delta("rt-1", 63, "t8", 0, "All good", segment = 1))
+        settle()
+        assertEquals(
+            listOf(
+                TypedChatUpdate.TurnStarted("joined", "Status?", "Let me check.", own = false),
+                TypedChatUpdate.Delta("All good", 13),
+            ),
+            watched,
+        )
+    }
+
+    @Test
+    fun `a hole in another device's reply is left to the rows`() = wired { h ->
+        h.sessions.save(SessionStore.OwnSession(storedSessionId = "stored-1", runtimeSessionId = "rt-1"))
+        val (watched, resyncs) = following(h)
+        h.answerLatest("session.resume", resumed(running = false))
+        runCurrent()
+
+        h.transport.frame(start("rt-1", 70, "t2"))
+        h.transport.frame(delta("rt-1", 71, "t2", 0, "One"))
+        settle()
+        h.answerLatest("session.resume", resumed(running = true, inflightUser = "Count", inflightAssistant = "One"))
+        runCurrent()
+        // a piece is missing between the rows and this one: nothing after it would be placed right
+        h.transport.frame(delta("rt-1", 72, "t2", 5, "Two"))
+        h.transport.frame(delta("rt-1", 73, "t2", 8, "Three"))
+        h.transport.frame(complete("rt-1", 74))
+        settle()
+        assertEquals(
+            listOf(TypedChatUpdate.TurnStarted("t2", "Count", "One", own = false), TypedChatUpdate.Complete),
+            watched,
+        )
+        assertEquals("the rows are read when the turn ends", 3, h.frames("session.resume").size)
+        h.answerLatest("session.resume", resumed(running = false, "user" to "Count", "assistant" to "One Two Three"))
+        runCurrent()
+        assertEquals("One Two Three", resyncs.last().turns?.last()?.reply)
     }
 
     @Test
@@ -217,14 +346,11 @@ class GatewayChatWatchTest {
             "session.resume",
             resumed(
                 running = true, "user" to "Hi", "assistant" to "Hello", "user" to "From the Mac",
-                inflightUser = "From the Mac", queued = "Phone prompt",
+                inflightUser = "From the Mac", inflightAssistant = "The Mac's reply", queued = "Phone prompt",
             ),
         )
         runCurrent()
-        assertEquals(
-            listOf(TypedChatUpdate.TurnStarted("t3", "From the Mac", "", own = false), TypedChatUpdate.Delta("The Mac's reply", 0)),
-            watched,
-        )
+        assertEquals(listOf(TypedChatUpdate.TurnStarted("t3", "From the Mac", "The Mac's reply", own = false)), watched)
         assertTrue("the phone's own turn has none of it", own.isEmpty())
         h.transport.frame(complete("rt-1", 32))
         settle()
@@ -233,22 +359,24 @@ class GatewayChatWatchTest {
 
         // then the phone's turn starts: the server runs the phone's prompt now
         h.transport.frame(start("rt-1", 33, "t4"))
+        h.transport.frame(delta("rt-1", 34, "t4", 0, "The phone's"))
         settle()
         h.answerLatest(
             "session.resume",
             resumed(
                 running = true, "user" to "Hi", "assistant" to "Hello", "user" to "From the Mac", "assistant" to "Mac reply", "user" to "Phone prompt",
-                inflightUser = "Phone prompt",
+                inflightUser = "Phone prompt", inflightAssistant = "The phone's",
             ),
         )
         runCurrent()
-        assertEquals(listOf(TypedChatUpdate.TurnStarted("t4", "Phone prompt", "", own = true)), own)
-        h.transport.frame(delta("rt-1", 34, "t4", 0, "The phone's reply"))
-        h.transport.frame(complete("rt-1", 35))
+        // the piece that streamed before the answer is in the answer: the phone's reply is not written twice
+        assertEquals(listOf(TypedChatUpdate.TurnStarted("t4", "Phone prompt", "The phone's", own = true)), own)
+        h.transport.frame(delta("rt-1", 35, "t4", 11, " reply"))
+        h.transport.frame(complete("rt-1", 36))
         settle()
-        assertEquals(TypedChatUpdate.Delta("The phone's reply"), own[1])
+        assertEquals(TypedChatUpdate.Delta(" reply"), own[1])
         assertEquals(TypedChatUpdate.Complete, own[2])
-        assertEquals("the watcher heard none of the phone's own turn", 3, watched.size)
+        assertEquals("the watcher heard none of the phone's own turn", 2, watched.size)
     }
 
     @Test

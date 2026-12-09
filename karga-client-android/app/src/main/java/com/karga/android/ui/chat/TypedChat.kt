@@ -725,7 +725,9 @@ internal data class TypedChatState(
                 is TypedChatUpdate.ReasoningFinished ->
                     copy(reasoning = reasoning?.copy(label = TurnReasoningCopy.thoughtFor(update.seconds)))
                 is TypedChatUpdate.ToolStarted ->
-                    copy(tools = tools + update.call, timeline = timeline + TurnMark(reply.length, toolId = update.call.id))
+                    // a call the rows already hold (a join mid-turn) is not shown twice: the server's id says it is the same
+                    if (update.call.id.isNotEmpty() && tools.any { it.id == update.call.id }) this
+                    else copy(tools = tools + update.call, timeline = timeline + TurnMark(reply.length, toolId = update.call.id))
                 is TypedChatUpdate.ToolFinished ->
                     copy(tools = tools.map { if (it.id == update.id) it.settled(update.output) else it })
             }

@@ -22,11 +22,13 @@ internal fun resumedTurns(
     val waiting = queued?.let { text -> turns.lastOrNull()?.takeIf { it.prompt == text } }
     if (waiting != null) turns.removeAt(turns.lastIndex)
     val last = turns.lastOrNull()
-    turns += if (last != null && last.prompt == prompt) {
+    // the running turn's own row was filed already when the last turn is its prompt alone; a finished turn that happens
+    // to ask the same thing again is not it
+    turns += if (last != null && last.prompt == prompt && last.reply.isEmpty()) {
         turns.removeAt(turns.lastIndex)
         last.copy(
             status = TypedChatTurn.Status.Sending,
-            reply = if (last.reply.isEmpty()) inflight.assistant else last.reply,
+            reply = inflight.assistant,
             turnId = turnId,
         )
     } else {

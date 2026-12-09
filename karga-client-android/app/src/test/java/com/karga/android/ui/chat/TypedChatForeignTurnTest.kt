@@ -87,6 +87,26 @@ class TypedChatForeignTurnTest {
         TypedChatTurn(prompt, reply, TypedChatTurn.Status.Sending, turnId = turnId)
 
     @Test
+    fun `a tool call the screen already holds is not shown twice`() = runTest {
+        val controller = open()
+        val check = ToolCall(ToolCall.Kind.Terminal, "restic check", "backup", running = true, id = "c1")
+        resyncs.emit(
+            ChatResync(
+                turns = listOf(TypedChatTurn("Check the backup", "Look", TypedChatTurn.Status.Sending, tools = listOf(check), turnId = "t1")),
+                running = true, askedAt = System.nanoTime(), runningPrompt = "Check the backup",
+            ),
+        )
+        runCurrent()
+        watched.emit(TypedChatUpdate.TurnStarted("t1", "Check the backup", "Look", own = false))
+        // the call's start comes again (a replayed event beside the live one): the server's id says it is the same call
+        watched.emit(TypedChatUpdate.ToolStarted(check))
+        watched.emit(TypedChatUpdate.ToolStarted(ToolCall(ToolCall.Kind.File, "Read", "plan.txt", running = true, id = "c2")))
+        runCurrent()
+        val tools = controller.state.value.turns.last().tools
+        assertEquals(listOf("c1", "c2"), tools.map { it.id })
+    }
+
+    @Test
     fun `joining mid-turn shows the running turn with its text so far, and the reply goes on from there`() = runTest {
         val controller = open()
         // the port resumes the chat first: the server's rows, the running turn marked
