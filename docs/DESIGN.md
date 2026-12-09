@@ -6,7 +6,7 @@ Visual system, flows, architecture and wire contracts. Product decisions live in
 
 | File | What | Status |
 | --- | --- | --- |
-| Karga — Android client | `00 · Cover`, `01 · Foundations`, `02 · Components`, `03 · Flows` (F00–F36), Brand page | Approved (K22), implemented |
+| Karga — Android client | `00 · Cover`, `01 · Foundations`, `02 · Components`, `03 · Flows` (F00–F43), Brand page | F00–F36 approved (K22), implemented; F37–F43 (bots, karga-dev #9) drafted, awaiting V's approval |
 | Karga — terminal | `02 · Server onboarding` (18 flow rows), `03 · TUI components` (`80:134`) | Approved (K17), implemented |
 
 The Figma files are private and are not linked from the public repository; this section records what was approved and built from them. Only frames V has explicitly approved are specifications. Content in mocks (server names, models, IPs, QR payloads) is placeholder.
@@ -60,7 +60,12 @@ The Figma files are private and are not linked from the public repository; this 
 | 30 | Notification setup and status | 31 | Read a long reply (Jump to latest) |
 | 32 | Recover a dictation take | 33 | Full-screen composer |
 | 34 | Read code and links in a reply | 35 | Switch models |
-| 36 | Pictures from the agent |  |  |
+| 36 | Pictures from the agent | 37 | Switch bots (drafted) |
+| 38 | What a switch leaves behind (drafted) | 39 | Attention across bots (drafted) |
+| 40 | Bot menu: pin and hide (drafted) | 41 | A bot that is not running (drafted) |
+| 42 | Notifications per bot (drafted) | 43 | Demo with bots (drafted) |
+
+**Bots (Flows 37–43, karga-dev #9; drafted, not yet a specification):** each Hermes profile the server serves is a bot (D1), and the roster is the bots of the server the app is on (D6). With more than one bot, the drawer (`Drawer`, `Bots=Several`) has a rail of bot pictures at its left edge, the layout V chose on 2026-12-10 over a drawer header with a picker sheet and over a Bots section in the drawer. A tap switches bot; a long-press opens the bot menu (Pin to top, Notifications, Hide from the rail); the rail's last item opens the All bots sheet, where hidden bots live. A picture is a circle with the bot's initial for now. The marks are Needs you (amber dot) over Unread (primary dot) over Working (an arc turning round the picture). The chat's menu button gets an amber dot while another bot needs you. The top bar and the drawer's footer name the bot ("studio · ops", "ops · Online"). A switch keeps drafts and running turns. A notification names its bot on an unlocked phone and never carries the conversation; the lock screen keeps the generic line (D3). With one bot, the drawer and notifications name no bot and look as before.
 
 **Motion:** organic and quiet. Things that respond to a person (a press, the voice) use springs; things that wait (thinking, transcribing) breathe on slow sine curves, never linear blinks or spinners alone. Motion never delays input, never loops faster than once a second, and every loop stops when its state ends. Android's "remove animations" setting turns it all off. Values live in `KargaMotion` (code) and are the source of truth:
 

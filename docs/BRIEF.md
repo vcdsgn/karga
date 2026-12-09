@@ -100,7 +100,7 @@ Karga is intended to be open source and independently installable. Users keep co
 
 Further Android design decisions:
 - **Pairing input:** paste of the same `karga-pair://` payload as the QR, followed by the same confirmation.
-- **Notifications** for approvals/questions are generic on locked and unlocked screens: never conversation content or server names.
+- **Notifications** for approvals/questions never carry conversation content or server names. On the lock screen they are generic; on an unlocked phone a server with several bots names the bot (V, 2026-12-10, karga-dev #9 D3).
 - **Busy input** falls back to Queue only if neither the user nor the server chose a mode.
 - **Persistent server changes** (default model, approval policy) need an explicit confirmation naming the server/profile.
 - **Message actions:** Branch from here, not Undo.
@@ -130,4 +130,6 @@ The guided local install of karga-whisper is committed scope (K51). It is always
 - **Server:** how the inline action that authorizes a sample test is presented.
 - **Chat contract:** `session.create` idempotency replay; `session.list` source filtering; duplicate-send risk because `prompt.submit` has no idempotency key.
 - **Android:** chat full-text search capability; memory review via `/memory`; multiple servers in v1.
+- **Bots (karga-dev #9):** V decided D1 (every profile on the machine is listed), D3 (the bot's name on an unlocked phone, never content; the lock screen stays generic) and D6 (the bots of the server the app is on) on 2026-12-10, and chose the rail at the drawer's edge for Android. The Android flows F37–F43 are drafted for approval. D2 ("Bot"), D4 (the mute switch in the bot's menu) and D5 (the active bot, read state, pins, hidden bots and mutes belong to the device) wait for V's confirmation of the frames. The macOS flows are not drawn yet.
+- **Design backlog:** a bot avatar creator, so a bot can have a picture of its own (V, 2026-12-10). Until then a bot shows its initial.
 - **Release:** full Hermes capability review and release cut. TTS and voice conversation are not implied by dictation.
