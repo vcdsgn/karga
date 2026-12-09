@@ -70,9 +70,15 @@ public actor SessionCore {
 
     var state = SessionState()
     var outbox = Outbox()
-    /// The submit this device last had acknowledged, and when: the proof that the turn starting now is its own
-    /// (the outbox entry is pruned as soon as it is attributed, so it cannot be that proof).
-    var lastOwnSubmit: (rowId: Int64, at: Date)?
+    /// Whose the turn that starts next is, by what `prompt.submit` answered for this device's last send (M2.0, R1).
+    /// `streaming`: the next start is this device's own, and only then — the flag is taken at that start, so it never
+    /// outlives it (a start that beat the ack was decided by the rows, like any other). `queued` / `redirected`: the
+    /// prompt waits behind the running turn, and one resume at the next start says whether that turn is its own.
+    /// `steered`: no start of its own. An answer with a status the device does not know keeps the older rule.
+    var ownStartsNext: Date?
+    var ownQueuedPrompt: (text: String, at: Date)?
+    /// Set at a start that may be this device's queued prompt: the resume it asks for decides, by comparing prompts.
+    var pendingOwnershipPrompt: String?
     /// Set while a replayed gap is applied: the replay fetches what was missed already, and its completion asks
     /// for the transcript when it is owed (F-B); a start must not refetch in the middle of it.
     var catchingUp = false

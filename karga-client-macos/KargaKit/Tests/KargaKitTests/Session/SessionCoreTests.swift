@@ -692,3 +692,103 @@ private final class ResumeMisses: @unchecked Sendable {
         return calls
     }
 }
+
+/// M2.0, R1: whose turn starts is what `prompt.submit` answered, not a clock.
+extension SessionCoreTests {
+    private func startFrame(_ turn: String, seq: Int64) -> String {
+        #"{"jsonrpc":"2.0","method":"event","params":{"type":"message.start","session_id":"\#(sessionA)","seq":\#(seq),"payload":{"turn_id":"\#(turn)"}}}"#
+    }
+
+    private func deltaFrame(_ text: String, offset: Int64, seq: Int64) -> String {
+        #"{"jsonrpc":"2.0","method":"event","params":{"type":"message.delta","session_id":"\#(sessionA)","seq":\#(seq),"payload":{"text":"\#(text)","offset":\#(offset),"segment":0}}}"#
+    }
+
+    private func row(_ rowId: Int64, _ role: String, _ text: String, at timestamp: Int64) -> JSONValue {
+        ["role": .string(role), "row_id": .int(rowId), "text": .string(text), "timestamp": .int(timestamp)]
+    }
+
+    private var runningTurn: JSONValue { ["user": "the phone's question", "assistant": "", "streaming": true, "status": "running"] }
+
+    @Test
+    func anotherDevicesTurnRightAfterTheMacsOwnIsFetchedAtItsStart() async throws {
+        let script = SessionScript()
+        let gateway = makeGateway(script)
+        try gateway.start()
+        defer { gateway.stop() }
+        let (core, states) = try makeCore(gateway)
+        await core.open()
+        _ = await states.collect(until: isLive)
+        // the Mac's own send: the ack says streaming, so the next start is its own, and nothing is fetched for it
+        script.submit = ["status": "streaming", "user_row_id": 21]
+        _ = await core.send("mine")
+        _ = await states.collect(until: { $0.transcript.row(rowId: 21) != nil }, timeout: 5)
+        let resumes = script.callCount(GatewayMethods.sessionResume)
+        gateway.enqueue([
+            .text(startFrame("t1", seq: 3)),
+            .text(deltaFrame("ok", offset: 0, seq: 4)),
+            .text(completeFrame(seq: 5, text: "ok", user: 21, assistant: 22)),
+        ])
+        _ = await states.collect(until: { $0.transcript.row(rowId: 22) != nil }, timeout: 5)
+        #expect(script.callCount(GatewayMethods.sessionResume) == resumes, "the Mac's own turn fetches nothing")
+        // the phone asks within the skew of the Mac's send: another device's turn, fetched as it starts (C03's bound)
+        script.resumeMessages.append(row(21, "user", "mine", at: 1_700_000_003))
+        script.resumeMessages.append(row(22, "assistant", "ok", at: 1_700_000_004))
+        script.resumeMessages.append(row(23, "user", "the phone's question", at: 1_700_000_005))
+        script.resumeInflight = runningTurn
+        gateway.enqueue([.text(startFrame("t2", seq: 6))])
+        let fetched = await states.collect(until: { $0.transcript.row(rowId: 23) != nil }, timeout: 5)
+        #expect(fetched.last?.transcript.row(rowId: 23)?.text == "the phone's question", "the question is there while the turn runs")
+        #expect(script.callCount(GatewayMethods.sessionResume) == resumes + 1, "F-B at the start")
+        await core.close()
+    }
+
+    @Test
+    func aQueuedPromptBehindAnotherDevicesTurnIsDecidedByTheRows() async throws {
+        let script = SessionScript()
+        let gateway = makeGateway(script)
+        try gateway.start()
+        defer { gateway.stop() }
+        let (core, states) = try makeCore(gateway)
+        await core.open()
+        _ = await states.collect(until: isLive)
+        // the Mac's prompt is queued behind a turn the phone runs: the ack says queued, and there is no row yet
+        script.submit = ["status": "queued"]
+        _ = await core.send("and me?")
+        _ = await states.collect(until: { $0.outbox.first?.state == .checking }, timeout: 5)
+        let resumes = script.callCount(GatewayMethods.sessionResume)
+        script.resumeInflight = runningTurn
+        gateway.enqueue([.text(startFrame("t2", seq: 3))])
+        // in doubt, one resume says whose turn it is — the phone's — and fetches the rows either way
+        let decided = await states.collect(until: { $0.transcript.inflight?.user == "the phone's question" }, timeout: 5)
+        #expect(decided.last?.transcript.inflight?.user == "the phone's question")
+        #expect(script.callCount(GatewayMethods.sessionResume) == resumes + 1, "one resume decides and fetches")
+        await core.close()
+    }
+
+    @Test
+    func aQueuedPromptThatTheRowsNameAsTheRunningTurnIsTheMacsOwn() async throws {
+        let script = SessionScript()
+        let gateway = makeGateway(script)
+        try gateway.start()
+        defer { gateway.stop() }
+        let (core, states) = try makeCore(gateway)
+        await core.open()
+        _ = await states.collect(until: isLive)
+        script.submit = ["status": "queued"]
+        _ = await core.send("mine, queued")
+        _ = await states.collect(until: { $0.outbox.first?.state == .checking }, timeout: 5)
+        script.resumeInflight = ["user": "mine, queued", "assistant": "", "streaming": true, "status": "running"]
+        script.resumeMessages.append(row(21, "user", "mine, queued", at: 1_700_000_003))
+        gateway.enqueue([.text(startFrame("t3", seq: 3))])
+        let decided = await states.collect(until: { $0.transcript.inflight?.user == "mine, queued" }, timeout: 5)
+        #expect(decided.last?.transcript.row(rowId: 21) != nil, "the user's row came with the resume")
+        // and the end of that turn fetches nothing more: the start's resume said it is the Mac's own
+        let resumes = script.callCount(GatewayMethods.sessionResume)
+        script.resumeInflight = nil
+        script.resumeMessages.append(row(22, "assistant", "queued answer", at: 1_700_000_004))
+        gateway.enqueue([.text(completeFrame(seq: 5, text: "queued answer", user: 21, assistant: 22))])
+        _ = await states.collect(until: { $0.transcript.row(rowId: 22) != nil }, timeout: 5)
+        #expect(script.callCount(GatewayMethods.sessionResume) == resumes, "an own turn owes nothing at its end")
+        await core.close()
+    }
+}

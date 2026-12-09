@@ -200,16 +200,38 @@ extension SessionCore {
     }
 
     /// The transcript is owed (a truncated ring, a foreign turn): resume again, without re-attaching logic.
-    /// Whether this device submitted the turn that is starting: a send of this session acknowledged within the
-    /// attribution skew, or still on its way. Anything else is another device's turn.
-    func startedHere() -> Bool {
-        guard let sessionId = state.sessionId else { return false }
+    /// Whose the turn that is starting is (R1): the ack of this device's last send says it — `streaming` names the
+    /// next start as this device's own; a prompt the server queued waits behind whatever turn started, and the rows
+    /// say whether that turn is its own. A send still on its way, or acknowledged without a row id to hold on to, is
+    /// in the same doubt. Anything else is another device's turn.
+    enum Ownership {
+        case own
+        case undecided(prompt: String)
+        case foreign
+    }
+
+    func ownershipOfStartingTurn() -> Ownership {
         let now = Date()
-        if let own = lastOwnSubmit, now.timeIntervalSince(own.at) < config.attributionSkew { return true }
-        return outbox.entries.contains { entry in
-            entry.sessionId == sessionId && (entry.state == .sending || entry.state == .checking)
-                && now.timeIntervalSince(entry.createdAt) < config.attributionSkew
+        if let own = ownStartsNext, now.timeIntervalSince(own) < config.attributionSkew {
+            return .own
         }
+        if let queued = ownQueuedPrompt, now.timeIntervalSince(queued.at) < config.attributionSkew {
+            return .undecided(prompt: queued.text)
+        }
+        if let sessionId = state.sessionId,
+           let entry = outbox.entries.first(where: { entry in
+               entry.sessionId == sessionId && (entry.state == .sending || entry.state == .checking)
+                   && now.timeIntervalSince(entry.createdAt) < config.attributionSkew
+           }) {
+            return .undecided(prompt: entry.text)
+        }
+        return .foreign
+    }
+
+    /// Two prompts are the same message when they match (the Mac sends plain text; Android strips the plumbing the
+    /// server keeps pictures in, `promptWithoutPictures`).
+    func isSamePrompt(_ a: String?, _ b: String) -> Bool {
+        a == b
     }
 
     private static let log = Logger(subsystem: Bundle.main.bundleIdentifier ?? "com.karga.macos", category: "karga.session")
@@ -255,8 +277,17 @@ extension SessionCore {
                 // text, and the pieces that come next continue from their end
                 state.transcript.adoptInflight(inflight)
             }
+            if let prompt = pendingOwnershipPrompt {
+                // the turn that started may be this device's queued prompt (R1): the rows say whose it is
+                pendingOwnershipPrompt = nil
+                if isSamePrompt(inflight.user, prompt) {
+                    foreignTurnFloor = nil
+                    ownQueuedPrompt = nil
+                }
+            }
         } else {
             state.transcript.inflight = nil
+            pendingOwnershipPrompt = nil
         }
         let maxRow = state.transcript.rows.compactMap(\.rowId).max() ?? 0
         let omitted = resumed.messagesOmitted ?? false
@@ -280,11 +311,22 @@ extension SessionCore {
             let verdict = String(describing: outcome)
             Self.log.notice("apply \(event.type, privacy: .public) seq \(event.seq ?? 0, privacy: .public) · \(verdict, privacy: .public)")
         }
-        if event.type == GatewayEvents.messageStart, outcome != .unchanged, !catchingUp, !startedHere() {
+        if event.type == GatewayEvents.messageStart, outcome != .unchanged, !catchingUp {
             // F-B (M0): no event carries a user's text. A turn this device did not start owes the transcript:
             // ask for it as the turn starts (the row is usually written by then) ...
-            foreignTurnFloor = state.transcript.maxConfirmedRowID ?? 0
-            outcome = .needsTranscript
+            switch ownershipOfStartingTurn() {
+            case .own:
+                // taken here, and only here: the flag never outlives this turn
+                ownStartsNext = nil
+            case .undecided(let prompt):
+                // the prompt may wait in the queue behind this turn: the resume it asks for says whose turn it is
+                pendingOwnershipPrompt = prompt
+                foreignTurnFloor = state.transcript.maxConfirmedRowID ?? 0
+                outcome = .needsTranscript
+            case .foreign:
+                foreignTurnFloor = state.transcript.maxConfirmedRowID ?? 0
+                outcome = .needsTranscript
+            }
         }
         if event.type == GatewayEvents.messageComplete, let floor = foreignTurnFloor {
             // ... and make sure of it when the turn ends, for the start-time answer that ran ahead of Hermes.

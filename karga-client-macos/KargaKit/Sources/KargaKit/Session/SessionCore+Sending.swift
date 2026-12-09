@@ -61,13 +61,13 @@ extension SessionCore {
             if let rowId = ack?.userRowId, rowId > 0 {
                 outbox.mark(entry.id, .sent, userRowId: rowId)
                 state.transcript.resolveLocal(entryID: entry.id, verdict: .sent(rowId))
-                lastOwnSubmit = (rowId, Date())
                 outbox.prune()
             } else {
                 // accepted, but no row id to hold on to: the transcript will show it
                 outbox.mark(entry.id, .checking)
                 state.transcript.resolveLocal(entryID: entry.id, verdict: .checking)
             }
+            noteSubmitAck(ack, text: entry.text)
         } catch ConnectionOwner.OwnerError.rpc(let error) {
             outbox.mark(entry.id, .notSent)
             state.transcript.resolveLocal(entryID: entry.id, verdict: .notSent)
@@ -83,6 +83,23 @@ extension SessionCore {
         }
         state.outbox = outbox.entries
         publish()
+    }
+
+    /// What the ack says about the turn that starts next (R1). A `streaming` ack that arrives after the start already
+    /// ran claims nothing: that start was decided by the rows, and the flag must not wait for another device's turn.
+    func noteSubmitAck(_ ack: PromptSubmitResult?, text: String) {
+        let now = Date()
+        switch ack?.status {
+        case .streaming, .unknown, .none:
+            ownStartsNext = state.transcript.inflight == nil ? now : nil
+            ownQueuedPrompt = nil
+        case .queued, .redirected:
+            ownQueuedPrompt = (text, now)
+            ownStartsNext = nil
+        case .steered:
+            ownStartsNext = nil
+            ownQueuedPrompt = nil
+        }
     }
 
     /// After every transcript fetch: decide each unresolved send against Hermes' rows.
