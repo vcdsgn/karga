@@ -32,7 +32,8 @@ struct AppModelTests {
 
     /// A model wired to the fake: `seed` is the device key the identity holds (`nil`: never paired), `snapshot`
     /// seeds the cache in a temporary folder, `remembered` whether the server is already known.
-    private func makeModel(_ gateway: FakeGateway, seed: Data?, remembered: Bool = true, snapshot: SessionSnapshot? = nil) async throws -> Harness {
+    private func makeModel(_ gateway: FakeGateway, seed: Data?, remembered: Bool = true, snapshot: SessionSnapshot? = nil,
+                           pairOnStart: String? = nil) async throws -> Harness {
         let suiteName = "karga.appmodel.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suiteName) ?? .standard
         if remembered {
@@ -44,7 +45,7 @@ struct AppModelTests {
         if let snapshot {
             try await FileSessionStore(root: root).save(snapshot: snapshot)
         }
-        let model = AppModel(appName: "Karga Dev Tests", identityFactory: { _ in identity }, defaults: defaults, cacheRoot: root)
+        let model = AppModel(appName: "Karga Dev Tests", identityFactory: { _ in identity }, defaults: defaults, cacheRoot: root, pairOnStart: pairOnStart)
         return Harness(model: model, identity: identity, states: StreamTap(model.stateChanges))
     }
 
@@ -116,6 +117,22 @@ struct AppModelTests {
         #expect(model.pairing == .unpaired)
         #expect(model.state == SessionState())
         #expect(model.chats.isEmpty)
+    }
+
+    @Test
+    func aCodeAtStartPairsBeforeTheWindow() async throws {
+        let script = SessionScript()
+        let gateway = makeGateway(script)
+        gateway.script.pairResponse = (200, #"{"ok":true,"fingerprint":"0123456789abcdef"}"#)
+        try gateway.start()
+        defer { gateway.stop() }
+        let code = "karga-pair://\(gateway.address.host):\(gateway.address.port)/mac-fixture/wbLGVyXu07FAP5KzaSdbLEM0VSR9pLgpSYqcEPFodr4?v=1"
+        let harness = try await makeModel(gateway, seed: nil, remembered: false, pairOnStart: code)
+        await harness.model.start()
+        #expect(harness.model.pairing == .paired(gateway.address), "start() joined with the code")
+        #expect(try harness.identity.loadSeed()?.count == 32, "the new key is kept")
+        let live = await harness.states.collect(until: { $0.phase == .live }, timeout: 6)
+        #expect(live.last?.phase == .live)
     }
 
     @Test

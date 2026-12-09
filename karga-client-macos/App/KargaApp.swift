@@ -20,21 +20,25 @@ struct KargaApp: App {
             let suite = UserDefaults(suiteName: "karga.dev.\(UUID().uuidString)") ?? .standard
             let root = FileManager.default.temporaryDirectory.appendingPathComponent("karga-dev-\(UUID().uuidString)", isDirectory: true)
             let seed = environment["KARGA_DEV_SEED"].flatMap { Data(base64Encoded: $0) }
-            model = AppModel(appName: appName, identityFactory: { _ in InMemoryIdentityStore(seed: seed) }, defaults: suite, cacheRoot: root, serverOverride: server)
+            model = AppModel(appName: appName, identityFactory: { _ in InMemoryIdentityStore(seed: seed) }, defaults: suite, cacheRoot: root, serverOverride: server,
+                             pairOnStart: environment["KARGA_DEV_PAIR"])
         } else {
-            model = Self.standard(appName: appName, bundleID: bundleID, serverOverride: server)
+            model = Self.standard(appName: appName, bundleID: bundleID, serverOverride: server, pairOnStart: environment["KARGA_DEV_PAIR"])
         }
         #else
-        model = Self.standard(appName: appName, bundleID: bundleID, serverOverride: nil)
+        model = Self.standard(appName: appName, bundleID: bundleID, serverOverride: nil, pairOnStart: nil)
         #endif
     }
 
-    private static func standard(appName: String, bundleID: String, serverOverride: ServerAddress?) -> AppModel {
+    private static func standard(appName: String, bundleID: String, serverOverride: ServerAddress?, pairOnStart: String?) -> AppModel {
         AppModel(appName: appName, identityFactory: { server in KeychainIdentityStore(bundleID: bundleID, server: server) },
-                 defaults: .standard, cacheRoot: nil, serverOverride: serverOverride)
+                 defaults: .standard, cacheRoot: nil, serverOverride: serverOverride, pairOnStart: pairOnStart)
     }
 
     /// `KARGA_DEV_SERVER=host:port`: a development gateway instead of the remembered one.
+    /// `KARGA_DEV_PAIR=karga-pair://…`: join with this code at launch when this device holds no key yet (a link
+    /// from `karga pair-qr` lasts five minutes). With the memory identity the new key is lost at quit: use the
+    /// standard identity for a pairing that should survive a relaunch.
     private static func devServer(_ text: String?) -> ServerAddress? {
         guard let text else { return nil }
         let parts = text.split(separator: ":", omittingEmptySubsequences: false)

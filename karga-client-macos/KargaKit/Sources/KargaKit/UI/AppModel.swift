@@ -38,6 +38,7 @@ public final class AppModel {
     private let defaults: UserDefaults
     private let cacheRoot: URL?
     private let serverOverride: ServerAddress?
+    private let pairOnStart: String?
     private let fetcher: any ChallengeFetcher
     private var core: SessionCore?
     private var owner: ConnectionOwner?
@@ -52,14 +53,18 @@ public final class AppModel {
     ///   - defaults: where the paired server is remembered (the standard defaults are per bundle ID)
     ///   - cacheRoot: `nil` for the default location; a temporary folder in tests and under `KARGA_DEV_IDENTITY`
     ///   - serverOverride: a development server that replaces the remembered one (KARGA_DEV_SERVER)
+    ///   - pairOnStart: a `karga-pair://` code to join with at start when this device holds no key yet (the same
+    ///     path as the Pair button): the development switch KARGA_DEV_PAIR, and tests
     public init(appName: String, profile: String = "default", identityFactory: @escaping @Sendable (ServerAddress) -> any IdentityStore,
-                defaults: UserDefaults, cacheRoot: URL? = nil, serverOverride: ServerAddress? = nil, fetcher: any ChallengeFetcher = URLSessionChallengeFetcher()) {
+                defaults: UserDefaults, cacheRoot: URL? = nil, serverOverride: ServerAddress? = nil, pairOnStart: String? = nil,
+                fetcher: any ChallengeFetcher = URLSessionChallengeFetcher()) {
         self.appName = appName
         self.profile = profile
         self.identityFactory = identityFactory
         self.defaults = defaults
         self.cacheRoot = cacheRoot
         self.serverOverride = serverOverride
+        self.pairOnStart = pairOnStart
         self.fetcher = fetcher
         let (stream, continuation) = AsyncStream.makeStream(of: SessionState.self, bufferingPolicy: .bufferingNewest(64))
         stateChanges = stream
@@ -81,20 +86,28 @@ public final class AppModel {
 
     // MARK: lifecycle
 
-    /// The remembered identity, or the pairing prompt.
+    /// The remembered identity; the pairing prompt, or a join with `pairOnStart` when this device holds no key.
     public func start() async {
         guard core == nil else { return }
         guard let server = rememberedServer() else {
-            pairing = .unpaired
+            await pairFromScratch()
             return
         }
         let identity = identityFactory(server)
         guard let seed = try? identity.loadSeed(), let key = try? SoftwareDeviceKey(rawRepresentation: seed) else {
-            pairing = .unpaired
+            await pairFromScratch()
             return
         }
         pairing = .paired(server)
         await connect(to: server, key: key)
+    }
+
+    private func pairFromScratch() async {
+        guard let code = pairOnStart else {
+            pairing = .unpaired
+            return
+        }
+        await pair(code: code)
     }
 
     /// Joins with a `karga-pair://` code: a fresh device key signs the join, and the seed is kept for that server.
