@@ -62,13 +62,67 @@ struct StatusBar: View {
             .padding(.bottom, 6)
             .accessibilityIdentifier("karga.continue")
         }
-        if !model.state.openRequests.isEmpty {
-            Text("Karga is waiting for an answer to a prompt.")
-                .font(.callout)
+        ForEach(model.state.openRequests, id: \.id) { entry in
+            RequestCard(entry: entry)
                 .padding(.horizontal, 12)
                 .padding(.bottom, 6)
-                .accessibilityIdentifier("karga.openRequests")
         }
+    }
+}
+
+/// A question Hermes waits to have answered, on this device or another. M1's card is plain controls; the designed
+/// card is M2's. An approval goes out through `approval.respond`, a clarify as the response frame (K81, H2).
+struct RequestCard: View {
+    @Environment(AppModel.self) private var model
+    let entry: OpenRequestEntry
+    @State private var answer = ""
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            if let approval = entry.approval {
+                approvalCard(approval)
+            } else if let clarify = entry.clarify {
+                clarifyCard(clarify)
+            } else {
+                Text("Karga is waiting for an answer to a prompt.")
+            }
+        }
+        .font(.callout)
+    }
+
+    private func approvalCard(_ approval: ApprovalRequestParams) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("Karga asks to run this command. Allow it once, or deny it.")
+            Text(approval.command ?? approval.description ?? "")
+                .font(.system(.callout, design: .monospaced))
+                .textSelection(.enabled)
+            HStack(spacing: 8) {
+                Button("Allow once") { Task { await model.answerApproval(entry, choice: .once) } }
+                    .accessibilityIdentifier("karga.approve.once")
+                Button("Deny") { Task { await model.answerApproval(entry, choice: .deny) } }
+                    .accessibilityIdentifier("karga.approve.deny")
+            }
+        }
+    }
+
+    private func clarifyCard(_ clarify: ClarifyRequestParams) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(clarify.questions.first?.question ?? "Karga has a question.")
+            TextField("Answer", text: $answer)
+                .textFieldStyle(.roundedBorder)
+                .onSubmit { sendAnswer() }
+                .accessibilityIdentifier("karga.clarify.field")
+            Button("Answer", action: sendAnswer)
+                .disabled(answer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                .accessibilityIdentifier("karga.clarify.send")
+        }
+    }
+
+    private func sendAnswer() {
+        let text = answer.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return }
+        answer = ""
+        Task { await model.answerClarify(entry, text: text) }
     }
 }
 
@@ -79,8 +133,10 @@ struct TranscriptView: View {
     var body: some View {
         ScrollViewReader { proxy in
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 10) {
-                    ForEach(model.state.transcript.rows) { row in
+                // rows are laid out for real: a lazy stack only estimates a long row, and a scroll to the end lands short
+                VStack(alignment: .leading, spacing: 10) {
+                    // An interrupted turn that wrote nothing leaves an empty assistant row until Hermes' wording arrives.
+                    ForEach(model.state.transcript.rows.filter { $0.isUser || !$0.text.isEmpty }) { row in
                         RowView(row: row)
                             .id(row.id)
                     }
