@@ -3,6 +3,6 @@
 .swiftpm/
 DerivedData/
 xcuserdata/
-*.xcuserdatad/
+*.xcuserstate
 *.xcscmblueprint
 .DS_Store
