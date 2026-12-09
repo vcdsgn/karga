@@ -201,6 +201,7 @@ struct PairingView: View {
         VStack(alignment: .leading, spacing: 12) {
             Text("Pair this Mac with Karga")
                 .font(.title2)
+                .accessibilityIdentifier("karga.pairing")
             Text("Run `karga pair` on your server and paste the code it prints.")
                 .foregroundStyle(.secondary)
             TextField("karga-pair://…", text: $code)
@@ -220,7 +221,6 @@ struct PairingView: View {
         }
         .frame(maxWidth: 480)
         .padding()
-        .accessibilityIdentifier("karga.pairing")
     }
 
     private func pair() {

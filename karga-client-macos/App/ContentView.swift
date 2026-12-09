@@ -40,6 +40,8 @@ struct ChatSplitView: View {
                         .tag(chat.id)
                 }
             }
+            // before the inset: an identifier on a container is handed down to its children and wins over theirs
+            .accessibilityIdentifier("karga.sidebar")
             .navigationSplitViewColumnWidth(min: 220, ideal: 260, max: 360)
             .safeAreaInset(edge: .bottom) {
                 if let server = model.serverLabel {
@@ -51,7 +53,6 @@ struct ChatSplitView: View {
                         .accessibilityIdentifier("karga.server")
                 }
             }
-            .accessibilityIdentifier("karga.sidebar")
         } detail: {
             ChatView()
         }

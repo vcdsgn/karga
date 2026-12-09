@@ -18,6 +18,11 @@ final class KargaUITests: XCTestCase {
         app.descendants(matching: .any).matching(identifier: identifier).firstMatch
     }
 
+    /// A SwiftUI text carries its words as the element's value, a button as its label: read both.
+    private static func words(of element: XCUIElement?) -> String {
+        [(element?.value as? String), element?.label].compactMap { $0 }.joined(separator: " ")
+    }
+
     @MainActor
     func testLaunchOpensOneWindow() {
         let app = XCUIApplication()
@@ -45,7 +50,7 @@ final class KargaUITests: XCTestCase {
         element(app, "karga.pairing.submit").click()
         let failure = element(app, "karga.pairing.failure")
         XCTAssertTrue(failure.waitForExistence(timeout: 10), "no failure message")
-        XCTAssertFalse(failure.label.isEmpty, "the failure is words")
+        XCTAssertFalse(Self.words(of: failure).isEmpty, "the failure is words")
     }
 
     @MainActor
@@ -60,7 +65,8 @@ final class KargaUITests: XCTestCase {
         // nothing listens on the discard port: the status line says so in words, never colour alone
         let status = element(app, "karga.status")
         XCTAssertTrue(status.waitForExistence(timeout: 10), "no status line")
-        expectation(for: NSPredicate(format: "label CONTAINS[c] 'Connecting'"), evaluatedWith: status)
+        expectation(for: NSPredicate { object, _ in Self.words(of: object as? XCUIElement).localizedCaseInsensitiveContains("Connecting") },
+                    evaluatedWith: status)
         waitForExpectations(timeout: 30)
     }
 }
