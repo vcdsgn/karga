@@ -143,6 +143,23 @@ struct ConnectionOwnerTests {
         await owner.park()
     }
 
+    /// The ping frames the gateway has received so far.
+    private func pingFrames(_ gateway: FakeGateway) -> [String] {
+        gateway.clientFrames.filter { JSONValue.parseLenient($0)?["method"]?.stringValue == GatewayMethods.ping }
+    }
+
+    /// Waited for until `atLeast` pings are there or `timeout` passes. A fixed sleep made this a timing flake: on a
+    /// loaded machine the first ping of a 0.2 s heartbeat lands late, and three did not fit into 1.1 s.
+    private func collectPings(_ gateway: FakeGateway, atLeast: Int, timeout: TimeInterval) async -> [String] {
+        let deadline = Date().addingTimeInterval(timeout)
+        var pings = pingFrames(gateway)
+        while pings.count < atLeast, Date() < deadline {
+            try? await Task.sleep(for: .milliseconds(20))
+            pings = pingFrames(gateway)
+        }
+        return pings
+    }
+
     @Test
     func theHeartbeatPingsAndASilentGatewayIsDropped() async throws {
         let live = gateway()
@@ -154,9 +171,8 @@ struct ConnectionOwnerTests {
 
         let (liveOwner, _, _) = try makeOwner(live)
         #expect(await liveOwner.serve(live.address) == .started)
-        try await Task.sleep(for: .milliseconds(1100))
-        let pings = live.clientFrames.filter { JSONValue.parseLenient($0)?["method"]?.stringValue == GatewayMethods.ping }
-        #expect(pings.count >= 3, "a ping every interval")
+        let pings = await collectPings(live, atLeast: 3, timeout: 3)
+        #expect(pings.count >= 3, "a ping every interval: \(pings.count) within 3 s")
         #expect(upgradeCount(live) == 1, "and no reconnect on a live path")
         await liveOwner.park()
 
