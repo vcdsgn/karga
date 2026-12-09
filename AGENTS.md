@@ -17,6 +17,7 @@ These three files, plus [README.md](README.md), [CONTRIBUTING.md](CONTRIBUTING.m
 | `karga-core/src/` | Rust crate `karga-core`: `auth`, `pairing`, `proxy`, `api`, `media`, `notifications`, `hermes/`, `setup/`, `tui/`, `dictation/`, `bin/karga.rs` |
 | `karga-client-android/app/src/main/java/com/karga/android/` | `ui/` (`karga/` chat and pairing screens, `karga/demo/` the demo: a ready-made conversation, no server, `onboarding/`, `chat/`, `attach/`, `media/`), `net/`, `domain/`, `contract/`, `pairing/`, `notify/`, `service/`, `stt/`, `theme/` |
 | `karga-client-android/brand/` | Figma exports that generated resources are built from (the crow, the wordmark, the scanner's back arrow) |
+| `karga-client-macos/` | The Mac client (Swift, Apple frameworks only): `App/` (the SwiftUI app), `KargaKit/` (the core without UI, a Swift package: `Connection/`, `Transport/`, `Identity/`, `Session/`, `Contract/`, `Storage/`, `UI/`; its tests are in `KargaKit/Tests/`), `KargaUITests/` (the app at the window level), `Karga.xcodeproj` (schemes `KargaDev`, `KargaRelease`; signed ad hoc, no team) |
 | `karga-whisper/` | Local speech module (`server.py`, config example, systemd unit example) |
 | `karga-whisper/bench/` | Benchmark scripts and their recorded results; no recordings are kept (K64: whoever runs it records the clips that `scripts/texts.sh` lists); `bench/models` is the development model dir |
 | `testdata/` | `design/impl` (golden captures of the approved screens), `fixtures` (synthetic resume frames), `contracts` (pairing/chat fixtures) |
@@ -51,6 +52,11 @@ export JAVA_HOME=~/android-tools/jdk-17 ANDROID_HOME=~/android-tools/android-sdk
 # capture re-recording is opt-in: ./gradlew test -Precord
 # after any Android UI change: python3 ../scripts/qa-karga-dex.py (fails on a method too big for ART to compile)
 
+# macOS (from repo root; Xcode's Swift 6 toolchain, no signing identity and no device needed)
+(cd karga-client-macos/KargaKit && swift test)   # the core, on the shared contract fixtures
+xcodebuild test -project karga-client-macos/Karga.xcodeproj -scheme KargaDev -destination 'platform=macOS'      # the app and its UI tests
+xcodebuild build -project karga-client-macos/Karga.xcodeproj -scheme KargaRelease -destination 'platform=macOS'  # the release configuration
+
 # Rust (from repo root)
 cd karga-core && cargo test
 
@@ -59,6 +65,7 @@ karga-whisper/.venv/bin/python -m pytest -q karga-whisper/
 ```
 
 - Count Android results from `karga-client-android/app/build/test-results/**/*.xml`. An up-to-date Gradle run is not a fresh run. `python3 scripts/android-test-failures.py` names the tests that failed (CI prints them when the job fails; `gradle -q` alone does not).
+- The Mac's UI tests need no server and no paired device: those that need an identity give the app one that lives for a single launch (`KARGA_DEV_IDENTITY=memory`). The live round trip (`testLiveScript`) runs only with `KARGA_LIVE_SCRIPT=<file>`, on a Mac that is really paired.
 - After moving the checkout, Rust subprocess tests can keep stale paths; diagnose with a fresh `--target-dir` before changing code.
 - Kotlin LSP findings are hints; Gradle is the authority.
 - Never make a run pass by deleting coverage.

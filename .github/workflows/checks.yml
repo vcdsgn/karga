@@ -65,6 +65,37 @@ jobs:
           cd "$RUNNER_TEMP/archive/karga-client-android"
           ./gradlew -q help --console=plain
 
+  macos:
+    name: Mac client
+    runs-on: macos-15
+    timeout-minutes: 40
+    steps:
+      # actions/checkout v5. The token is not kept inside the checkout: no job
+      # here pushes.
+      - name: Check out
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+      # The machine's own Xcode. The package has no dependency to fetch, and
+      # the app is signed ad hoc: no certificate, no team.
+      - name: Core tests (KargaKit)
+        working-directory: karga-client-macos/KargaKit
+        run: swift test
+      # The UI tests need no server and no paired device: the ones that need
+      # an identity give the app one that lives for a single launch.
+      - name: The app and its UI tests (KargaDev)
+        working-directory: karga-client-macos
+        run: >-
+          xcodebuild test -project Karga.xcodeproj -scheme KargaDev
+          -destination 'platform=macOS'
+      # The release configuration has no Info.plist of its own, so no
+      # plain-HTTP exception: it must build on its own.
+      - name: The release configuration builds (KargaRelease)
+        working-directory: karga-client-macos
+        run: >-
+          xcodebuild build -project Karga.xcodeproj -scheme KargaRelease
+          -destination 'platform=macOS'
+
   server:
     name: Server
     runs-on: ubuntu-latest
