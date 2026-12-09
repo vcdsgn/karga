@@ -120,6 +120,17 @@ class BackgroundHold(
         onHoldStateChanged()
     }
 
+    /**
+     * The cron watch found a Bot Chat turn still running, or found it settled. No event of that turn reaches the
+     * socket (it runs in the gateway process, not the dashboard's), so the watch vouches for it: it is a live
+     * turn to the machine, and the TURN hold keeps the socket for it until a poll finds the reply row.
+     */
+    @Synchronized
+    fun onCronTurn(running: Boolean, sessionId: String?) {
+        if (running) machine.onTurnStart(sessionId) else machine.onTurnTerminal(sessionId)
+        onHoldStateChanged()
+    }
+
     /** The server-request feed: an open prompt holds; the notification it produces serves a wake (§5b). */
     @Synchronized
     fun onPrompt(prompt: AgentPrompt) {

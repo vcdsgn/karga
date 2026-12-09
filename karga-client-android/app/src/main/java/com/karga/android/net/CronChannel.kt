@@ -415,6 +415,15 @@ object CronChannelPolicy {
     fun deliveryIdentity(replyText: String): String =
         normalizeForDedupe(replyText).hashCode().toUInt().toString(16)
 
+    /**
+     * A poll that finds the turn still running looks again after this long, this many times at the most, before
+     * the watch waits for its next kick: a wake that lands after the reply row (the server pushes once the turn
+     * is finished) needs the settle poll to notify, and a turn that runs longer than all the looks is read by the
+     * wake the server sends when it ends.
+     */
+    const val SETTLE_REPOLL_MS = 3_000L
+    const val SETTLE_REPOLL_MAX = 20
+
     /** Stable dedup/replace key for a single watched delivery's notification. */
     fun watchDeliveryKey(storedId: String, userRowId: Long?): String = "cron:$storedId:row${userRowId ?: -1}"
 
@@ -655,6 +664,23 @@ class CronChannelController(
     private val recentLiveIdentities = ArrayDeque<String>()
 
     /**
+     * The hold is told when the watch finds a Bot Chat turn still running, and when a poll finds it settled: no
+     * event of that turn reaches the socket (it runs in the gateway process), so the watch vouches for it and the
+     * TURN hold keeps the socket for it.
+     */
+    var onTurnState: ((running: Boolean, runtimeId: String) -> Unit)? = null
+
+    /** E2: the looks a still-running turn gets after one kick (see [CronChannelPolicy.SETTLE_REPOLL_MAX]). */
+    private var settleRepolls = 0
+    private var settleJob: Job? = null
+
+    /** The kick about to be taken is one of the watch's own looks, not a wake, a foreground or a reconnect. */
+    private var settleLook = false
+
+    /** What the hold was last told (a new connection re-derives it: the park clears the machine's turns). */
+    private var turnVouchedFor = false
+
+    /**
      * PF3-2: a quiet-eligible wake (fallback tick / service restart) is in
      * flight — its digest is taking the wake's ONE `session.list`, so the
      * Online-transition kick is HELD until [endQuietWake] decides whether the
@@ -850,9 +876,19 @@ class CronChannelController(
      * poll simply waits for the next kick; nothing is lost (the server
      * transcript is the buffer, and the observer re-pushes).
      */
-    private suspend fun runWatchLoop(client: GatewayClient) {
+    private suspend fun runWatchLoop(client: GatewayClient) = runWatchLoop { shouldPollWatch(client.status.value) }
+
+    private suspend fun runWatchLoop(shouldPoll: () -> Boolean) {
+        turnVouchedFor = false
         while (true) {
-            if (shouldPollWatch(client.status.value)) {
+            if (shouldPoll()) {
+                if (settleLook) {
+                    settleLook = false
+                } else {
+                    // a wake, the foreground, a reconnect: its poll starts its own count of looks
+                    settleRepolls = 0
+                    settleJob?.cancel()
+                }
                 try {
                     watchPollOnce()
                 } catch (e: CancellationException) {
@@ -914,6 +950,8 @@ class CronChannelController(
         }
         watchMark = CronChannelPolicy.absentMark(watchMark)
         persistWatchMark()
+        stopSettleRepolls()
+        vouchForTurn(running = false, cronRuntimeId.value ?: "")
         log("E2 cron watch: no ${CRON_CHANNEL_TITLE} row — absence recorded; the row that appears is fresh")
     }
 
@@ -997,8 +1035,44 @@ class CronChannelController(
         )
         persistWatchMark()
         if (pending != null) {
-            log("E2 cron watch: turn still running (user row $pending) — rows appended, notification held")
+            vouchForTurn(running = true, runtimeId)
+            scheduleSettleRepoll()
+            log(
+                "E2 cron watch: turn still running (user row $pending) — rows appended, notification held; " +
+                    "looked at again in ${CronChannelPolicy.SETTLE_REPOLL_MS / 1000} s"
+            )
+        } else {
+            stopSettleRepolls()
+            vouchForTurn(running = false, runtimeId)
         }
+    }
+
+    /** Tells the hold about the running turn once per change of state. */
+    private fun vouchForTurn(running: Boolean, runtimeId: String) {
+        if (running == turnVouchedFor) return
+        turnVouchedFor = running
+        onTurnState?.invoke(running, runtimeId)
+    }
+
+    /** One more look at a still-running turn, unless the watch has looked [CronChannelPolicy.SETTLE_REPOLL_MAX] times. */
+    private fun scheduleSettleRepoll() {
+        settleRepolls += 1
+        if (settleRepolls > CronChannelPolicy.SETTLE_REPOLL_MAX) {
+            vouchForTurn(running = false, cronRuntimeId.value ?: "")
+            log("E2 cron watch: the turn still runs after ${CronChannelPolicy.SETTLE_REPOLL_MAX} looks — the next kick reads it")
+            return
+        }
+        settleJob?.cancel()
+        settleJob = scope.launch {
+            delay(CronChannelPolicy.SETTLE_REPOLL_MS)
+            if (watchKick.tryEmit(Unit)) settleLook = true
+        }
+    }
+
+    private fun stopSettleRepolls() {
+        settleRepolls = 0
+        settleJob?.cancel()
+        settleJob = null
     }
 
     /** Appends the fresh transcript rows under the cron history key — dedup by row id, then by reply text (live path). */
@@ -1170,6 +1244,14 @@ class CronChannelController(
 
     /** N14 — the watch's kick channel: Online, foreground, and every wake (doorbell / fallback tick). */
     internal fun watchKickForTest() = watchKick
+
+    /** E2: the looks a still-running turn has had since its last settle. */
+    internal fun settleRepollsForTest() = settleRepolls
+
+    /** The watch loop as production starts it, over the test's gateway (one poll per kick, the settle looks). */
+    internal fun startWatchForTest() {
+        watchJob = scope.launch { runWatchLoop { true } }
+    }
 
     /** E2 — the current watch mark (tests assert baseline/advance). */
     internal fun watchMarkForTest(): CronWatchMark? = watchMark

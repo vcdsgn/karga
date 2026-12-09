@@ -282,13 +282,18 @@ class ClientRuntime(
             gateway = { _clients.value?.let { client -> com.karga.android.net.GatewayCronGateway(client) } },
             history = com.karga.android.net.DataStoreChatHistoryStore.fromContext(appContext),
             profile = { gatewayProfile.value },
-            poster = { notice -> notificationCoordinator?.postCronDelivery(notice) },
+            poster = { notice ->
+                notificationCoordinator?.postCronDelivery(notice)
+                cronNoticePosted() // §5b: the cron lane's notification is a wake's content
+            },
             appInForeground = { foregroundTracker.isForeground },
             log = { android.util.Log.i(TAG, it) },
         ).also { controller ->
             // E2: the foreground transition re-checks the stored transcript immediately —
             // CLI-fallback deliveries that landed while V was away surface on return.
             foregroundTracker.onForegroundGained { controller.onAppForegrounded() }
+            // a Bot Chat turn the watch finds running is vouched for: the TURN hold keeps the socket for it
+            controller.onTurnState = { running, runtimeId -> cronTurnState(running, runtimeId) }
             scope.launch {
                 // E1 one-time migration: purge the local history cache (kept: pairing,
                 // device key, STT config, settings) BEFORE anything reads it back.
@@ -867,6 +872,12 @@ class ClientRuntime(
         }
     }
 
+    /** The cron lane posted its notification: it serves an open wake (R4c §5b), like any other content would. */
+    private fun cronNoticePosted() = hold.onNotified()
+
+    /** The cron watch vouches for a Bot Chat turn no event of reaches the socket (BackgroundHold.onCronTurn). */
+    private fun cronTurnState(running: Boolean, runtimeId: String) = hold.onCronTurn(running, runtimeId)
+
     /** `FirebaseMessagingService.onNewToken` → store + register (contract §2.2 (b)). */
     fun onPushToken(token: String) {
         pushController.onToken(token)
@@ -954,9 +965,12 @@ class ClientRuntime(
             // N14.3: the growth was ALL non-karga — silent by design (V already
             // heard on Telegram/CLI); the §5b window is served so no generic noise.
             wakeMarks.setAll(rows.associate { it.id to it.messageCount }) // foreign marks advance too — no later burst
-            hold.onNotified()
+            // Not when the growth is the cron lane's: its watch decides inside this window, and holds a
+            // still-running turn's notification — nothing was shown, so the must-post guarantee stays armed.
+            val cron = com.karga.android.notify.WakeDigest.cronGrew(digest.skipped, cronStored, cronTitleIds)
+            if (!cron) hold.onNotified()
             lastDigestNote = digest.skipped.joinToString(", ") { "${it.storedId} (${it.reason})" }
-            logWake(trigger, "skipped-foreign", lastDigestNote)
+            logWake(trigger, if (cron) "held-cron" else "skipped-foreign", lastDigestNote)
             return WakeDigestRun(QuietDigestOutcome.FOREIGN, cronRow)
         }
         val notified = mutableListOf<String>()

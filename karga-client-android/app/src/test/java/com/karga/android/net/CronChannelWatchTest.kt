@@ -5,6 +5,7 @@ import com.karga.android.contract.generated.SessionListRow
 import com.karga.android.contract.generated.TranscriptMessage
 import com.karga.android.domain.MessageRole
 import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
@@ -885,5 +886,78 @@ class CronChannelWatchTest {
             mark = CronWatchMark("tip", 4),
         )
         assertTrue(route is CronChannelPolicy.WatchRouting.AppendOnly)
+    }
+
+    // ── 2026-12-10: a wake that lands while the turn runs, or just after its reply ────────────────
+
+    @Test
+    fun `a poll that finds the turn still running looks again by itself and notifies once the reply is there`() = runTest {
+        val tip = "20261002_090000_tip"
+        val h = baselined(cronTurn(10L, 11L, "nightly-backup", "Backup ok."))
+        val vouched = mutableListOf<Boolean>()
+        h.controller.onTurnState = { running, _ -> vouched += running }
+        h.controller.startWatchForTest()
+        runCurrent()
+
+        // the job's row lands while the turn has only started: the wake's poll holds the notification
+        h.gateway.land(tip, listOf(userRow(12L, "newsletter cleaner")))
+        h.controller.onWake()
+        runCurrent()
+        assertTrue("a turn that has only started never notifies", h.poster.posted.isEmpty())
+        assertEquals("the hold is told the turn runs", listOf(true), vouched)
+
+        // the look that follows finds nothing new: still held, still vouched for, and it looks again
+        advanceTimeBy(CronChannelPolicy.SETTLE_REPOLL_MS)
+        runCurrent()
+        assertTrue(h.poster.posted.isEmpty())
+        assertEquals(listOf(true), vouched)
+
+        // the reply lands: the look that sees it is not the settle one; the next notifies — once
+        h.gateway.land(tip, listOf(replyRow(13L, "Nothing to clean today.")))
+        advanceTimeBy(CronChannelPolicy.SETTLE_REPOLL_MS)
+        runCurrent()
+        assertTrue("the poll that saw the reply is not the settle poll", h.poster.posted.isEmpty())
+        advanceTimeBy(CronChannelPolicy.SETTLE_REPOLL_MS)
+        runCurrent()
+        assertEquals(1, h.poster.posted.size)
+        assertEquals("Nothing to clean today.", h.poster.posted[0].preview)
+        assertEquals("newsletter cleaner", h.poster.posted[0].label)
+        assertEquals(listOf(true, false), vouched)
+        assertEquals("no look is scheduled once the turn settled", 0, h.controller.settleRepollsForTest())
+
+        // and nothing fires again
+        advanceTimeBy(60_000)
+        runCurrent()
+        assertEquals(1, h.poster.posted.size)
+    }
+
+    @Test
+    fun `a turn that outlasts the looks is left to the next kick`() = runTest {
+        val tip = "20261002_090000_tip"
+        val h = baselined(cronTurn(10L, 11L, "nightly-backup", "Backup ok."))
+        val vouched = mutableListOf<Boolean>()
+        h.controller.onTurnState = { running, _ -> vouched += running }
+        h.controller.startWatchForTest()
+        runCurrent()
+        h.gateway.land(tip, listOf(userRow(12L, "weekly report")))
+        h.controller.onWake()
+        runCurrent()
+
+        repeat(CronChannelPolicy.SETTLE_REPOLL_MAX) { advanceTimeBy(CronChannelPolicy.SETTLE_REPOLL_MS); runCurrent() }
+        assertTrue("no reply row yet: nothing notifies", h.poster.posted.isEmpty())
+        assertEquals("vouched for, then released to the next kick", listOf(true, false), vouched)
+        val reads = h.gateway.historyReads
+        advanceTimeBy(60_000)
+        runCurrent()
+        assertEquals("no look is scheduled beyond the bound", reads, h.gateway.historyReads)
+
+        // the server's push at the turn's end is the next kick: the reply is read and notifies
+        h.gateway.land(tip, listOf(replyRow(13L, "Weekly: all quiet.")))
+        h.controller.onWake()
+        runCurrent()
+        advanceTimeBy(CronChannelPolicy.SETTLE_REPOLL_MS)
+        runCurrent()
+        assertEquals(1, h.poster.posted.size)
+        assertEquals("Weekly: all quiet.", h.poster.posted[0].preview)
     }
 }

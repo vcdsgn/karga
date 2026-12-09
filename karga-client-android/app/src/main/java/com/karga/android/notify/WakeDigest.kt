@@ -98,6 +98,14 @@ object WakeDigest {
     }
 
     /**
+     * The growth of a wake was the cron lane's: Bot Chat grew and it is among the skipped rows (the lane is
+     * excluded from the news, E1). The cron watch decides inside the wake's window whether a notification is
+     * posted — it holds a still-running turn's — so nothing was shown yet, and the wake is not served here.
+     */
+    fun cronGrew(skipped: List<WakeSkip>, cronStoredId: String?, cronTitleIds: Set<String>): Boolean =
+        skipped.any { it.storedId == cronStoredId || it.storedId in cronTitleIds }
+
+    /**
      * N14.3: the notification text — the LATEST non-blank assistant row of the
      * fetched tail. Null = skip the chat (push-log says why): never a literal
      * placeholder like "Message".

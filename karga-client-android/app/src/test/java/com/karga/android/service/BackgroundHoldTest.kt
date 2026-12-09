@@ -299,4 +299,28 @@ class BackgroundHoldTest {
         assertEquals("nothing to stop", 0, h.service.stops)
         assertEquals("but the client parks as before", 1, h.parks)
     }
+
+    @Test
+    fun `a cron turn the watch vouches for holds like a live one - until the watch finds it settled`() = runTest {
+        val h = Harness(this)
+        h.foreground = false
+        h.hold.onWake(WakeTrigger.DOORBELL)
+        assertEquals(HoldReason.WAKE_FETCH, h.hold.heldBecause())
+        h.elapse(5_000)
+        // the watch's poll found the job's row and no reply yet: no event of that turn reaches the socket
+        h.hold.onCronTurn(running = true, sessionId = "rt-cron")
+        h.hold.onWakeSettled()
+        assertEquals(HoldReason.TURN, h.hold.heldBecause())
+
+        h.elapse(PushWakeMachine.MUST_POST_MS - 5_000) // the must-post instant, nothing posted: §5b stands in
+        assertEquals(1, h.genericNotices)
+        h.elapse(4 * 60_000) // past both graces, inside the ceiling: a vouched turn outranks them
+        assertEquals(0, h.service.stops)
+
+        h.hold.onCronTurn(running = false, sessionId = "rt-cron") // the settle poll found the reply row
+        assertEquals(HoldReason.GRACE, h.hold.heldBecause())
+        h.elapse(PushWakeMachine.GRACE_MS)
+        assertEquals("the last legitimate hold ended", 1, h.service.stops)
+        assertEquals(1, h.parks)
+    }
 }

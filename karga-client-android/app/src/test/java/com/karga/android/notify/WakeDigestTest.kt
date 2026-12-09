@@ -4,6 +4,7 @@ import com.karga.android.contract.GatewayJson
 import com.karga.android.contract.generated.SessionListResult
 import com.karga.android.contract.generated.TranscriptMessage
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -184,5 +185,22 @@ class WakeDigestTest {
         assertEquals(mapOf("a" to 5L, "b" to 0L), store.snapshotBlocking())
         store.setAllBlocking(mapOf("a" to 3L, "c" to 2L)) // compaction shrank a; c is new
         assertEquals(mapOf("a" to 3L, "b" to 0L, "c" to 2L), store.snapshotBlocking())
+    }
+
+    @Test
+    fun `the cron lane's growth is told apart from other foreign growth`() {
+        val result = WakeDigest.changed(
+            marks = mapOf("chat" to 3L),
+            rows = listOf(
+                row("chat", count = 5, source = "local"),
+                row("cron-1", title = "Bot Chat", count = 9, source = "cli"),
+            ),
+        )
+        assertTrue("foreign growth is never news", result.news.isEmpty())
+        assertEquals(2, result.skipped.size)
+        assertTrue(WakeDigest.cronGrew(result.skipped, cronStoredId = null, cronTitleIds = setOf("cron-1")))
+        assertTrue(WakeDigest.cronGrew(result.skipped, cronStoredId = "cron-1", cronTitleIds = emptySet()))
+        assertFalse("other foreign growth alone does not hold the wake", WakeDigest.cronGrew(result.skipped, cronStoredId = null, cronTitleIds = emptySet()))
+        assertFalse(WakeDigest.cronGrew(emptyList(), cronStoredId = "cron-1", cronTitleIds = setOf("cron-1")))
     }
 }
