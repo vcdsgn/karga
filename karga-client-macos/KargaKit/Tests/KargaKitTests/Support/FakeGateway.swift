@@ -44,6 +44,8 @@ final class FakeGateway: @unchecked Sendable {
         var answersRpcPings = true
         /// Answers the other calls: the result for `(method, params)`, or `nil` to stay silent.
         var rpcHandler: (@Sendable (String, JSONValue) -> JSONValue?)?
+        /// Answers a method with this error instead of a result (Hermes' 4007 "session not found" while it writes).
+        var rpcError: (@Sendable (String, JSONValue) -> (code: Int, message: String)?)?
         /// The answer to `POST /v1/pair`: status and body, or `nil` for 404.
         var pairResponse: (status: Int, body: String)?
         /// The `result` of the `client.capabilities` reply.
@@ -346,6 +348,15 @@ extension FakeGateway {
         queue.sync { sentFramesValue }
     }
 
+    /// A server event in mid-session, to every live connection: a turn another device started (F-B).
+    func push(_ text: String) {
+        queue.async {
+            for connection in self.connections.values {
+                self.sendFrame(connection, opcode: 0x1, payload: Data(text.utf8))
+            }
+        }
+    }
+
     private func sendFrame(_ connection: NWConnection, opcode: UInt8, payload: Data, then: (@Sendable () -> Void)? = nil) {
         if opcode == 0x1, let text = String(data: payload, encoding: .utf8) {
             sentFramesValue.append("\(ObjectIdentifier(connection))-\(text.prefix(60))")
@@ -460,8 +471,12 @@ extension FakeGateway {
         case "client.capabilities":
             reply = ["jsonrpc": "2.0", "id": json["id"] ?? .null, "result": JSONValue.parseLenient(script.capabilitiesResult) ?? [:]]
         default:
-            guard let handler = script.rpcHandler, let result = handler(method, json["params"] ?? [:]) else { return }
-            reply = ["jsonrpc": "2.0", "id": json["id"] ?? .null, "result": result]
+            if let failure = script.rpcError?(method, json["params"] ?? [:]) {
+                reply = ["jsonrpc": "2.0", "id": json["id"] ?? .null, "error": ["code": .int(Int64(failure.code)), "message": .string(failure.message)]]
+            } else {
+                guard let handler = script.rpcHandler, let result = handler(method, json["params"] ?? [:]) else { return }
+                reply = ["jsonrpc": "2.0", "id": json["id"] ?? .null, "result": result]
+            }
         }
         sendFrame(connection, opcode: 0x1, payload: Data(reply.text.utf8))
     }

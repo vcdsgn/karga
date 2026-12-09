@@ -20,6 +20,8 @@ final class SessionScript: @unchecked Sendable {
     var eventsSince: ((Int64) -> JSONValue)? = { _ in ["count": 0, "epoch": "fixture-epoch-a", "latest_seq": 0, "truncated": false, "events": []] }
     var submit: JSONValue? = ["status": "accepted", "user_row_id": 21]
     var calls: [String] = []
+    /// The runtime id a resume answer carries when it differs from the id asked for (the gateway's two ids).
+    var runtimeSessionId: String?
 
     func handler(_ method: String, _ params: JSONValue) -> JSONValue? {
         lock.lock()
@@ -32,7 +34,8 @@ final class SessionScript: @unchecked Sendable {
         case GatewayMethods.sessionList:
             return list ?? ["sessions": []]
         case GatewayMethods.sessionResume:
-            var result: JSONValue = ["session_id": params["session_id"] ?? "fixture-session-0001", "resumed": "ok", "running": false, "messages": .array(resumeMessages),
+            let sessionID: JSONValue = runtimeSessionId.map(JSONValue.string) ?? params["session_id"] ?? "fixture-session-0001"
+            var result: JSONValue = ["session_id": sessionID, "resumed": "ok", "running": false, "messages": .array(resumeMessages),
                                      "messages_omitted": JSONValue(resumeOmitted), "open_requests": [], "info": ["title": "Fixture chat", "model": "fixture-model"]]
             if let resumeInflight { result["inflight"] = resumeInflight }
             return result
@@ -84,7 +87,7 @@ struct SessionCoreTests {
         return gateway
     }
 
-    private func makeCore(_ gateway: FakeGateway, store: (any SessionStore)? = nil) throws -> (SessionCore, StreamTap<SessionState>) {
+    private func makeCore(_ gateway: FakeGateway, store: (any SessionStore)? = nil, config coreConfig: SessionCore.Config = SessionCore.Config()) throws -> (SessionCore, StreamTap<SessionState>) {
         let key = try SoftwareDeviceKey(rawRepresentation: Fixtures.sha256("karga-chat-fixture-v1 device"))
         var ownerConfig = ConnectionOwner.Config()
         ownerConfig.heartbeatInterval = 0.5
@@ -95,7 +98,7 @@ struct SessionCoreTests {
         let owner = ConnectionOwner(key: key, fetcher: fetcher, factory: { server in
             WebSocketTransport(server: server, key: key, fetcher: fetcher)
         }, config: ownerConfig, backoff: BackoffPolicy(jitterRatio: 0))
-        var config = SessionCore.Config()
+        var config = coreConfig
         config.rpcTimeout = 1
         config.snapshotDebounce = 0.1
         let core = SessionCore(server: gateway.address, owner: owner, store: store ?? InMemorySessionStore(), config: config)
@@ -478,5 +481,143 @@ extension SessionCoreTests {
         #expect(seen.last?.phase == .unavailable("auth rejected (401)"))
         #expect(script.calls.isEmpty, "no session call without a socket")
         await core.close()
+    }
+    private func startFrame(turn: String, session: String = "fixture-session-0001", seq: Int) -> String {
+        #"{"jsonrpc":"2.0","method":"event","params":{"type":"message.start","session_id":"\#(session)","seq":\#(seq),"payload":{"turn_id":"\#(turn)"}}}"#
+    }
+
+    @Test
+    func aTurnStartedByAnotherDeviceRefetchesTheTranscript() async throws {
+        let script = SessionScript()
+        let before: JSONValue = ["role": "assistant", "row_id": 1, "text": "before", "timestamp": 1_700_000_000]
+        script.resumeMessages = [before]
+        let gateway = makeGateway(script)
+        try gateway.start()
+        defer { gateway.stop() }
+        let (core, states) = try makeCore(gateway)
+        await core.open()
+        let live = await states.collect(until: { $0.phase == .live }, timeout: 5)
+        #expect(live.last?.transcript.rows.count == 1, "live on the cached transcript first")
+        // the phone asked; Hermes wrote its row; this device only sees the turn start (F-B)
+        script.resumeMessages = [before, ["role": "user", "row_id": 2, "text": "from the phone", "timestamp": 1_700_000_002]]
+        gateway.push(startFrame(turn: "turn-foreign", seq: 7))
+        let seen = await states.collect(until: { $0.transcript.row(rowId: 2) != nil }, timeout: 5)
+        #expect(seen.last?.transcript.row(rowId: 2)?.text == "from the phone", "the other device's question arrived with the refetch")
+        #expect(script.calls.filter { $0 == GatewayMethods.sessionResume }.count >= 2, "a second resume fetched it")
+    }
+
+    @Test
+    func aTurnStartedHereDoesNotRefetch() async throws {
+        let script = SessionScript()
+        let gateway = makeGateway(script)
+        try gateway.start()
+        defer { gateway.stop() }
+        let (core, _) = try makeCore(gateway)
+        await core.open()
+        await core.send("from this Mac")
+        gateway.push(startFrame(turn: "turn-own", seq: 7))
+        try await Task.sleep(for: .milliseconds(1200))
+        #expect(script.calls.filter { $0 == GatewayMethods.sessionResume }.count == 1, "its own turn needs no refetch: it wrote the user's row")
+    }
+    @Test
+    func aQuestionThatRanAheadOfTheStartArrivesByTheTurnsEnd() async throws {
+        let script = SessionScript()
+        let before: JSONValue = ["role": "assistant", "row_id": 1, "text": "before", "timestamp": 1_700_000_000]
+        script.resumeMessages = [before]
+        let gateway = makeGateway(script)
+        try gateway.start()
+        defer { gateway.stop() }
+        let (core, states) = try makeCore(gateway)
+        await core.open()
+        _ = await states.collect(until: isLive, timeout: 5)
+        // the turn starts, but the answer to the start-time refetch runs ahead of Hermes: no question yet
+        gateway.push(startFrame(turn: "turn-late", seq: 7))
+        for _ in 0..<40 where script.calls.filter({ $0 == GatewayMethods.sessionResume }).count < 2 {
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        #expect(await core.state.transcript.row(rowId: 2) == nil, "the start-time answer had no question")
+        // Hermes has written the row by the time the turn ends; the completion names no row ids
+        script.resumeMessages = [before, ["role": "user", "row_id": 2, "text": "from the phone", "timestamp": 1_700_000_002]]
+        let complete: JSONValue = ["turn_id": "turn-late", "text": "Rome", "status": "completed"]
+        gateway.push(#"{"jsonrpc":"2.0","method":"event","params":{"type":"message.complete","session_id":"fixture-session-0001","seq":8,"payload":\#(complete.text)}}"#)
+        let ended = await states.collect(until: { $0.transcript.row(rowId: 2) != nil }, timeout: 5)
+        #expect(ended.last?.transcript.row(rowId: 2)?.text == "from the phone", "the completion fetched the question")
+        #expect(ended.last?.transcript.inflight == nil, "and the turn is over")
+    }
+    @Test
+    func aRefetchWaitsOutHermesSettling() async throws {
+        let script = SessionScript()
+        let before: JSONValue = ["role": "assistant", "row_id": 1, "text": "before", "timestamp": 1_700_000_000]
+        script.resumeMessages = [before]
+        let gateway = makeGateway(script)
+        // the open's resume succeeds; the refetch's first two attempts meet Hermes' 4007, the third is answered
+        let misses = ResumeMisses(failFrom: 2, through: 3)
+        gateway.script.rpcError = { method, _ in method == GatewayMethods.sessionResume ? misses.next() : nil }
+        try gateway.start()
+        defer { gateway.stop() }
+        var config = SessionCore.Config()
+        config.refetchRetryDelays = [0.05, 0.1]
+        let (core, states) = try makeCore(gateway, config: config)
+        await core.open()
+        _ = await states.collect(until: isLive, timeout: 5)
+        script.resumeMessages = [before, ["role": "user", "row_id": 2, "text": "from the phone", "timestamp": 1_700_000_002]]
+        gateway.push(startFrame(turn: "turn-settling", seq: 7))
+        let seen = await states.collect(until: { $0.transcript.row(rowId: 2) != nil }, timeout: 5)
+        #expect(seen.last?.transcript.row(rowId: 2)?.text == "from the phone", "the retry brought the question")
+        // the fake's method log holds only the calls that reached the result handler: the two misses did not
+        #expect(script.callCount(GatewayMethods.sessionResume) == 2, "the open's resume and the retry's third attempt")
+        #expect(misses.seen == 4, "the open, then three attempts")
+        #expect(await core.state.lastError?.contains("refetch failed") != true, "a settling miss is not an error")
+    }
+    @Test
+    func aRefetchResumesWithTheStoredHandleNotTheRuntimeId() async throws {
+        let script = SessionScript()
+        script.runtimeSessionId = "fixture-runtime-0001"
+        let before: JSONValue = ["role": "assistant", "row_id": 1, "text": "before", "timestamp": 1_700_000_000]
+        script.resumeMessages = [before]
+        let gateway = makeGateway(script)
+        // the gateway knows the listing's id only: asked for the runtime id, it answers "session not found"
+        gateway.script.rpcError = { method, params in
+            guard method == GatewayMethods.sessionResume, params["session_id"]?.stringValue == "fixture-runtime-0001" else { return nil }
+            return (4007, "session not found")
+        }
+        try gateway.start()
+        defer { gateway.stop() }
+        let (core, states) = try makeCore(gateway)
+        await core.open()
+        let live = await states.collect(until: isLive, timeout: 5)
+        #expect(live.last?.sessionId == "fixture-runtime-0001", "events and submits carry the runtime id")
+        script.resumeMessages = [before, ["role": "user", "row_id": 2, "text": "from the phone", "timestamp": 1_700_000_002]]
+        gateway.push(startFrame(turn: "turn-handle", session: "fixture-runtime-0001", seq: 7))
+        let seen = await states.collect(until: { $0.transcript.row(rowId: 2) != nil }, timeout: 5)
+        #expect(seen.last?.transcript.row(rowId: 2)?.text == "from the phone", "the refetch asked with the handle")
+        #expect(script.lastParams(GatewayMethods.sessionResume)?["session_id"]?.stringValue == "fixture-session-0001")
+        #expect(script.callCount(GatewayMethods.sessionResume) == 2, "the open and the refetch: no retry was needed")
+    }
+}
+
+/// Which `session.resume` calls fail with Hermes' 4007, counted across the run (thread-safe: the gateway answers on its queue).
+private final class ResumeMisses: @unchecked Sendable {
+    private let lock = NSLock()
+    private var calls = 0
+    private let from: Int
+    private let through: Int
+
+    init(failFrom: Int, through: Int) {
+        from = failFrom
+        self.through = through
+    }
+
+    func next() -> (code: Int, message: String)? {
+        lock.lock()
+        defer { lock.unlock() }
+        calls += 1
+        return (from...through).contains(calls) ? (4007, "session not found") : nil
+    }
+
+    var seen: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return calls
     }
 }

@@ -3,6 +3,8 @@ import Foundation
 /// The last chat this device showed, as cached: shown immediately on open (spec §4.1 step 1).
 public struct SessionSnapshot: Sendable, Hashable, Codable {
     public var sessionId: String
+    /// The id `session.resume` takes (the listing's); the gateway does not know the runtime id above.
+    public var resumeHandle: String? = nil
     public var title: String?
     public var source: String?
     public var transcript: Transcript
@@ -13,8 +15,9 @@ public struct SessionSnapshot: Sendable, Hashable, Codable {
     public var savedAt: Date
 
     public init(sessionId: String, title: String? = nil, source: String? = nil, transcript: Transcript = Transcript(), info: SessionInfoPayload? = nil,
-                openRequests: [OpenRequestEntry] = [], epoch: String? = nil, latestSeq: Int64? = nil, savedAt: Date = Date()) {
+                openRequests: [OpenRequestEntry] = [], epoch: String? = nil, latestSeq: Int64? = nil, savedAt: Date = Date(), resumeHandle: String? = nil) {
         self.sessionId = sessionId
+        self.resumeHandle = resumeHandle
         self.title = title
         self.source = source
         self.transcript = transcript

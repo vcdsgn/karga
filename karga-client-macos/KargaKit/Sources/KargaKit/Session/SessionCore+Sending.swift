@@ -61,6 +61,7 @@ extension SessionCore {
             if let rowId = ack?.userRowId, rowId > 0 {
                 outbox.mark(entry.id, .sent, userRowId: rowId)
                 state.transcript.resolveLocal(entryID: entry.id, verdict: .sent(rowId))
+                lastOwnSubmit = (rowId, Date())
                 outbox.prune()
             } else {
                 // accepted, but no row id to hold on to: the transcript will show it

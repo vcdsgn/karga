@@ -1,4 +1,5 @@
 import Foundation
+import OSLog
 
 /// What the device shows and whether it may act, as one value the UI observes.
 public struct SessionState: Sendable, Hashable {
@@ -49,6 +50,9 @@ public actor SessionCore {
         public var rpcTimeout: TimeInterval = 30
         /// How far apart a send's local time and Hermes' row time may be and still be the same send.
         public var attributionSkew: TimeInterval = 300
+        /// How long a transcript refetch waits before asking again after Hermes' 4007 / 4009 (it is writing the
+        /// session during or right after a turn); one delay per retry.
+        public var refetchRetryDelays: [TimeInterval] = [1, 2, 4]
         /// Deltas reach disk at most this often; everything else is written at once.
         public var snapshotDebounce: TimeInterval = 2
 
@@ -66,6 +70,21 @@ public actor SessionCore {
 
     var state = SessionState()
     var outbox = Outbox()
+    /// The submit this device last had acknowledged, and when: the proof that the turn starting now is its own
+    /// (the outbox entry is pruned as soon as it is attributed, so it cannot be that proof).
+    var lastOwnSubmit: (rowId: Int64, at: Date)?
+    /// Set while a replayed gap is applied: the replay fetches what was missed already, and its completion asks
+    /// for the transcript when it is owed (F-B); a start must not refetch in the middle of it.
+    var catchingUp = false
+    /// The highest row known when a turn another device started began: by that turn's completion its user's row
+    /// must be above this floor, or the transcript is owed again (the start-time refetch can run before Hermes
+    /// has written the row).
+    var foreignTurnFloor: Int64?
+    /// A refetch asked for while one was in flight: that one asks again when it is done.
+    var refetchAgain = false
+    /// The id `session.resume` takes: the listing's, not the runtime id the answer carries (the gateway answers
+    /// 4007 "session not found" to that one). Kept beside the runtime id, as Android's OwnSession keeps both.
+    var resumeHandle: String?
     var draft = ""
     var readingHistory = false
     private var opened = false
@@ -148,13 +167,14 @@ public actor SessionCore {
     func persist() async {
         guard let sessionId = state.sessionId else { return }
         let snapshot = SessionSnapshot(sessionId: sessionId, title: state.title, source: state.source, transcript: state.transcript, info: state.info,
-                                      openRequests: state.openRequests, epoch: state.epoch, latestSeq: state.latestSeq)
+                                      openRequests: state.openRequests, epoch: state.epoch, latestSeq: state.latestSeq, resumeHandle: resumeHandle)
         try? await store.save(snapshot: snapshot)
         try? await store.save(outbox: outbox)
     }
 
     func adopt(_ snapshot: SessionSnapshot) {
         state.sessionId = snapshot.sessionId
+        resumeHandle = snapshot.resumeHandle
         state.title = snapshot.title
         state.source = snapshot.source
         state.transcript = snapshot.transcript
@@ -179,7 +199,10 @@ public actor SessionCore {
         }
     }
 
+    private static let log = Logger(subsystem: Bundle.main.bundleIdentifier ?? "com.karga.macos", category: "karga.session")
+
     func fail(_ detail: String) {
+        Self.log.notice("fail · \(detail, privacy: .public)")
         state.lastError = detail
         if !everConnected {
             state.phase = .unavailable(detail)

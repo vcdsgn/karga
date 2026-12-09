@@ -1,4 +1,5 @@
 import Foundation
+import OSLog
 
 /// The one owner of the chat connection (Android's `ConnectionOwner` + `GatewayClient`): one client per app,
 /// never one per window; a generation that makes a superseded attempt's late events vanish; backoff between
@@ -87,6 +88,7 @@ public actor ConnectionOwner {
     private var socketUp = false
     private var attempt = 1
     private var nextID: Int64 = 1
+    private static let log = Logger(subsystem: Bundle.main.bundleIdentifier ?? "com.karga.macos", category: "karga.rpc")
     private var pending: [RPCID: PendingCall] = [:]
 
     private struct PendingCall {
@@ -195,6 +197,23 @@ public actor ConnectionOwner {
 
     /// A call on the open socket, answered by the response with the same id, or `nil` after `timeout`.
     public func call(_ method: String, params: JSONValue? = nil, timeout: TimeInterval? = nil) async throws -> JSONValue {
+        // method, duration and outcome only, never a payload (M1.8: the round trip's timings come from the log)
+        let started = Date()
+        do {
+            let result = try await send(method: method, params: params, timeout: timeout)
+            Self.log.notice("rpc \(method, privacy: .public) · \(Self.millis(since: started), privacy: .public) ms · ok")
+            return result
+        } catch {
+            Self.log.notice("rpc \(method, privacy: .public) · \(Self.millis(since: started), privacy: .public) ms · failed")
+            throw error
+        }
+    }
+
+    private static func millis(since started: Date) -> Int {
+        Int(Date().timeIntervalSince(started) * 1000)
+    }
+
+    private func send(method: String, params: JSONValue?, timeout: TimeInterval?) async throws -> JSONValue {
         guard let transport, socketUp, !parked else { throw OwnerError.notConnected }
         let id = nextID
         nextID += 1

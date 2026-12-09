@@ -1,4 +1,5 @@
 import Foundation
+import OSLog
 
 // MARK: - the loops and the sync
 
@@ -67,7 +68,7 @@ extension SessionCore {
     func sync(first: Bool) async {
         guard case .connected(let replayEpoch?) = await owner.currentState else { return }
         let epoch = replayEpoch
-        if first {
+        if first || resumeHandle == nil {
             await chooseSession()
         }
         guard let sessionId = state.sessionId else {
@@ -79,8 +80,11 @@ extension SessionCore {
         publish(persist: false)
         let resumed: SessionResumeResult
         do {
-            resumed = try await resume(sessionId)
+            resumed = try await resume(resumeHandle ?? sessionId)
         } catch {
+            if case ConnectionOwner.OwnerError.rpc(let error) = error, SessionCore.settlingCodes.contains(error.code) {
+                resumeHandle = nil
+            }
             fail("resume failed: \(error)")
             return
         }
@@ -115,12 +119,13 @@ extension SessionCore {
             state.continueTitle = nil
             return
         }
-        if recent.id == state.sessionId {
+        if recent.id == (resumeHandle ?? state.sessionId) {
             state.continueTitle = nil
             return
         }
         if maySwitch {
             state.sessionId = recent.id
+            resumeHandle = recent.id
             state.title = recent.title
             state.transcript = Transcript()
             state.info = nil
@@ -169,6 +174,8 @@ extension SessionCore {
                 await refetch()
                 return
             }
+            catchingUp = true
+            defer { catchingUp = false }
             for event in replayed.events {
                 await apply(event)
             }
@@ -182,29 +189,90 @@ extension SessionCore {
     }
 
     /// The transcript is owed (a truncated ring, a foreign turn): resume again, without re-attaching logic.
+    /// Whether this device submitted the turn that is starting: a send of this session acknowledged within the
+    /// attribution skew, or still on its way. Anything else is another device's turn.
+    func startedHere() -> Bool {
+        guard let sessionId = state.sessionId else { return false }
+        let now = Date()
+        if let own = lastOwnSubmit, now.timeIntervalSince(own.at) < config.attributionSkew { return true }
+        return outbox.entries.contains { entry in
+            entry.sessionId == sessionId && (entry.state == .sending || entry.state == .checking)
+                && now.timeIntervalSince(entry.createdAt) < config.attributionSkew
+        }
+    }
+
+    private static let log = Logger(subsystem: Bundle.main.bundleIdentifier ?? "com.karga.macos", category: "karga.session")
+
     func refetch() async {
-        guard !refetching, let sessionId = state.sessionId else { return }
+        guard let sessionId = resumeHandle ?? state.sessionId else { return }
+        guard !refetching else {
+            refetchAgain = true
+            return
+        }
         refetching = true
         defer { refetching = false }
-        do {
-            let resumed = try await resume(sessionId)
-            state.transcript.replaceConfirmed(with: resumed.messages, whole: !(resumed.messagesOmitted ?? false))
-            if resumed.inflight == nil {
-                state.transcript.inflight = nil
+        var attempt = 0
+        while true {
+            attempt += 1
+            do {
+                try await refetchOnce(sessionId: sessionId, attempt: attempt)
+                if refetchAgain {
+                    refetchAgain = false
+                    continue
+                }
+                return
+            } catch ConnectionOwner.OwnerError.rpc(let error) where SessionCore.settlingCodes.contains(error.code) && attempt <= config.refetchRetryDelays.count {
+                // Hermes answers 4007 "session not found" and 4009 "settling" while it writes the session, during
+                // or right after a turn: the session is alive, and Android retries the same resume (SessionRecovery)
+                Self.log.notice("refetch · settling · attempt \(attempt, privacy: .public)")
+                try? await Task.sleep(for: .seconds(config.refetchRetryDelays[attempt - 1]))
+            } catch {
+                fail("transcript refetch failed: \(error)")
+                return
             }
-            state.openRequests = resumed.openRequests
-            await attributeAndResolve()
-            publish()
-        } catch {
-            fail("transcript refetch failed: \(error)")
         }
+    }
+
+    private static let settlingCodes: Set<Int> = [4007, 4009]
+
+    private func refetchOnce(sessionId: String, attempt: Int) async throws {
+        let resumed = try await resume(sessionId)
+        state.transcript.replaceConfirmed(with: resumed.messages, whole: !(resumed.messagesOmitted ?? false))
+        if resumed.inflight == nil {
+            state.transcript.inflight = nil
+        }
+        let maxRow = state.transcript.rows.compactMap(\.rowId).max() ?? 0
+        let omitted = resumed.messagesOmitted ?? false
+        Self.log.notice("refetch \(resumed.messages.count, privacy: .public) rows · max \(maxRow, privacy: .public) · omitted \(omitted, privacy: .public) · attempt \(attempt, privacy: .public)")
+        state.openRequests = resumed.openRequests
+        await attributeAndResolve()
+        publish()
     }
 
     func apply(_ event: GatewayEventParams) async {
         if let eventSession = event.sessionId, eventSession != state.sessionId {
             return
         }
-        let outcome = state.transcript.apply(event)
+        var outcome = state.transcript.apply(event)
+        if event.type != GatewayEvents.messageDelta && event.type != GatewayEvents.reasoningDelta {
+            // types and counts only, never text (M1.8 timings come from the unified log)
+            let verdict = String(describing: outcome)
+            Self.log.notice("apply \(event.type, privacy: .public) seq \(event.seq ?? 0, privacy: .public) · \(verdict, privacy: .public)")
+        }
+        if event.type == GatewayEvents.messageStart, outcome != .unchanged, !catchingUp, !startedHere() {
+            // F-B (M0): no event carries a user's text. A turn this device did not start owes the transcript:
+            // ask for it as the turn starts (the row is usually written by then) ...
+            foreignTurnFloor = state.transcript.maxConfirmedRowID ?? 0
+            outcome = .needsTranscript
+        }
+        if event.type == GatewayEvents.messageComplete, let floor = foreignTurnFloor {
+            // ... and make sure of it when the turn ends, for the start-time answer that ran ahead of Hermes.
+            foreignTurnFloor = nil
+            let questionArrived = state.transcript.rows.contains { $0.role == "user" && ($0.rowId ?? 0) > floor }
+            if !questionArrived {
+                outcome = .needsTranscript
+            }
+        }
         if let seq = event.seq, let sessionId = state.sessionId {
             await watermarks.setSeq(sessionId: sessionId, seq: seq)
             state.latestSeq = max(state.latestSeq ?? 0, seq)
@@ -228,7 +296,8 @@ extension SessionCore {
             publish(immediate: !isDelta)
         }
         if outcome == .needsTranscript {
-            await refetch()
+            // off the event loop: a refetch that waits out Hermes must not hold back the events behind it
+            Task { await refetch() }
         }
     }
 }
@@ -245,8 +314,9 @@ extension SessionCore {
 
     /// Another chat in the window: the transcript resets, the session resumes, the gap replays.
     public func select(_ sessionId: String) async {
-        guard sessionId != state.sessionId else { return }
+        guard sessionId != (resumeHandle ?? state.sessionId) else { return }
         state.sessionId = sessionId
+        resumeHandle = sessionId
         state.title = nil
         state.transcript = Transcript()
         state.info = nil
