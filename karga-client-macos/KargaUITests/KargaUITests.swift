@@ -7,6 +7,7 @@ final class KargaUITests: XCTestCase {
     /// The chat fixture's device key seed (testdata/contracts, make_fixtures.py `seed()`), base64.
     private static let fixtureSeed = "IKUQU9FMebVrxUsqHS8zonluIWt5/rizd/iL+N8GH1c="
 
+    @MainActor
     private func launch(_ environment: [String: String]) -> XCUIApplication {
         let app = XCUIApplication()
         app.launchEnvironment = environment
@@ -14,6 +15,7 @@ final class KargaUITests: XCTestCase {
         return app
     }
 
+    @MainActor
     private func element(_ app: XCUIApplication, _ identifier: String) -> XCUIElement {
         app.descendants(matching: .any).matching(identifier: identifier).firstMatch
     }
@@ -86,6 +88,7 @@ final class KargaUITests: XCTestCase {
     }
 
     /// A SwiftUI text carries its words as the element's value, a button as its label: read both.
+    @MainActor
     private static func words(of element: XCUIElement?) -> String {
         [(element?.value as? String), element?.label].compactMap { $0 }.joined(separator: " ")
     }
