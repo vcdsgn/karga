@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<!--
+  Only what the generated Info.plist cannot carry (GENERATE_INFOPLIST_FILE merges the rest).
+  Karga speaks plain HTTP to the user's own server over the tailnet (WireGuard carries the encryption) and
+  makes no other network request; the Android app allows the same (usesCleartextTraffic). Without this the
+  first pairing attempt dies inside the Mac with "App Transport Security policy requires the use of a secure
+  connection" (-1022), before any packet leaves.
+-->
+<dict>
+	<key>NSAppTransportSecurity</key>
+	<dict>
+		<key>NSAllowsArbitraryLoads</key>
+		<true/>
+	</dict>
+</dict>
+</plist>
