@@ -3,6 +3,19 @@
 What changed in each release of the Android app and the server, newest first. The version is the app's
 `versionName`, with its Play `versionCode`. Decisions are numbered as in [docs/BRIEF.md](docs/BRIEF.md).
 
+## 0.1.7 (versionCode 9), 2026-12-10
+
+### Fixed
+
+- **A scheduled job notifies once, with its reply.** Before, the phone could wake while the job had only started,
+  show nothing, and then miss the push that carried the reply, so the notification had nothing behind it. The
+  server now pushes when the reply is stored, a second reply that finishes soon after is no longer dropped, and the
+  app stays awake for a job that is still running until its reply is there.
+
+The matching change on the server (karga-core) ships in the same source, and the fix is complete only when the
+server is updated too: the app alone keeps watching a running job for about a minute; the server alone still meets
+an app that gives up early.
+
 ## 0.1.6 (versionCode 8), 2026-12-08
 
 ### Added
