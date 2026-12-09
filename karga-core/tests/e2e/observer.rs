@@ -347,6 +347,21 @@ async fn spawn_obs_sidecar_sweep(
         std::process::id(),
         OBS_SPAWN_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
     ));
+    spawn_obs_sidecar_push(gw_addr, sk, obs_push_cfg(&dir, sweep_secs)).await
+}
+
+/// [spawn_obs_sidecar_sweep] with the push config given whole (the gate
+/// tests set a minimum interval).
+async fn spawn_obs_sidecar_push(
+    gw_addr: SocketAddr,
+    sk: &SigningKey,
+    push: crate::config::PushConfig,
+) -> ObsSidecar {
+    let dir = temp_dir(&format!(
+        "obs-{}-{}",
+        std::process::id(),
+        OBS_SPAWN_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    ));
     let cfg = crate::config::Config {
         bind: "127.0.0.1:0".to_string(),
         upstream: format!("ws://{gw_addr}/api/ws"),
@@ -361,7 +376,7 @@ async fn spawn_obs_sidecar_sweep(
         profile: "default".to_string(),
         hermes_root: "/nonexistent-hermes".into(),
         media: Default::default(),
-        push: obs_push_cfg(&dir, sweep_secs),
+        push,
         notifications: Default::default(),
     };
     let devices = crate::config::DeviceStore::new(cfg.device_keys().expect("keys"));
@@ -914,4 +929,42 @@ async fn a_bot_chat_growth_pushes_once_its_reply_row_is_there() {
     );
     tokio::time::sleep(Duration::from_secs(7)).await;
     assert_eq!(sc.metrics.snapshot().push_sent, 1, "exactly one push for the turn");
+}
+
+/// 2026-12-10: the minimum interval no longer loses a finished turn. A
+/// doorbell that comes too soon after the previous one is sent when the gate
+/// opens — once — instead of being dropped.
+#[tokio::test]
+async fn a_finished_turn_push_waits_for_the_gate_instead_of_being_lost() {
+    let gw = MockGateway::spawn().await;
+    let sk = test_key(38);
+    gw.set_rows(vec![]);
+    let dir = temp_dir(&format!(
+        "obs-gate-{}-{}",
+        std::process::id(),
+        OBS_SPAWN_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    ));
+    let mut push = obs_push_cfg(&dir, 1);
+    push.min_push_interval_secs = 6;
+    let sc = spawn_obs_sidecar_push(gw.addr, &sk, push).await;
+    wait_for_method(&gw, "client.capabilities").await;
+
+    // One turn ends: pushed after the debounce.
+    gw.inject(gw.complete_frame());
+    wait_until("first push", Duration::from_secs(10), || {
+        sc.metrics.snapshot().push_sent == 1
+    })
+    .await;
+
+    // Another ends two seconds later, inside the gate: kept, not dropped.
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    gw.inject(gw.complete_frame());
+    tokio::time::sleep(Duration::from_millis(1_500)).await; // its debounce passed: asked, and deferred
+    assert_eq!(sc.metrics.snapshot().push_sent, 1, "not yet: the gate is still closed");
+    wait_until("the kept push", Duration::from_secs(15), || {
+        sc.metrics.snapshot().push_sent == 2
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(1_500)).await;
+    assert_eq!(sc.metrics.snapshot().push_sent, 2, "sent once when the gate opened");
 }

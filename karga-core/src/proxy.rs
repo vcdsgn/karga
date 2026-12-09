@@ -1347,7 +1347,7 @@ impl LiveDevices {
     }
 
     /// RAII guard: one live session while it lives.
-    fn guard(&self, fp: &str) -> LiveGuard {
+    pub(crate) fn guard(&self, fp: &str) -> LiveGuard {
         let mut g = self.inner.lock().expect("live devices lock");
         *g.entry(fp.to_string()).or_insert(0) += 1;
         drop(g);
@@ -1358,9 +1358,9 @@ impl LiveDevices {
     }
 }
 
-struct LiveGuard {
-    inner: std::sync::Arc<std::sync::Mutex<std::collections::HashMap<String, u64>>>,
-    fp: String,
+pub(crate) struct LiveGuard {
+    pub(crate) inner: std::sync::Arc<std::sync::Mutex<std::collections::HashMap<String, u64>>>,
+    pub(crate) fp: String,
 }
 
 impl Drop for LiveGuard {

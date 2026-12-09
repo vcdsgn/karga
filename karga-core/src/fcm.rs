@@ -610,6 +610,20 @@ impl PushState {
     }
 
     /// Swap the whole sweep-mark table in (observer sweeps own it).
+    /// How long until the minimum interval lets the next push to `fp`
+    /// through: `Some(secs)` while [`Self::gate_push`] would say `TooSoon`,
+    /// `None` when it would not (or the device is not registered). Read-only —
+    /// unlike the gate, it applies nothing.
+    pub fn push_wait_secs(&self, fp: &str, now: u64, min_interval_secs: u64) -> Option<u64> {
+        let g = self.inner.lock().expect("push state lock");
+        let opens_at = g
+            .devices
+            .get(fp)?
+            .last_push_at
+            .saturating_add(min_interval_secs);
+        (opens_at > now).then(|| opens_at - now)
+    }
+
     pub fn set_sweep_marks(&self, marks: HashMap<String, SweepMark>) {
         let mut g = self.inner.lock().expect("push state lock");
         g.sweep = marks;
@@ -873,6 +887,15 @@ impl PushHub {
 
     pub fn state(&self) -> &PushState {
         &self.inner.state
+    }
+
+    /// How long the per-device gate would hold the next push to `fp` back
+    /// (the observer defers a finished turn's doorbell by it instead of
+    /// losing it); `None` when it would go out now.
+    pub fn push_wait_secs(&self, fp: &str) -> Option<u64> {
+        self.inner
+            .state
+            .push_wait_secs(fp, now_unix(), self.inner.min_interval)
     }
 
     /// Fire one doorbell at `fp` (`trigger` is journal-only: complete |

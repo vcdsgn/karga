@@ -387,7 +387,7 @@ impl Observer {
 
             if debounced {
                 debounce = None;
-                self.fire("complete").await;
+                self.fire_finished("complete").await;
                 continue;
             }
             if pinged {
@@ -612,7 +612,7 @@ impl Observer {
                         }
                         if pushed {
                             self.metrics.sweep_growth_push();
-                            self.fire(flow.via).await;
+                            self.fire_finished(flow.via).await;
                         }
                         self.settle_check(ws, flow).await;
                     }
@@ -622,13 +622,15 @@ impl Observer {
                         let now = tokio::time::Instant::now();
                         // Only a row still waited for is pushed for (the fail-open bound may have
                         // let it go while this answer was on its way).
-                        if result.as_ref().is_some_and(reply_row_present) && self.settling.remove(&sid).is_some() {
+                        if result.as_ref().is_some_and(reply_row_present)
+                            && self.settling.remove(&sid).is_some()
+                        {
                             tracing::info!(
                                 sid = %sid,
                                 "growth push: Bot Chat turn finished (its reply row is there)"
                             );
                             self.metrics.sweep_growth_push();
-                            self.fire("settle").await;
+                            self.fire_finished("settle").await;
                         } else {
                             // The turn still runs, or the answer was not the history: the row is
                             // asked about again after the delay, and gives up at the fail-open bound.
@@ -897,7 +899,7 @@ impl Observer {
         }
         if !give_up.is_empty() {
             self.metrics.sweep_growth_push();
-            self.fire("settle").await;
+            self.fire_finished("settle").await;
         }
         if let Some(sid) = ask {
             let id = self
@@ -912,12 +914,38 @@ impl Observer {
 
     /// Fan a trigger out to every registered device, suppressed per device
     /// while its `/ws` session is live (it received the same frame live).
-    async fn fire(&self, trigger: &str) {
+    async fn fire(&self, trigger: &'static str) {
+        self.fire_gated(trigger, false).await;
+    }
+
+    /// [Self::fire] for a trigger that stands for a finished turn (a reply
+    /// completed, a Bot Chat row settled). The minimum interval would drop
+    /// it after an earlier push of the same turn or of one that ended just
+    /// before — it is sent when the gate opens instead, once.
+    async fn fire_finished(&self, trigger: &'static str) {
+        self.fire_gated(trigger, true).await;
+    }
+
+    async fn fire_gated(&self, trigger: &'static str, keep: bool) {
         for (fp, _token) in self.hub.state().registered() {
             if self.live.count(&fp) > 0 {
                 self.metrics.push_debounced_suppressed();
                 tracing::debug!(device = %fp, trigger, "push suppressed: device attached");
                 continue;
+            }
+            if keep {
+                if let Some(wait) = self.hub.push_wait_secs(&fp) {
+                    tracing::info!(
+                        device = %fp, trigger, wait_secs = wait,
+                        "push deferred: a finished turn is not lost to the minimum interval"
+                    );
+                    let hub = self.hub.clone();
+                    let fp_deferred = fp.clone();
+                    defer_push(self.live.clone(), fp, wait, move || {
+                        tokio::spawn(async move { hub.push_now(&fp_deferred, trigger).await });
+                    });
+                    continue;
+                }
             }
             self.hub.push_now(&fp, trigger).await;
         }
@@ -1175,6 +1203,91 @@ mod wire_tests {
     }
 }
 
+/// A doorbell that stands for a finished turn and that the minimum interval
+/// would drop now: sent when the gate opens, once — unless the device
+/// attached by then (it receives the frames live, so it gets nothing).
+fn defer_push(live: LiveDevices, fp: String, wait_secs: u64, send: impl FnOnce() + Send + 'static) {
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_secs(wait_secs + 1)).await;
+        if live.count(&fp) > 0 {
+            tracing::debug!(device = %fp, "push suppressed: device attached before the deferred push");
+            return;
+        }
+        send();
+    });
+}
+
+#[cfg(test)]
+mod push_tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[test]
+    fn the_gate_says_how_long_a_finished_turn_waits() {
+        let dir = std::env::temp_dir().join(format!("karga-push-wait-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let st = crate::fcm::PushState::load(dir.join("state.json"));
+        assert_eq!(
+            st.push_wait_secs("fp", 1000, 30),
+            None,
+            "an unregistered device waits for nothing"
+        );
+        st.register("fp", &"t".repeat(150), 0);
+        assert_eq!(
+            st.push_wait_secs("fp", 1000, 30),
+            None,
+            "never pushed to: it would go out now"
+        );
+        assert!(matches!(
+            st.gate_push("fp", 1000, 30, 2),
+            crate::fcm::PushGate::Allowed(_)
+        ));
+        assert_eq!(
+            st.push_wait_secs("fp", 1010, 30),
+            Some(20),
+            "10 s after a push: 20 s until the gate opens"
+        );
+        assert_eq!(
+            st.push_wait_secs("fp", 1030, 30),
+            None,
+            "exactly 30 s later: now"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_deferred_push_waits_out_the_gate_and_skips_a_device_that_attached() {
+        let live = LiveDevices::default();
+        let sent = Arc::new(AtomicUsize::new(0));
+        let fp = "fp-phone";
+        defer_push(live.clone(), fp.to_string(), 20, {
+            let sent = Arc::clone(&sent);
+            move || {
+                sent.fetch_add(1, Ordering::SeqCst);
+            }
+        });
+        defer_push(live.clone(), "fp-other".to_string(), 20, || {
+            panic!("an attached device gets no push")
+        });
+        let _attached = live.guard("fp-other"); // it attaches before the gate opens
+
+        tokio::time::sleep(Duration::from_secs(20)).await;
+        assert_eq!(
+            sent.load(Ordering::SeqCst),
+            0,
+            "not before the gate opens (the wait, and a second to be sure)"
+        );
+
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        assert_eq!(
+            sent.load(Ordering::SeqCst),
+            1,
+            "sent once, when the gate opens"
+        );
+    }
+}
+
 #[cfg(test)]
 mod settle_tests {
     use super::*;
@@ -1183,13 +1296,23 @@ mod settle_tests {
     fn a_bot_chat_row_waits_until_it_lies_still() {
         let t0 = tokio::time::Instant::now();
         let mut watch = SettleWatch::new(41, t0);
-        assert_eq!(watch.verdict(t0), SettleVerdict::Wait, "not at once: the turn has only started");
+        assert_eq!(
+            watch.verdict(t0),
+            SettleVerdict::Wait,
+            "not at once: the turn has only started"
+        );
         assert_eq!(watch.verdict(t0 + SETTLE_DELAY), SettleVerdict::Check);
         // the reply's row lands: the count moves, and the row is asked about a delay later
         watch.saw(42, t0 + SETTLE_DELAY + Duration::from_secs(3));
         assert_eq!(watch.count, 42);
-        assert_eq!(watch.verdict(t0 + SETTLE_DELAY + Duration::from_secs(3)), SettleVerdict::Wait);
-        assert_eq!(watch.deadline(), t0 + 2 * SETTLE_DELAY + Duration::from_secs(3));
+        assert_eq!(
+            watch.verdict(t0 + SETTLE_DELAY + Duration::from_secs(3)),
+            SettleVerdict::Wait
+        );
+        assert_eq!(
+            watch.deadline(),
+            t0 + 2 * SETTLE_DELAY + Duration::from_secs(3)
+        );
         // a row that did not move says nothing new
         watch.saw(42, t0 + 2 * SETTLE_DELAY);
         assert_eq!(watch.count, 42);
@@ -1200,13 +1323,22 @@ mod settle_tests {
         let t0 = tokio::time::Instant::now();
         let watch = SettleWatch::new(41, t0);
         let quiet = t0 + SETTLE_FAIL_OPEN;
-        assert_eq!(watch.verdict(quiet - Duration::from_millis(1)), SettleVerdict::Check);
+        assert_eq!(
+            watch.verdict(quiet - Duration::from_millis(1)),
+            SettleVerdict::Check
+        );
         assert_eq!(watch.verdict(quiet), SettleVerdict::FailOpen);
         // a row that moved again is not given up on: it is asked about a delay after the move
         let mut watch = SettleWatch::new(41, t0);
         watch.saw(42, t0 + SETTLE_FAIL_OPEN - Duration::from_secs(10));
-        assert_eq!(watch.deadline(), t0 + SETTLE_FAIL_OPEN - Duration::from_secs(10) + SETTLE_DELAY);
-        assert_eq!(watch.verdict(watch.deadline() - Duration::from_millis(1)), SettleVerdict::Wait);
+        assert_eq!(
+            watch.deadline(),
+            t0 + SETTLE_FAIL_OPEN - Duration::from_secs(10) + SETTLE_DELAY
+        );
+        assert_eq!(
+            watch.verdict(watch.deadline() - Duration::from_millis(1)),
+            SettleVerdict::Wait
+        );
         assert_eq!(watch.verdict(watch.deadline()), SettleVerdict::Check);
     }
 
@@ -1218,14 +1350,35 @@ mod settle_tests {
                 .map(|(role, text)| serde_json::json!({"role": role, "text": text}))
                 .collect::<Vec<_>>() })
         };
-        assert!(!reply_row_present(&history(&[])), "no rows: nothing to wake for");
         assert!(
-            !reply_row_present(&history(&[("user", "[Cronjob \"newsletter cleaner\"] run the cleanup")])),
+            !reply_row_present(&history(&[])),
+            "no rows: nothing to wake for"
+        );
+        assert!(
+            !reply_row_present(&history(&[(
+                "user",
+                "[Cronjob \"newsletter cleaner\"] run the cleanup"
+            )])),
             "the job's own row is the growth: the turn has only started"
         );
-        assert!(!reply_row_present(&history(&[("user", "the job"), ("assistant", "let me look"), ("tool", "")])));
-        assert!(!reply_row_present(&history(&[("user", "the job"), ("assistant", "   ")])), "an assistant row without text is no reply");
-        assert!(reply_row_present(&history(&[("user", "the job"), ("assistant", "Nothing to clean today.")])));
-        assert!(reply_row_present(&history(&[("user", "the job"), ("assistant", "looking"), ("tool", ""), ("assistant", "Done: 3 rows.")])));
+        assert!(!reply_row_present(&history(&[
+            ("user", "the job"),
+            ("assistant", "let me look"),
+            ("tool", "")
+        ])));
+        assert!(
+            !reply_row_present(&history(&[("user", "the job"), ("assistant", "   ")])),
+            "an assistant row without text is no reply"
+        );
+        assert!(reply_row_present(&history(&[
+            ("user", "the job"),
+            ("assistant", "Nothing to clean today.")
+        ])));
+        assert!(reply_row_present(&history(&[
+            ("user", "the job"),
+            ("assistant", "looking"),
+            ("tool", ""),
+            ("assistant", "Done: 3 rows.")
+        ])));
     }
 }
