@@ -277,21 +277,30 @@ extension SessionCore {
             await watermarks.setSeq(sessionId: sessionId, seq: seq)
             state.latestSeq = max(state.latestSeq ?? 0, seq)
         }
+        var metaChanged = false
         switch event.type {
         case GatewayEvents.sessionTitle:
-            if let title = event.payload?["title"]?.stringValue {
+            if let title = event.payload?["title"]?.stringValue, title != state.title {
                 state.title = title
+                metaChanged = true
             }
         case GatewayEvents.sessionInfo:
-            state.info = event.payload?.decodingLenient(as: SessionInfoPayload.self) ?? state.info
+            let info = event.payload?.decodingLenient(as: SessionInfoPayload.self)
+            if let info, info != state.info {
+                state.info = info
+                metaChanged = true
+            }
         case GatewayEvents.requestCancel:
             if let id = event.payload?["id"]?.stringValue {
+                let before = state.openRequests.count
                 state.openRequests.removeAll { $0.id == id }
+                metaChanged = metaChanged || state.openRequests.count != before
             }
         default:
             break
         }
-        if outcome != .unchanged {
+        // a title, info or card change alone is news too: it is often the last event of a turn
+        if outcome != .unchanged || metaChanged {
             let isDelta = event.type == GatewayEvents.messageDelta || event.type == GatewayEvents.reasoningDelta || event.type == GatewayEvents.thinkingDelta
             publish(immediate: !isDelta)
         }
