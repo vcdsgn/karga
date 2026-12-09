@@ -147,6 +147,16 @@ public struct OpenRequestEntry: Sendable, Hashable, Codable {
 
     /// The prompt's own identity (`request_id` in its params): what `approval.respond` and `clarify.lock` take.
     public var requestID: String? { params["request_id"]?.stringValue }
+
+    /// The approval's fields, when this is an `approval` request of a shape this build knows.
+    public var approval: ApprovalRequestParams? {
+        method == "approval" ? params.decodingLenient(as: ApprovalRequestParams.self) : nil
+    }
+
+    /// The clarify's fields (one question or a batch), when this is a `clarify` request this build knows.
+    public var clarify: ClarifyRequestParams? {
+        method == "clarify" ? params.decodingLenient(as: ClarifyRequestParams.self) : nil
+    }
 }
 
 public struct SessionResumeParams: Sendable, Hashable, Codable {

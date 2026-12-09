@@ -24,14 +24,19 @@ extension SessionCore {
     }
 
     func handle(_ frame: GatewayFrame) async {
+        handledFrameCount += 1
         switch frame {
         case .event(let event):
             await apply(event.params)
+            closeRequestsSettledElsewhere(after: event.params)
         case .serverRequest(let request):
             let entry = OpenRequestEntry(id: request.id, method: request.method, params: request.params)
             do {
                 if !state.openRequests.contains(where: { $0.id == entry.id }) {
                     state.openRequests.append(entry)
+                    openRequestFloors[entry.id] = Int64(handledFrameCount)
+                    let openCount = state.openRequests.count
+                    Self.log.notice("request \(request.method, privacy: .public) · open \(openCount, privacy: .public)")
                 }
                 publish(persist: false)
             }
@@ -154,7 +159,7 @@ extension SessionCore {
         } else if resumed.inflight == nil {
             state.transcript.inflight = nil
         }
-        state.openRequests = resumed.openRequests
+        adoptRequests(resumed.openRequests)
         state.info = resumed.info
         if let title = resumed.info?.title {
             state.title = title
@@ -244,7 +249,7 @@ extension SessionCore {
         let maxRow = state.transcript.rows.compactMap(\.rowId).max() ?? 0
         let omitted = resumed.messagesOmitted ?? false
         Self.log.notice("refetch \(resumed.messages.count, privacy: .public) rows · max \(maxRow, privacy: .public) · omitted \(omitted, privacy: .public) · attempt \(attempt, privacy: .public)")
-        state.openRequests = resumed.openRequests
+        adoptRequests(resumed.openRequests)
         await attributeAndResolve()
         publish()
     }
@@ -294,6 +299,7 @@ extension SessionCore {
             if let id = event.payload?["id"]?.stringValue {
                 let before = state.openRequests.count
                 state.openRequests.removeAll { $0.id == id }
+                openRequestFloors[id] = nil
                 metaChanged = metaChanged || state.openRequests.count != before
             }
         default:

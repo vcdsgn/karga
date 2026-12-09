@@ -38,7 +38,14 @@ final class KargaUITests: XCTestCase {
                 let composer = element(app, "karga.composer")
                 XCTAssertTrue(composer.waitForExistence(timeout: 15), name)
                 composer.click()
-                composer.typeText(text)
+                // In short pieces, with a pause: one long synthesis once timed out while the view was catching up.
+                var rest = Substring(text)
+                while !rest.isEmpty {
+                    let head = rest.prefix(48)
+                    composer.typeText(String(head))
+                    usleep(150_000)
+                    rest = rest.dropFirst(head.count)
+                }
                 composer.typeText(XCUIKeyboardKey.return.rawValue)
             } else if let needle = step["wait_row"] as? String {
                 let timeout = step["timeout"] as? Double ?? 60
@@ -50,6 +57,18 @@ final class KargaUITests: XCTestCase {
                 let target = element(app, identifier)
                 XCTAssertTrue(target.waitForExistence(timeout: 10), name)
                 target.click()
+            } else if let identifier = step["wait"] as? String {
+                let timeout = step["timeout"] as? Double ?? 60
+                XCTAssertTrue(element(app, identifier).waitForExistence(timeout: timeout), name)
+            } else if let typing = step["type"] as? [String: String], let identifier = typing["identifier"],
+                      let text = typing["text"] {
+                // a text field is addressed as one: a container's identifier can shadow it on macOS
+                let typed = app.textFields.matching(identifier: identifier).firstMatch
+                let field = typed.exists ? typed : element(app, identifier)
+                XCTAssertTrue(field.waitForExistence(timeout: 15), name)
+                field.click()
+                usleep(300_000)
+                field.typeText(text)
             } else if let title = step["select_chat"] as? String {
                 let row = app.matching(wordsContain: title).firstMatch
                 XCTAssertTrue(row.waitForExistence(timeout: 10), name)

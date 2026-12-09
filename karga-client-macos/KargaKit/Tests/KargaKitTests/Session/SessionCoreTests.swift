@@ -482,6 +482,77 @@ extension SessionCoreTests {
         #expect(script.calls.isEmpty, "no session call without a socket")
         await core.close()
     }
+    @Test
+    func anApprovalIsAnsweredThroughApprovalRespond() async throws {
+        let script = SessionScript()
+        let gateway = makeGateway(script)
+        let base = gateway.script.rpcHandler
+        gateway.script.rpcHandler = { method, params in
+            base?(method, params) ?? (method == GatewayMethods.approvalRespond ? ["resolved": 1] : nil)
+        }
+        try gateway.start()
+        defer { gateway.stop() }
+        let (core, states) = try makeCore(gateway)
+        await core.open()
+        _ = await states.collect(until: isLive, timeout: 5)
+        gateway.push(#"{"jsonrpc":"2.0","id":"srq-approval-1","method":"approval","params":{"session_id":"fixture-session-0001","request_id":"req-1","command":"rm -rf /tmp/karga-fixture-dir"}}"#)
+        _ = await states.collect(until: { $0.openRequests.count == 1 }, timeout: 5)
+        await core.answerApproval(id: "srq-approval-1", choice: .once)
+        // K81: the RPC carries the prompt's own id, not the frame's, so every device hears the cancel
+        let frames = gateway.clientFrames.filter { $0.contains(GatewayMethods.approvalRespond) }
+        #expect(frames.count == 1)
+        #expect(frames.first?.contains(#""request_id":"req-1""#) == true)
+        #expect(frames.first?.contains(#""choice":"once""#) == true)
+        let seen = await states.collect(until: { $0.openRequests.isEmpty }, timeout: 5)
+        #expect(seen.contains { $0.openRequests.isEmpty })
+    }
+
+    @Test
+    func aClarifyIsAnsweredWithTheResponseFrame() async throws {
+        let script = SessionScript()
+        let gateway = makeGateway(script)
+        try gateway.start()
+        defer { gateway.stop() }
+        let (core, states) = try makeCore(gateway)
+        await core.open()
+        _ = await states.collect(until: isLive, timeout: 5)
+        let members = #""request_id":"req-2","questions":[{"qid":"q1","question":"Which file?"}]"#
+        gateway.push(#"{"jsonrpc":"2.0","id":"srq-clarify-1","method":"clarify","params":{"session_id":"fixture-session-0001",\#(members)}}"#)
+        _ = await states.collect(until: { $0.openRequests.count == 1 }, timeout: 5)
+        await core.answerClarify(id: "srq-clarify-1", text: "the first one")
+        // the answer is fire-and-forget: the gateway records it when it receives it, a moment later
+        var frames: [String] = []
+        for _ in 0..<50 where frames.isEmpty {
+            frames = gateway.clientFrames.filter { $0.contains("srq-clarify-1") }
+            if frames.isEmpty { try await Task.sleep(for: .milliseconds(100)) }
+        }
+        #expect(frames.count == 1)
+        #expect(frames.first?.contains(#""answers":{"q1":"the first one"}"#) == true)
+        let seen = await states.collect(until: { $0.openRequests.isEmpty }, timeout: 5)
+        #expect(seen.contains { $0.openRequests.isEmpty })
+    }
+
+    @Test
+    func aRequestAnsweredOnAnotherDeviceClosesWhenTheTurnMovesOn() async throws {
+        let script = SessionScript()
+        let gateway = makeGateway(script)
+        try gateway.start()
+        defer { gateway.stop() }
+        let (core, states) = try makeCore(gateway)
+        await core.open()
+        _ = await states.collect(until: isLive, timeout: 5)
+        gateway.push(#"{"jsonrpc":"2.0","id":"srq-approval-2","method":"approval","params":{"session_id":"fixture-session-0001","request_id":"req-3","command":"ls"}}"#)
+        _ = await states.collect(until: { $0.openRequests.count == 1 }, timeout: 5)
+        // a session event is not the turn moving on: the card stays
+        gateway.push(#"{"jsonrpc":"2.0","method":"event","params":{"type":"session.info","session_id":"fixture-session-0001","seq":8,"payload":{"model":"fixture"}}}"#)
+        let afterInfo = await states.collect(until: { $0.latestSeq == 8 }, timeout: 5)
+        #expect(afterInfo.first { $0.latestSeq == 8 }?.openRequests.count == 1)
+        // the turn's next event means the answer was given elsewhere (H1) or the prompt timed out: the card closes
+        gateway.push(startFrame(turn: "turn-after", seq: 9))
+        let seen = await states.collect(until: { $0.openRequests.isEmpty }, timeout: 5)
+        #expect(seen.contains { $0.openRequests.isEmpty })
+    }
+
     private func startFrame(turn: String, session: String = "fixture-session-0001", seq: Int) -> String {
         #"{"jsonrpc":"2.0","method":"event","params":{"type":"message.start","session_id":"\#(session)","seq":\#(seq),"payload":{"turn_id":"\#(turn)"}}}"#
     }

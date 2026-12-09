@@ -162,6 +162,15 @@ public final class AppModel {
         try? await core?.interrupt()
     }
 
+    /// Answers an approval on this device (K81: through `approval.respond`, so every device hears the cancel).
+    public func answerApproval(_ entry: OpenRequestEntry, choice: ApprovalChoice) async {
+        await core?.answerApproval(id: entry.id, choice: choice)
+    }
+
+    public func answerClarify(_ entry: OpenRequestEntry, text: String) async {
+        await core?.answerClarify(id: entry.id, text: text)
+    }
+
     public func select(_ chat: SessionListRow) async {
         await core?.select(chat.id)
     }

@@ -80,6 +80,11 @@ public actor SessionCore {
     /// must be above this floor, or the transcript is owed again (the start-time refetch can run before Hermes
     /// has written the row).
     var foreignTurnFloor: Int64?
+    /// Frames handled on this connection, in arrival order: the floor of an open request (`openRequestFloors`).
+    var handledFrameCount = 0
+    /// For each open request, the frame count when it arrived or was adopted. An event handled after that means the
+    /// turn moved on: the request was answered on another device (H1, H2) or timed out without a cancel.
+    var openRequestFloors: [String: Int64] = [:]
     /// A refetch asked for while one was in flight: that one asks again when it is done.
     var refetchAgain = false
     /// The id `session.resume` takes: the listing's, not the runtime id the answer carries (the gateway answers
