@@ -337,9 +337,11 @@ extension FakeGateway {
         case .close(let code, let reason):
             var payload = Data([UInt8(code >> 8), UInt8(code & 0xFF)])
             payload.append(Data(reason.utf8))
-            sendFrame(connection, opcode: 0x8, payload: payload) {
-                connection.cancel()
-            }
+            // A close frame opens a handshake: the client answers with its own close frame (handle(_:on:), 0x8), and
+            // that ends the connection. Cancelling right after the send, as this step did, could reset the socket
+            // before a slow client had read the frame, and the client then reported the connection lost instead of
+            // the close (GitHub's runner: all four codes at once).
+            sendFrame(connection, opcode: 0x8, payload: payload)
         }
     }
 

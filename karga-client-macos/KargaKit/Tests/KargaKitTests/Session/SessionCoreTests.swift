@@ -431,15 +431,25 @@ extension SessionCoreTests {
         // the other device sent a prompt: no event carries its text (F-B)
         script.resumeMessages.append(["role": "user", "row_id": 3, "text": "from the phone", "timestamp": 1_700_000_002])
         script.resumeMessages.append(["role": "assistant", "row_id": 4, "text": "sure", "timestamp": 1_700_000_003])
+        // the turn starts: the rows are asked for at once (F-B)
         gateway.enqueue([
             .text(#"{"jsonrpc":"2.0","method":"event","params":{"type":"message.start","session_id":"\#(sessionA)","seq":3,"payload":{"turn_id":"t9"}}}"#),
+        ])
+        let refetched = await states.collect(until: { $0.transcript.row(rowId: 3) != nil }, timeout: 5)
+        let arrived = try #require(refetched.last)
+        #expect(arrived.transcript.rows.map(\.rowId) == [1, 2, 3, 4], "the user's row arrived by the refetch: \(arrived.transcript.rows.map(\.rowId))")
+        #expect(script.callCount(GatewayMethods.sessionResume) == 2, "the sync's, then the refetch at the start")
+        // The turn ends only once that answer is in: the check at its end finds the question and asks for nothing
+        // more. Sent together with the start, the end could be handled before the answer was applied, and the check
+        // then asks for one more read on purpose (refetchAgain): three, on a slow machine.
+        gateway.enqueue([
             .text(#"{"jsonrpc":"2.0","method":"event","params":{"type":"message.delta","session_id":"\#(sessionA)","seq":4,"payload":{"text":"sure","offset":0,"segment":0}}}"#),
             .text(completeFrame(seq: 5, text: "sure", user: 3, assistant: 4)),
         ])
-        let refetched = await states.collect(until: { $0.transcript.row(rowId: 3) != nil }, timeout: 5)
-        let state = try #require(refetched.last)
+        let ended = await states.collect(until: { $0.latestSeq == 5 }, timeout: 5)
+        let state = try #require(ended.last)
         #expect(state.transcript.rows.map(\.rowId) == [1, 2, 3, 4], "the user's row arrived by the refetch, the assistant's once: \(state.transcript.rows.map(\.rowId))")
-        #expect(script.callCount(GatewayMethods.sessionResume) == 2, "the sync's, then the refetch")
+        #expect(script.callCount(GatewayMethods.sessionResume) == 2, "and the end asks for nothing more")
         await core.close()
     }
 
