@@ -3,6 +3,24 @@
 What changed in each release of the Android app and the server, newest first. The version is the app's
 `versionName`, with its Play `versionCode`. Decisions are numbered as in [docs/BRIEF.md](docs/BRIEF.md).
 
+## 0.1.8 (versionCode 10), 2026-12-10
+
+### Added
+
+- **A turn started somewhere else shows live on the phone.** While a chat is open and the same chat
+  gets a prompt from another device on the server, the reply streams in as if the phone had asked:
+  tool calls and questions appear, Stop works, and a prompt the phone sends meanwhile waits behind it.
+  Before, the phone showed nothing of that turn until the chat was reopened.
+- **An approval answered on the phone closes everywhere.** The answer goes through the server, so the
+  same card on another device closes with it.
+
+### Fixed
+
+- **The question row of a turn started somewhere else is there from its start.** Before, it came with
+  the first words of the reply, and a turn stopped before any reply left no row.
+
+No change on the server: another device's turn arrives over the connection the phone already has.
+
 ## 0.1.7 (versionCode 9), 2026-12-10
 
 ### Fixed
