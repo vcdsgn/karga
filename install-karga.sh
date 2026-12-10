@@ -182,6 +182,7 @@ main() {
   echo
   echo "Next, run:  $(setup_command "$bin" "$PATH")   (first time: settings, services, then the phone code)"
   echo "To pair another phone later, run:  karga pair"
+echo "To see what Karga can of Hermes at any time, run:  karga doctor"
 }
 
 # Run only when executed, so that a test can source the functions above.
