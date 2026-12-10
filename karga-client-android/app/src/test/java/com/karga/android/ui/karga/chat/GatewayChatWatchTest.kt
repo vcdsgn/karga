@@ -10,6 +10,7 @@ import com.karga.android.net.ScriptedTransport
 import com.karga.android.net.SessionStore
 import com.karga.android.net.TestFrames
 import com.karga.android.ui.chat.ChatResync
+import com.karga.android.ui.chat.TypedChatController
 import com.karga.android.ui.chat.TypedChatTurn
 import com.karga.android.ui.chat.TypedChatUpdate
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -464,5 +465,115 @@ class GatewayChatWatchTest {
         settle()
         assertEquals(listOf(TypedChatUpdate.TurnStarted("t1", "Hi", "", own = true), TypedChatUpdate.Delta("Hello"), TypedChatUpdate.Complete), own)
         assertTrue(watched.isEmpty())
+    }
+
+    /** `message.start` as Hermes sends it: no payload, so no turn id (the capture of 2026-10-08). */
+    private fun startOf(session: String, seq: Long) =
+        """{"jsonrpc":"2.0","method":"event","params":{"type":"message.start","session_id":"$session","seq":$seq}}"""
+
+    private fun event(session: String, seq: Long, type: String, payload: String) =
+        """{"jsonrpc":"2.0","method":"event","params":{"type":"$type","session_id":"$session","seq":$seq,"payload":$payload}}"""
+
+    /** Answers the request the client sent as [id], once, as the server does. */
+    private fun answerRequest(h: Harness, id: Int, result: String) {
+        val wire = h.transport.sent.first { Regex("\"id\":$id[,}]").containsMatchIn(it) }
+        h.transport.frame(TestFrames.respondTo(wire, result))
+    }
+
+    /**
+     * The round of M2.0 (report, the Android finding): on a warm phone the question row of another device's turn came
+     * with its first content, and a turn interrupted before any content left no row. Through the real controller, with
+     * the chat opened as the screen opens it: the row is on screen from the turn's start, while Hermes only thinks.
+     */
+    @Test
+    fun `a turn another device starts is on screen from its start, before any content`() = wired { h ->
+        h.sessions.save(SessionStore.OwnSession(storedSessionId = "stored-1", runtimeSessionId = "rt-1"))
+        val controller = TypedChatController(h.port, backgroundScope)
+        controller.loadHistory()
+        settle()
+        assertEquals("as the chat opens it is asked about twice: by the watcher and for its rows", 2, h.frames("session.resume").size)
+        val idle = resumed(running = false, "user" to "Hi", "assistant" to "Hello")
+        answerRequest(h, 2, idle)
+        answerRequest(h, 3, idle)
+        settle()
+        assertEquals(1, controller.state.value.turns.size)
+
+        // Hermes' order for a turn that thinks before it writes: a start without a payload, a title, thinking
+        h.transport.frame(startOf("rt-1", 20))
+        h.transport.frame(event("rt-1", 21, "session.title", """{"title":"Desert"}"""))
+        h.transport.frame(event("rt-1", 22, "thinking.delta", """{"text":"pondering..."}"""))
+        settle()
+        assertEquals("asked whose it is, at the start", 3, h.frames("session.resume").size)
+        answerRequest(
+            h, 4,
+            resumed(running = true, "user" to "Hi", "assistant" to "Hello", "user" to "Desert sentences", inflightUser = "Desert sentences"),
+        )
+        settle()
+        val state = controller.state.value
+        assertEquals("the question row is on screen while nothing is written yet", "Desert sentences", state.turns.last().prompt)
+        assertEquals(TypedChatTurn.Status.Sending, state.turns.last().status)
+        assertTrue("Stop is offered from the start", state.busy)
+    }
+
+    /**
+     * The round of M2.0, the cause: Hermes' transcript is locked while a tool runs ("a non-interruptible tool may hold
+     * it"), so the resume a turn's start asks for can wait longer than the phone does. The turn was shown without its
+     * prompt for good. Now the server is asked again until it answers, and the prompt fills the row in.
+     */
+    @Test
+    fun `a turn the server is slow to say is asked about again, and its prompt fills in when it answers`() = wired { h ->
+        h.sessions.save(SessionStore.OwnSession(storedSessionId = "stored-1", runtimeSessionId = "rt-1"))
+        val (watched, _) = following(h)
+        h.answerLatest("session.resume", resumed(running = false, "user" to "Hi", "assistant" to "Hello"))
+        runCurrent()
+
+        // another device's turn starts; the server does not answer in time
+        h.transport.frame(startOf("rt-1", 80))
+        settle()
+        assertEquals(2, h.frames("session.resume").size)
+        advanceTimeBy(8_000L + 1)  // JOIN_RESUME_MS
+        settle()
+        assertEquals("shown from its start meanwhile, without its prompt", listOf(TypedChatUpdate.TurnStarted("joined:1", "", "", own = false)), watched)
+        assertEquals("asked again", 3, h.frames("session.resume").size)
+
+        h.answerLatest(
+            "session.resume",
+            resumed(running = true, "user" to "Hi", "assistant" to "Hello", "user" to "Desert sentences", inflightUser = "Desert sentences"),
+        )
+        runCurrent()
+        assertEquals(
+            listOf(
+                TypedChatUpdate.TurnStarted("joined:1", "", "", own = false),
+                // the same turn, named now: the screen fills the prompt in and keeps what streamed
+                TypedChatUpdate.TurnStarted("joined:1", "Desert sentences", "", own = false),
+            ),
+            watched,
+        )
+        assertEquals("and asked no further", 3, h.frames("session.resume").size)
+        advanceTimeBy(8_000L + 1)
+        settle()
+        assertEquals(3, h.frames("session.resume").size)
+    }
+
+    @Test
+    fun `a turn that ends before the server says whose it is is asked no further`() = wired { h ->
+        h.sessions.save(SessionStore.OwnSession(storedSessionId = "stored-1", runtimeSessionId = "rt-1"))
+        val (watched, _) = following(h)
+        h.answerLatest("session.resume", resumed(running = false, "user" to "Hi", "assistant" to "Hello"))
+        runCurrent()
+
+        h.transport.frame(startOf("rt-1", 80))
+        settle()
+        advanceTimeBy(8_000L + 1)
+        settle()
+        assertEquals("asked once more while it runs", 3, h.frames("session.resume").size)
+        // interrupted before any content: the rows are read at its end, as after any turn the phone did not stream from its start
+        h.transport.frame(complete("rt-1", 81))
+        settle()
+        assertEquals(4, h.frames("session.resume").size)
+        advanceTimeBy(8_000L + 1)
+        settle()
+        assertEquals("the reading at its end is the last ask", 4, h.frames("session.resume").size)
+        assertEquals(TypedChatUpdate.Complete, watched.last())
     }
 }

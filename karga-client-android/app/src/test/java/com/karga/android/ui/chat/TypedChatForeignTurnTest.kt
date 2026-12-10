@@ -276,4 +276,29 @@ class TypedChatForeignTurnTest {
         assertNull(controller.state.value.turns.last().question)
     }
 
+    /**
+     * The round of M2.0 (the Android finding): a turn another device started while the server was slow to say whose it
+     * is was on screen without its prompt, and when it was interrupted before any content, the rows read at its end
+     * were not applied, because a blank prompt matches none of them: no row at all. The server's rows are the truth.
+     */
+    @Test
+    fun `a turn whose prompt the phone never learned takes the server's rows when it ends`() = runTest {
+        val controller = open()
+        resyncs.emit(ChatResync(listOf(done("Hi", "Hello")), running = false, askedAt = System.nanoTime()))
+        runCurrent()
+        // shown from its start without its prompt: the server did not answer in time
+        watched.emit(TypedChatUpdate.TurnStarted("t12", "", "", own = false))
+        runCurrent()
+        assertTrue(controller.state.value.busy)
+
+        // interrupted before any content; the port reads the rows once more, as after any turn it did not stream from its start
+        watched.emit(TypedChatUpdate.Complete)
+        runCurrent()
+        resyncs.emit(
+            ChatResync(listOf(done("Hi", "Hello"), TypedChatTurn("Desert sentences", "", TypedChatTurn.Status.Interrupted)), running = false, askedAt = System.nanoTime()),
+        )
+        runCurrent()
+        assertEquals("the turn has its row", listOf("Hi", "Desert sentences"), controller.state.value.turns.map { it.prompt })
+    }
+
 }

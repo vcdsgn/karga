@@ -897,7 +897,9 @@ internal open class TypedChatController(
         val missed = server.size > current.turns.size ||
             (last?.status == TypedChatTurn.Status.Interrupted && server.endsWith(last.prompt) && server.last().reply.isNotEmpty()) ||
             // a turn another device started: the server's rows are the truth about its text (a gap the stream left)
-            (last?.turnId != null && server.endsWith(last.prompt) && server.last().reply != last.reply)
+            (last?.turnId != null && server.endsWith(last.prompt) && server.last().reply != last.reply) ||
+            // one whose prompt the phone never learned (the server was slow to say whose turn it was): its row is empty here
+            (last?.turnId != null && last.prompt.isBlank())
         if (missed) mutableState.value = current.copy(turns = server, runningTurnId = null)
     }
 

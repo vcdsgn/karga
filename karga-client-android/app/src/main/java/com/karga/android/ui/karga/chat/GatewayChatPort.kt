@@ -100,6 +100,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.channels.SendChannel
+import kotlinx.coroutines.delay
 
 /**
  * The Karga chat transport (todo #110, approvals #113). A send goes to karga-core over the app's gateway client,
@@ -603,7 +604,8 @@ internal class GatewayChatPort(
     /** Whose prompt runs now, and the rows another device's turn is shown from; the turn's events wait for it. */
     private suspend fun beginTurn(scope: CoroutineScope, client: GatewayClient, turnId: String?) {
         resetTurn()
-        val id = turnId?.takeIf { it.isNotBlank() } ?: JOINED_TURN_ID
+        // Hermes sends a start without a turn id: the port names the turn itself, never twice alike (the screen finds a turn by it)
+        val id = turnId?.takeIf { it.isNotBlank() } ?: unnamedTurnId()
         runningTurnId = id
         // taken here, at every start, and nowhere else: the flag never outlives the turn it names
         val acknowledgedOwn = ownStartsNext
@@ -618,14 +620,7 @@ internal class GatewayChatPort(
         scope.launch {
             val askedAt = System.nanoTime()
             val stored = openChat.value
-            val resumed = try {
-                stored?.let { withTimeoutOrNull(JOIN_RESUME_MS) { client.sessionResume(SessionResumeParams(sessionId = it, source = "karga")) } }
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (failure: Exception) {
-                android.util.Log.w(TAG, "watch: chat not resumed at turn start: ${failure.javaClass.simpleName}")
-                null
-            }
+            val resumed = askAboutChat(client, stored)
             // the server appends a piece to its rows before it emits it: what arrived before this answer is in the rows
             heldInRows = if (resumed != null) held.size else -1
             rowsFollowed = true
@@ -649,8 +644,50 @@ internal class GatewayChatPort(
                 watchChannel?.send(TypedChatUpdate.TurnStarted(id, inflight?.user?.let(::promptOf).orEmpty(), replySoFar, own = false))
             }
             replayHeld(scope, client)
+            // another device's turn, and the server has not said whose it is: the row has no prompt yet
+            if (!ownRunning && resumed == null) nameTheTurn(client, stored, id)
         }
     }
+
+    /** Asks the server about the open chat; null when it did not answer in [JOIN_RESUME_MS] or the request failed. */
+    private suspend fun askAboutChat(client: GatewayClient, stored: String?): SessionResumeResult? {
+        val resumed = try {
+            stored?.let { withTimeoutOrNull(JOIN_RESUME_MS) { client.sessionResume(SessionResumeParams(sessionId = it, source = "karga")) } }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            android.util.Log.w(TAG, "watch: chat not resumed at turn start: ${failure.javaClass.simpleName}")
+            null
+        }
+        return resumed
+    }
+
+    /**
+     * Another device's turn runs and the server has not said whose it is: its transcript can be locked while a tool
+     * runs, longer than the phone waits. Asked again until it answers or the turn ends; the answer names the turn, and
+     * the screen fills the prompt in. A request that failed at once is not made again at once.
+     */
+    private suspend fun nameTheTurn(client: GatewayClient, stored: String?, id: String) {
+        while (runningTurnId == id && watchChannel != null) {
+            val began = System.nanoTime()
+            val answer = askAboutChat(client, stored)
+            val inflight = answer?.inflight
+            if (answer != null) {
+                if (inflight != null && runningTurnId == id) {
+                    rememberRuntime(answer)
+                    watchChannel?.send(TypedChatUpdate.TurnStarted(id, inflight.user?.let(::promptOf).orEmpty(), inflight.assistant.orEmpty(), own = false))
+                }
+                // answered: the turn is named, or the server says nothing runs (the rows read at its end say the rest)
+                return
+            }
+            if (System.nanoTime() - began < JOIN_RESUME_MS * 1_000_000L) delay(JOIN_RESUME_RETRY_MS)
+        }
+    }
+
+    /** The turns Hermes started without an id, counted: each gets a name of its own. */
+    private var unnamedTurns = 0
+
+    private fun unnamedTurnId(): String = "$JOINED_TURN_ID:${++unnamedTurns}"
 
     /** Two prompts are the same message when they match, with or without the plumbing the server keeps pictures in. */
     private fun isSamePrompt(a: String?, b: String): Boolean =
@@ -1857,11 +1894,14 @@ internal class GatewayChatPort(
         /** Signals within this window belong to the same reconnect. */
         const val REATTACH_ONCE_MS = 5_000L
 
-        /** The id the port gives a running turn it joined (M2.0): its real id came before the phone listened. */
+        /** The id the port gives a running turn it joined (M2.0): its real id came before the phone listened. One Hermes started without an id gets `JOINED_TURN_ID:n`. */
         const val JOINED_TURN_ID = "joined"
 
         /** How long a turn's first events wait for the server to say whose turn it is; a prompt still on its way is then the phone's own. */
         const val JOIN_RESUME_MS = 8_000L
+
+        /** How long before the server is asked again about a turn it did not say whose it is, when that request failed at once. */
+        const val JOIN_RESUME_RETRY_MS = 2_000L
     }
 }
 
