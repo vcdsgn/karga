@@ -623,6 +623,7 @@ async fn pump_up<S, K, E, KE>(
     leg: Leg,
     // K68: the answers to frames the other direction refused, interleaved with the upstream's own.
     mut answers: mpsc::Receiver<TM>,
+    wire: Arc<std::sync::Mutex<crate::wire::Wire>>,
 ) -> (EndReason, DirStats)
 where
     S: Stream<Item = Result<TM, E>> + Unpin,
@@ -636,7 +637,11 @@ where
             _ = flagged(&mut teardown) => break EndReason::TornDown,
             _ = flagged(&mut shutdown) => break EndReason::Shutdown,
             Some(answer) = answers.recv() => Ok(Some(Ok(answer))),
-            item = tokio::time::timeout(idle, src.next()) => item,
+            // A frame from Hermes passes the wire step (`wire.rs`) as it is read; an answer produced on
+            // this side of the wire was never Hermes'.
+            item = tokio::time::timeout(idle, src.next()) => {
+                item.map(|frame| frame.map(|frame| frame.map(|m| from_upstream(&wire, m))))
+            }
         };
         match item {
             Err(_) => break EndReason::IdleTimeout,
@@ -689,8 +694,43 @@ fn aim_at_profile(m: Message, profile: &str) -> Result<Message, TM> {
     }
 }
 
+/// The wire step of the upstream leg (`wire.rs`): a text frame is read for context and, on the canonical
+/// wire, translated before it goes on; any other frame passes.
+fn from_upstream(wire: &std::sync::Mutex<crate::wire::Wire>, m: TM) -> TM {
+    let TM::Text(text) = m else { return m };
+    let text = wire
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .on_hermes_frame(text.as_str().to_owned());
+    TM::Text(text)
+}
+
+/// Why a phone's frame is not forwarded.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Why {
+    /// It names a Hermes profile other than this server's (K68).
+    Profile,
+    /// The wire step answered it on this side of the wire.
+    AnsweredHere,
+}
+
+/// The wire step of the phone's leg: the frame to forward, or the answer to the phone instead.
+fn to_upstream(
+    wire: &std::sync::Mutex<crate::wire::Wire>,
+    m: Message,
+) -> Result<Message, (Why, TM)> {
+    let Message::Text(text) = m else { return Ok(m) };
+    use crate::wire::Verdict;
+    match wire.lock().unwrap_or_else(std::sync::PoisonError::into_inner).on_phone_frame(text.as_str().to_owned()) {
+        Verdict::Forward => Ok(Message::Text(text)),
+        Verdict::Rewrite(text) => Ok(Message::Text(text)),
+        Verdict::Answer(text) => Err((Why::AnsweredHere, TM::Text(text))),
+    }
+}
+
 /// Client → upstream pump. Mirror of [`pump_up`], except that every frame is aimed at the server's profile
-/// first (K68) and a refused one is answered through `answers` instead of forwarded.
+/// first (K68), then passes the wire step, and one that is answered on this side goes to `answers` instead of
+/// upstream.
 #[allow(clippy::too_many_arguments)]
 async fn pump_down<S, K, E, KE>(
     mut src: S,
@@ -701,6 +741,7 @@ async fn pump_down<S, K, E, KE>(
     leg: Leg,
     profile: &str,
     answers: mpsc::Sender<TM>,
+    wire: Arc<std::sync::Mutex<crate::wire::Wire>>,
 ) -> (EndReason, DirStats)
 where
     S: Stream<Item = Result<Message, E>> + Unpin,
@@ -720,10 +761,20 @@ where
             Ok(Some(Err(_))) => break EndReason::ClientGone,
             Ok(Some(Ok(m))) => {
                 let is_close = matches!(m, Message::Close(_));
-                let m = match aim_at_profile(expand_from_client(m, leg), profile) {
+                let stepped = aim_at_profile(expand_from_client(m, leg), profile)
+                    .map_err(|answer| (Why::Profile, answer))
+                    .and_then(|m| to_upstream(&wire, m));
+                let m = match stepped {
                     Ok(m) => m,
-                    Err(answer) => {
-                        tracing::warn!("frame refused: it names a Hermes profile other than this server's");
+                    Err((why, answer)) => {
+                        match why {
+                            Why::Profile => tracing::warn!(
+                                "frame refused: it names a Hermes profile other than this server's"
+                            ),
+                            Why::AnsweredHere => {
+                                tracing::debug!("request answered on this side of the wire")
+                            }
+                        }
                         let mut aborted = None;
                         tokio::select! {
                             r = answers.send(answer) => {
@@ -816,6 +867,9 @@ pub struct AppState {
     pub live: LiveDevices,
     /// Live per-connection counters (BRIEF "Link stability"): what `/health` lists while sessions run.
     pub live_conns: LiveConns,
+    /// The chats Karga opened through this server and the profile's model, as the wire step keeps them
+    /// (`wire.rs`): every phone socket's step and the observer share them.
+    pub wire: crate::wire::Shared,
 }
 
 pub struct Limiters {
@@ -851,12 +905,16 @@ pub fn router_with(
     // config with a broken service account (contract §7).
     let push = crate::fcm::PushHub::production(&cfg.push, metrics.clone())
         .expect("push hub (config validation covers the service account)");
-    router_with_push(cfg, devices, shutdown, pairing, config_file, push, LiveDevices::default(), metrics)
+    let wire = crate::wire::Shared::load(
+        config_file.parent().unwrap_or(std::path::Path::new(".")),
+    );
+    router_with_push(cfg, devices, shutdown, pairing, config_file, push, LiveDevices::default(), metrics, wire)
 }
 
 /// [`router_with`] with injected push hub + live-device tracking — the N12
 /// lanes (daemon and e2e) share these instances with the observer so pushes,
-/// registration and suppression all see one state.
+/// registration and suppression all see one state, and the wire step's shared
+/// part (`wire::Shared`) with whatever else speaks of Hermes.
 #[allow(clippy::too_many_arguments)]
 pub fn router_with_push(
     cfg: Config,
@@ -867,6 +925,7 @@ pub fn router_with_push(
     push: crate::fcm::PushHub,
     live: LiveDevices,
     metrics: std::sync::Arc<Metrics>,
+    wire: crate::wire::Shared,
 ) -> Router {
     // the retained Branch fences live beside the config file; take the dir before it is moved below
     let branch_retries = crate::branch_retries::RetainedFences::load(
@@ -927,6 +986,7 @@ pub fn router_with_push(
         ),
         live,
         live_conns: LiveConns::default(),
+        wire,
     });
     Router::new()
         .route("/health", get(health))
@@ -1481,14 +1541,19 @@ async fn proxy(
             let shut_down = shutdown_rx;
             let (answer_tx, answer_rx) = mpsc::channel(ANSWERS_IN_FLIGHT);
             let profile = state.cfg.profile.as_str();
+            // What this socket learned of Hermes lives with this socket (`wire.rs`).
+            let wire = Arc::new(std::sync::Mutex::new(crate::wire::Wire::new(state.wire.clone())));
+            let wire_up = wire.clone();
+            // The last to ask it: the session's end line says which Hermes this socket spoke to.
+            let wire_log = wire.clone();
 
             let up = async {
-                let r = pump_up(ur, cs, td_up, shut_up, idle, leg, answer_rx).await;
+                let r = pump_up(ur, cs, td_up, shut_up, idle, leg, answer_rx, wire_up).await;
                 let _ = td_tx.send(true); // bound the other direction (AUDIT F3)
                 r
             };
             let down = async {
-                let r = pump_down(cr, us, td_down, shut_down, idle, leg, profile, answer_tx).await;
+                let r = pump_down(cr, us, td_down, shut_down, idle, leg, profile, answer_tx, wire).await;
                 let _ = td_tx.send(true);
                 r
             };
@@ -1514,6 +1579,7 @@ async fn proxy(
             tracing::info!(
                 conn,
                 device = %device,
+                hermes = ?wire_log.lock().unwrap_or_else(std::sync::PoisonError::into_inner).dialect(),
                 to_client_reason = ?to_client_reason,
                 to_upstream_reason = ?to_upstream_reason,
                 frames_up = s_up.frames,
@@ -1550,6 +1616,11 @@ mod tests {
     use ed25519_dalek::{Signer, SigningKey};
     use futures_util::{SinkExt, StreamExt};
     use futures_util::stream;
+
+    /// A socket's wire step that has not seen `gateway.ready`: every frame passes as it came.
+    fn fresh_wire() -> Arc<std::sync::Mutex<crate::wire::Wire>> {
+        Arc::new(std::sync::Mutex::new(crate::wire::Wire::new(crate::wire::Shared::in_memory())))
+    }
     use std::convert::Infallible;
     use std::io;
     use std::pin::Pin;
@@ -1850,7 +1921,7 @@ mod tests {
             Ok(TM::Binary(vec![9])),
             Ok(ts_frame(4403, "chat disabled")),
         ]);
-        let (reason, stats) = pump_up(src, ChannelSink(tx), td, sd, Duration::from_secs(60), Leg::Off, no_answers()).await;
+        let (reason, stats) = pump_up(src, ChannelSink(tx), td, sd, Duration::from_secs(60), Leg::Off, no_answers(), fresh_wire()).await;
         assert_eq!(reason, EndReason::ForwardedClose);
         assert_eq!(stats.frames, 3); // ping dropped
         assert_eq!(stats.bytes, "hello".len() as u64 + 1);
@@ -1872,7 +1943,7 @@ mod tests {
         let ((_, td), (_, sd)) = watches();
         let (tx, mut rx) = mpsc::unbounded_channel();
         let src = stream::pending::<Result<TM, io::Error>>();
-        let (reason, _) = pump_up(src, ChannelSink(tx), td, sd, Duration::from_secs(300), Leg::Off, no_answers()).await;
+        let (reason, _) = pump_up(src, ChannelSink(tx), td, sd, Duration::from_secs(300), Leg::Off, no_answers(), fresh_wire()).await;
         assert_eq!(reason, EndReason::IdleTimeout);
         let got = drain(&mut rx);
         match &got[..] {
@@ -1897,6 +1968,7 @@ mod tests {
             Duration::from_secs(3600),
             Leg::Off,
             no_answers(),
+            fresh_wire(),
         ));
         tokio::time::sleep(Duration::from_millis(10)).await;
         td_tx.send(true).expect("teardown send");
@@ -1954,7 +2026,7 @@ mod tests {
     async fn pump_up_send_stall_is_bounded_by_teardown() {
         let ((td_tx, td), (_, sd)) = watches();
         let src = stream::iter(vec![Ok::<TM, io::Error>(TM::Text("x".to_string()))]);
-        let handle = tokio::spawn(pump_up(src, StuckSink, td, sd, Duration::from_secs(3600), Leg::Off, no_answers()));
+        let handle = tokio::spawn(pump_up(src, StuckSink, td, sd, Duration::from_secs(3600), Leg::Off, no_answers(), fresh_wire()));
         tokio::time::sleep(Duration::from_millis(10)).await;
         td_tx.send(true).expect("teardown send");
         // The epilogue close-send against a stuck sink takes the full SEND_GRACE —
@@ -1971,7 +2043,7 @@ mod tests {
     async fn pump_up_dead_peer_send_reports_client_gone() {
         let ((_, td), (_, sd)) = watches();
         let src = stream::iter(vec![Ok::<TM, io::Error>(TM::Text("x".to_string()))]);
-        let (reason, _) = pump_up(src, FailSink, td, sd, Duration::from_secs(60), Leg::Off, no_answers()).await;
+        let (reason, _) = pump_up(src, FailSink, td, sd, Duration::from_secs(60), Leg::Off, no_answers(), fresh_wire()).await;
         assert_eq!(reason, EndReason::ClientGone);
     }
 
@@ -1981,7 +2053,7 @@ mod tests {
         sd_tx.send(true).expect("shutdown send");
         let (tx, mut rx) = mpsc::unbounded_channel();
         let src = stream::pending::<Result<TM, io::Error>>();
-        let (reason, _) = pump_up(src, ChannelSink(tx), td, sd, Duration::from_secs(3600), Leg::Off, no_answers()).await;
+        let (reason, _) = pump_up(src, ChannelSink(tx), td, sd, Duration::from_secs(3600), Leg::Off, no_answers(), fresh_wire()).await;
         assert_eq!(reason, EndReason::Shutdown);
         let got = drain(&mut rx);
         match &got[..] {
@@ -2003,7 +2075,7 @@ mod tests {
             Ok(axum_frame(1000, "bye")),
         ]);
         let (reason, stats) =
-            pump_down(src, ChannelSink(tx), td, sd, Duration::from_secs(60), Leg::Off, "default", answer_sink()).await;
+            pump_down(src, ChannelSink(tx), td, sd, Duration::from_secs(60), Leg::Off, "default", answer_sink(), fresh_wire()).await;
         assert_eq!(reason, EndReason::ForwardedClose);
         assert_eq!(stats.frames, 2); // ping dropped
         let got = drain(&mut rx);
@@ -2027,7 +2099,7 @@ mod tests {
             r#"{"id":3,"method":"session.create","params":{"profile":"default","source":"karga"}}"#.to_string(),
         ))]);
         let (reason, _) =
-            pump_down(src, ChannelSink(tx), td, sd, Duration::from_secs(60), Leg::Off, "karga-test", answer_sink()).await;
+            pump_down(src, ChannelSink(tx), td, sd, Duration::from_secs(60), Leg::Off, "karga-test", answer_sink(), fresh_wire()).await;
         assert_eq!(reason, EndReason::ClientGone);
         let got = drain(&mut rx);
         let sent: serde_json::Value = serde_json::from_str(&text_of(&got[0])).expect("json");
@@ -2045,7 +2117,7 @@ mod tests {
             Ok(Message::Text(r#"{"id":5,"method":"gateway.ping"}"#.to_string())),
         ]);
         let (reason, stats) =
-            pump_down(src, ChannelSink(up_tx), td, sd, Duration::from_secs(60), Leg::Off, "work", answer_tx).await;
+            pump_down(src, ChannelSink(up_tx), td, sd, Duration::from_secs(60), Leg::Off, "work", answer_tx, fresh_wire()).await;
         assert_eq!(reason, EndReason::ClientGone);
         assert_eq!(stats.frames, 1, "only the ping went upstream");
         let upstream: Vec<TM> = drain(&mut up_rx).into_iter().filter(|m| matches!(m, TM::Text(_))).collect();
@@ -2055,7 +2127,7 @@ mod tests {
         let ((_, td), (_, sd)) = watches();
         let (client_tx, mut client_rx) = mpsc::unbounded_channel::<Message>();
         let hermes = stream::iter(Vec::<Result<TM, io::Error>>::new());
-        let (_, _) = pump_up(hermes, ChannelSink(client_tx), td, sd, Duration::from_secs(60), Leg::Off, answer_rx).await;
+        let (_, _) = pump_up(hermes, ChannelSink(client_tx), td, sd, Duration::from_secs(60), Leg::Off, answer_rx, fresh_wire()).await;
         let delivered = drain(&mut client_rx);
         let answer = delivered
             .iter()
@@ -2067,6 +2139,118 @@ mod tests {
         assert_eq!(answer["id"], 4);
         assert_eq!(answer["error"]["code"], 4001);
         assert_eq!(answer["error"]["message"], "profile_mismatch");
+    }
+
+    /// `gateway.ready` as Hermes 1.0.0 sends it (synthetic; the skin object is left out).
+    const READY_CANONICAL: &str = r#"{"jsonrpc":"2.0","method":"event","params":{"type":"gateway.ready","payload":{"change_events":true,"heartbeat":true,"resumed_handshake":true,"session_authority":true}}}"#;
+
+    /// A socket's wire step that has seen a canonical gateway's `gateway.ready`.
+    fn canonical_wire() -> Arc<std::sync::Mutex<crate::wire::Wire>> {
+        let wire = fresh_wire();
+        wire.lock().unwrap().on_hermes_frame(READY_CANONICAL.to_owned());
+        wire
+    }
+
+    fn json_of(m: &TM) -> serde_json::Value {
+        serde_json::from_str(&text_of(m)).expect("json")
+    }
+
+    /// The text of a text frame as the phone's leg carries it.
+    fn phone_text(m: &Message) -> String {
+        match m {
+            Message::Text(t) => t.as_str().to_owned(),
+            other => panic!("expected a text frame, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn on_the_canonical_wire_a_new_chat_opens_without_the_word_karga_and_the_model_is_answered_here() {
+        let ((_, td), (_, sd)) = watches();
+        let (up_tx, mut up_rx) = mpsc::unbounded_channel::<TM>();
+        let (answer_tx, answer_rx) = mpsc::channel(ANSWERS_IN_FLIGHT);
+        let wire = canonical_wire();
+        // The profile's model, as a `model.options` reply that passed by taught it.
+        wire.lock().unwrap().on_hermes_frame(
+            r#"{"jsonrpc":"2.0","id":90,"result":{"model":"example-model","provider":"example-provider","providers":["example-provider"]}}"#.to_owned(),
+        );
+        let src = stream::iter(vec![
+            Ok::<Message, io::Error>(Message::Text(
+                r#"{"jsonrpc":"2.0","id":3,"method":"session.create","params":{"source":"karga"}}"#.to_string(),
+            )),
+            Ok(Message::Text(r#"{"jsonrpc":"2.0","id":4,"method":"config.get","params":{"key":"provider"}}"#.to_string())),
+            Ok(Message::Text(ping_text(5))),
+        ]);
+        let (reason, stats) = pump_down(
+            src,
+            ChannelSink(up_tx),
+            td,
+            sd,
+            Duration::from_secs(60),
+            Leg::Off,
+            "default",
+            answer_tx,
+            wire.clone(),
+        )
+        .await;
+        assert_eq!(reason, EndReason::ClientGone);
+        assert_eq!(stats.frames, 2, "the create and the ping went upstream; the model was answered on this side");
+        let upstream: Vec<TM> = drain(&mut up_rx).into_iter().filter(|m| matches!(m, TM::Text(_))).collect();
+        let create = json_of(&upstream[0]);
+        assert_eq!(create["method"], "session.create");
+        assert!(create["params"].get("source").is_none(), "{}", create["params"]);
+        assert!(create["params"]["request_id"].as_str().is_some_and(|id| id.len() == 36));
+        assert!(text_of(&upstream[1]).contains("gateway.ping"));
+        // …and the answer reaches the phone through the other pump, after Hermes' own first frame passed.
+        let ((_, td), (_, sd)) = watches();
+        let (client_tx, mut client_rx) = mpsc::unbounded_channel::<Message>();
+        let hermes = stream::iter(vec![Ok::<TM, io::Error>(TM::Text(READY_CANONICAL.to_owned()))]);
+        let (_, _) = pump_up(hermes, ChannelSink(client_tx), td, sd, Duration::from_secs(60), Leg::Off, answer_rx, wire).await;
+        let delivered = drain(&mut client_rx);
+        // (The close frame that ends the leg is not a text frame.)
+        let texts: Vec<String> = delivered
+            .iter()
+            .filter_map(|m| match m {
+                Message::Text(t) => Some(t.as_str().to_owned()),
+                _ => None,
+            })
+            .collect();
+        assert!(texts.iter().any(|t| t.contains("gateway.ready")), "Hermes' frame passes as it came");
+        let answer: serde_json::Value =
+            serde_json::from_str(texts.iter().find(|t| t.contains("\"result\"")).expect("the model's answer")).unwrap();
+        assert_eq!(answer["id"], 4);
+        assert_eq!(answer["result"]["model"], "example-model");
+        assert_eq!(answer["result"]["provider"], "example-provider");
+    }
+
+    #[tokio::test]
+    async fn the_wire_step_reads_what_hermes_sends_and_leaves_the_rest_as_it_came() {
+        let ((_, td), (_, sd)) = watches();
+        let (client_tx, mut client_rx) = mpsc::unbounded_channel::<Message>();
+        let wire = canonical_wire();
+        // A chat this socket opened a moment ago: known to the step, and to the ledger it shares.
+        {
+            let mut step = wire.lock().unwrap();
+            step.on_phone_frame(r#"{"jsonrpc":"2.0","id":7,"method":"session.create","params":{"source":"karga"}}"#.to_owned());
+            step.on_hermes_frame(
+                r#"{"jsonrpc":"2.0","id":7,"result":{"session_id":"local-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","stored_session_id":"local-fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210","execution_generation":1}}"#.to_owned(),
+            );
+        }
+        let delta = r#"{"jsonrpc":"2.0","method":"event","params":{"type":"message.delta","session_id":"local-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","seq":3,"payload":{"text":"hello"}}}"#;
+        let list = r#"{"jsonrpc":"2.0","id":8,"result":{"scope":"live","sessions":[{"id":"local-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","source":"local","title":"t"}]}}"#;
+        let hermes = stream::iter(vec![
+            Ok::<TM, io::Error>(TM::Text(READY_CANONICAL.to_owned())),
+            Ok(TM::Text(delta.to_owned())),
+            Ok(TM::Text(list.to_owned())),
+        ]);
+        let (_, stats) = pump_up(hermes, ChannelSink(client_tx), td, sd, Duration::from_secs(60), Leg::Off, no_answers(), wire).await;
+        assert_eq!(stats.frames, 3);
+        let delivered = drain(&mut client_rx);
+        assert_eq!(phone_text(&delivered[1]), delta, "a delta is not touched");
+        let list: serde_json::Value = match &delivered[2] {
+            Message::Text(t) => serde_json::from_str(t).unwrap(),
+            other => panic!("expected the list, got {other:?}"),
+        };
+        assert_eq!(list["result"]["sessions"][0]["source"], "karga", "the word the app reads a chat by");
     }
 
     // ── Link stability: live per-connection counters ───────────────────

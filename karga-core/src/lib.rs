@@ -22,6 +22,7 @@ mod ratelimit;
 mod runtime;
 mod tailnet;
 mod update;
+mod wire;
 
 pub mod devices;
 pub mod dictation;

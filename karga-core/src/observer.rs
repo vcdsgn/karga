@@ -97,6 +97,7 @@ pub fn spawn(
     hub: PushHub,
     live: LiveDevices,
     metrics: Arc<Metrics>,
+    wire: crate::wire::Shared,
 ) -> Option<tokio::task::JoinHandle<()>> {
     if !cfg.push.enabled {
         tracing::info!("push disabled: observer not started");
@@ -114,6 +115,7 @@ pub fn spawn(
             hub,
             live,
             metrics,
+            chats: wire.chats,
             held: HashSet::new(),
             settling: HashMap::new(),
             baselined: false,
@@ -127,6 +129,8 @@ struct Observer {
     hub: PushHub,
     live: LiveDevices,
     metrics: Arc<Metrics>,
+    /// The chats Karga opened (`wire::Chats`): a row of one is tracked whatever Hermes stores as its source.
+    chats: Arc<crate::wire::Chats>,
     /// Session ids this connection holds (Bot Chat + sweep growth resumes).
     held: HashSet<String>,
     /// Bot Chat rows that grew and are waited for, by id.
@@ -789,8 +793,11 @@ impl Observer {
             ) else {
                 continue;
             };
-            // Tracked rows: the phone's own sessions + the Bot Chat tip.
-            let tracked = source == "karga" || title == "Bot Chat";
+            // Tracked rows: the phone's own sessions + the Bot Chat tip. Hermes up to 0.23.4 marks the
+            // former `karga` itself; 1.0.0 stores a chat opened through its gateway as a local one, so a
+            // chat Karga opened is known by its id (`wire.rs`).
+            let karga = source == "karga" || self.chats.contains(id);
+            let tracked = karga || title == "Bot Chat";
             if !tracked {
                 continue;
             }
@@ -830,7 +837,7 @@ impl Observer {
                 if !self.held.contains(id) {
                     to_resume.push(id.to_string());
                 }
-            } else if source == "karga"
+            } else if karga
                 && !self.held.contains(id)
                 && growth.iter().any(|(g, _)| g == id)
                 && self.held.len() + to_resume.len() < HOLD_CAP

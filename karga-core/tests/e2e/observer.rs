@@ -386,6 +386,16 @@ async fn spawn_obs_sidecar_push(
     sk: &SigningKey,
     push: crate::config::PushConfig,
 ) -> ObsSidecar {
+    spawn_obs_sidecar_known(gw_addr, sk, push, &[]).await
+}
+
+/// [spawn_obs_sidecar_push] for a server that already opened the chats in `known` (`wire.rs`).
+async fn spawn_obs_sidecar_known(
+    gw_addr: SocketAddr,
+    sk: &SigningKey,
+    push: crate::config::PushConfig,
+    known: &[&str],
+) -> ObsSidecar {
     let dir = temp_dir(&format!(
         "obs-{}-{}",
         std::process::id(),
@@ -415,8 +425,12 @@ async fn spawn_obs_sidecar_push(
     // push.rs; here we test the observer).
     hub.state().register(&fp_of(sk), &fcm_token("obs"), 0);
     let live = crate::proxy::LiveDevices::default();
-    let _observer = crate::observer::spawn(cfg.clone(), hub.clone(), live.clone(), metrics.clone())
-        .expect("observer spawned (push enabled)");
+    // The wire step's shared part: one for the observer and the router, as in the daemon.
+    let wire = crate::wire::Shared::load(&dir);
+    wire.chats.remember(known.iter().copied());
+    let _observer =
+        crate::observer::spawn(cfg.clone(), hub.clone(), live.clone(), metrics.clone(), wire.clone())
+            .expect("observer spawned (push enabled)");
     let (tx, _rx) = tokio::sync::watch::channel(false);
     let shutdown = Arc::new(tx);
     let app = crate::proxy::router_with_push(
@@ -428,6 +442,7 @@ async fn spawn_obs_sidecar_push(
         hub.clone(),
         live,
         metrics.clone(),
+        wire,
     );
     let listener = TcpListener::bind("127.0.0.1:0")
         .await
@@ -706,6 +721,49 @@ async fn sweep_baselines_then_pushes_on_growth() {
         !marks.contains_key("s-cli"),
         "untracked rows never enter the sweep state"
     );
+}
+
+/// Hermes 1.0.0 stores a chat opened through its gateway as a plain local chat — nothing says Karga opened it.
+/// The observer tells Karga's chats by the list karga-core keeps (`wire.rs`), so such a chat is tracked, held
+/// and pushed for exactly like a row Hermes marks `karga` itself.
+#[tokio::test]
+async fn a_chat_karga_opened_is_tracked_whatever_hermes_stores_as_its_source() {
+    let gw = MockGateway::spawn().await;
+    let sk = test_key(36);
+    // A chat the phone opened through a Hermes behind a session authority: listed as a local one.
+    gw.set_rows(vec![
+        row("s-mine", "phone chat", "local", 4, None),
+        row("s-cli", "cli scratch", "cli", 9, None),
+    ]);
+    let dir = temp_dir(&format!(
+        "obs-known-{}-{}",
+        std::process::id(),
+        OBS_SPAWN_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    ));
+    let sc = spawn_obs_sidecar_known(gw.addr, &sk, obs_push_cfg(&dir, 1), &["s-mine"]).await;
+    wait_for_method(&gw, "session.list").await;
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    assert_eq!(sc.metrics.snapshot().push_sent, 0, "baseline does not push");
+
+    // It grew: the push goes out, and the chat is held for its next turns.
+    gw.set_rows(vec![
+        row("s-mine", "phone chat", "local", 6, None),
+        row("s-cli", "cli scratch", "cli", 59, None),
+    ]);
+    wait_until("sweep growth push", Duration::from_secs(5), || {
+        sc.metrics.snapshot().push_sent == 1
+    })
+    .await;
+    assert_eq!(sc.metrics.snapshot().sweep_growth_pushes, 1);
+    wait_until("s-mine held", Duration::from_secs(5), || {
+        gw.method_calls("session.resume")
+            .iter()
+            .any(|v| v["params"]["session_id"] == "s-mine")
+    })
+    .await;
+    let marks = sc.hub.state().sweep_marks();
+    assert_eq!(marks["s-mine"].message_count, 6);
+    assert!(!marks.contains_key("s-cli"), "untracked rows never enter the sweep state");
 }
 
 /// `session.reclaimed` drops the hold immediately; the next sweep re-holds.

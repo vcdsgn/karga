@@ -62,6 +62,9 @@ mod pairqr;
 #[path = "../src/profile_guard.rs"]
 mod profile_guard;
 #[allow(dead_code)]
+#[path = "../src/wire.rs"]
+mod wire;
+#[allow(dead_code)]
 #[path = "../src/proxy.rs"]
 mod proxy;
 #[allow(dead_code)]
@@ -116,3 +119,6 @@ mod notifications_live;
 mod stop_notice;
 #[path = "e2e/subprocess.rs"]
 mod subprocess;
+#[allow(dead_code)]
+#[path = "e2e/wire_live.rs"]
+mod wire_live;

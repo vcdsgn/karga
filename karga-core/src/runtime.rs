@@ -67,7 +67,11 @@ async fn serve() -> Result<()> {
     let push_hub = fcm::PushHub::production(&cfg.push, metrics.clone())
         .expect("push hub (config validation covers the service account)");
     let live = proxy::LiveDevices::default();
-    let _observer = observer::spawn(cfg.clone(), push_hub.clone(), live.clone(), metrics.clone());
+    // The wire step's shared part (`wire.rs`): every phone socket's step, the observer and the model
+    // probe see the same chats Karga opened and the same profile model.
+    let wire = crate::wire::Shared::load(config_file.parent().unwrap_or(std::path::Path::new(".")));
+    let _observer = observer::spawn(cfg.clone(), push_hub.clone(), live.clone(), metrics.clone(), wire.clone());
+    let _models = wire.models.clone().keep_fresh(cfg.upstream_url());
 
     let app = proxy::router_with_push(
         cfg.clone(),
@@ -78,6 +82,7 @@ async fn serve() -> Result<()> {
         push_hub,
         live,
         metrics.clone(),
+        wire,
     );
     let listener = tokio::net::TcpListener::bind(&cfg.bind).await?;
     tracing::info!("listening on {}", cfg.bind);

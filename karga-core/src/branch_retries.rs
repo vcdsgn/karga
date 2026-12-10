@@ -72,7 +72,7 @@ impl RetainedFences {
 }
 
 /// Write `bytes` to `path` atomically (temp file in the same dir, fsync, rename) with mode 0600.
-fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let dir = path.parent().ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "no parent"))?;
     fs::create_dir_all(dir)?;
     let tmp = dir.join(format!(".{}.{}", path.file_name().unwrap_or_default().to_string_lossy(), std::process::id()));
