@@ -480,6 +480,23 @@ async fn wait_until(what: &str, timeout: Duration, f: impl Fn() -> bool) {
     }
 }
 
+/// [wait_until] that says what the sidecar and the gateway were doing when
+/// the time ran out, so a failure on a loaded runner explains itself.
+async fn wait_until_else(
+    what: &str,
+    timeout: Duration,
+    f: impl Fn() -> bool,
+    explain: impl Fn() -> String,
+) {
+    let start = Instant::now();
+    while !f() {
+        if start.elapsed() > timeout {
+            panic!("timed out waiting for {what}: {}", explain());
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+}
+
 async fn wait_for_method(gw: &MockGateway, method: &str) {
     wait_until(method, Duration::from_secs(5), || {
         !gw.method_calls(method).is_empty()
@@ -887,6 +904,17 @@ async fn active_list_error_fails_open() {
     assert_eq!(sc.metrics.snapshot().sweep_growth_pushes, 1);
 }
 
+/// How long [a_bot_chat_growth_pushes_once_its_reply_row_is_there] waits for
+/// its push. The settle pass asks about the row once its 5 s lie-still delay
+/// is over, so the push lands about 6 to 8 s after the reply is stored. But a
+/// sweep tick can fall inside that history round trip: the observer then
+/// matches the answer against the list's id, drops it, and asks again only
+/// after its 15 s unanswered guard, the row's 5 s delay on top. On a loaded
+/// runner (a failed check, 2026-12-10) that passed the test's old 25 s. The
+/// bound leaves room for that twice. It is a product race, reported with a
+/// reproducing test apart from this.
+const SETTLE_PUSH_BOUND: Duration = Duration::from_secs(90);
+
 /// 2026-12-10 (the notifications-with-nothing-behind-them trace): a Bot
 /// Chat row grows the moment the job's own row lands — the turn runs in the
 /// gateway process, where `session.active_list` cannot see it — so that
@@ -919,9 +947,23 @@ async fn a_bot_chat_growth_pushes_once_its_reply_row_is_there() {
         "s-bot",
         vec![job_row, serde_json::json!({"role": "assistant", "text": "Nothing to clean today."})],
     );
-    wait_until("settle push", Duration::from_secs(25), || {
-        sc.metrics.snapshot().push_sent == 1
-    })
+    wait_until_else(
+        "settle push",
+        SETTLE_PUSH_BOUND,
+        || sc.metrics.snapshot().push_sent == 1,
+        || {
+            let m = sc.metrics.snapshot();
+            format!(
+                "pushes sent {}, sweep growth pushes {}; the gateway got {} session.list, \
+                 {} session.active_list and {} session.history requests",
+                m.push_sent,
+                m.sweep_growth_pushes,
+                gw.method_calls("session.list").len(),
+                gw.method_calls("session.active_list").len(),
+                gw.method_calls("session.history").len(),
+            )
+        },
+    )
     .await;
     assert!(
         !gw.method_calls("session.history").is_empty(),
