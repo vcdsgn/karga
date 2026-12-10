@@ -67,6 +67,7 @@ karga-whisper/.venv/bin/python -m pytest -q karga-whisper/
 - Count Android results from `karga-client-android/app/build/test-results/**/*.xml`. An up-to-date Gradle run is not a fresh run. `python3 scripts/android-test-failures.py` names the tests that failed (CI prints them when the job fails; `gradle -q` alone does not).
 - The Mac's UI tests need no server and no paired device: those that need an identity give the app one that lives for a single launch (`KARGA_DEV_IDENTITY=memory`). The live round trip (`testLiveScript`) runs only with `KARGA_LIVE_SCRIPT=<file>`, on a Mac that is really paired.
 - After moving the checkout, Rust subprocess tests can keep stale paths; diagnose with a fresh `--target-dir` before changing code.
+- Do not run `cargo fmt` over the Rust crate: it is not formatted in the current rustfmt's style, so the command reflows dozens of files nobody touched. Format the lines you wrote; `rustfmt --edition 2021 --check <file>` shows hunks without writing any.
 - Kotlin LSP findings are hints; Gradle is the authority.
 - Never make a run pass by deleting coverage.
 - Regenerate contract fixtures with `python3 testdata/contracts/<name>/make_fixtures.py`, and brand assets with `tools/gen_karga_brand.py`.

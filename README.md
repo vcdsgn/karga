@@ -55,6 +55,7 @@ Dictation and notifications are optional and set up in the same wizard. The full
 
 - Karga follows the approval settings of your Hermes profile. If approvals are off, commands you send from the phone run without asking.
 - `karga update` updates and rebuilds Karga without touching Hermes.
+- After updating Hermes, run `karga doctor`. It says which Hermes Karga sees and whether your phone's chat can work with it; `karga setup`, `karga update` and `karga restart` ask the same question first, and leave the running services alone when the answer is no.
 - `karga setup` → **Uninstall** removes Karga and leaves Hermes and its data alone.
 
 ## Build from source
