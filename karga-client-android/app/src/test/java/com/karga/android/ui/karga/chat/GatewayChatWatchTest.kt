@@ -31,6 +31,10 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import com.karga.android.ui.chat.TurnApproval
+import com.karga.android.ui.chat.TurnApprovalAnswer
+import java.io.IOException
+import kotlinx.serialization.json.jsonPrimitive
 
 /**
  * Turns of the open chat that this phone did not start, through the real client over a scripted socket (M2.0): a turn
@@ -575,5 +579,189 @@ class GatewayChatWatchTest {
         settle()
         assertEquals("the reading at its end is the last ask", 4, h.frames("session.resume").size)
         assertEquals(TypedChatUpdate.Complete, watched.last())
+    }
+
+    /** An approval Hermes asks for, in the captured shape (contract fixture), on the open chat's session. */
+    private fun approvalAsked(srq: String, approvalId: String) =
+        "{\"jsonrpc\":\"2.0\",\"id\":\"$srq\",\"method\":\"approval\",\"params\":{" +
+            "\"session_id\":\"rt-1\",\"request_id\":\"$approvalId\",\"command\":\"rm -rf build\"," +
+            "\"description\":\"Deletes the build folder\",\"choices\":[\"once\",\"session\",\"always\",\"deny\"]," +
+            "\"tool_name\":\"bash\",\"allow_session\":true,\"allow_permanent\":false}}"
+
+    private fun approvalOf(srq: String) =
+        TypedChatUpdate.ApprovalAsked(TurnApproval(srq, "rm -rf build", "Deletes the build folder", allowSession = true, allowAlways = false))
+
+    /** A piece of the reply a server sent without its stamps: no offset, no segment. */
+    private fun plainDelta(session: String, seq: Long, text: String) =
+        """{"jsonrpc":"2.0","method":"event","params":{"type":"message.delta","session_id":"$session","seq":$seq,""" +
+            """"payload":{"text":"$text"}}}"""
+
+    /** The request the resume lists as still open, in the contract's shape (`open_requests`). */
+    private fun withOpenRequests(answer: String, srq: String, approvalId: String): String {
+        val params = approvalAsked(srq, approvalId).substringAfter("\"params\":").removeSuffix("}")
+        return answer.removeSuffix("}") + ""","open_requests":[{"id":"$srq","method":"approval","params":$params}]}"""
+    }
+
+    /**
+     * S1 (the review of M2.0): an approval Hermes asked inside the resume's round trip at a turn's start was routed
+     * at once, before TurnStarted: it landed on the turn before the foreign one. Requests wait with the events.
+     */
+    @Test
+    fun `an approval asked while the server is asked about a turn is shown on that turn`() = wired { h ->
+        h.sessions.save(SessionStore.OwnSession(storedSessionId = "stored-1", runtimeSessionId = "rt-1"))
+        val (watched, _) = following(h)
+        h.answerLatest("session.resume", resumed(running = false, "user" to "Hi", "assistant" to "Hello"))
+        runCurrent()
+
+        // another device's turn starts; the server is slow to say whose; Hermes asks for an approval meanwhile
+        h.transport.frame(start("rt-1", 80, "t70"))
+        settle()
+        h.transport.frame(approvalAsked("srq-70", "apr-70"))
+        settle()
+        assertTrue("nothing is shown before the answer", watched.isEmpty())
+
+        h.answerLatest("session.resume", resumed(running = true, "user" to "Hi", "assistant" to "Hello", "user" to "From the Mac", inflightUser = "From the Mac"))
+        settle()
+        assertEquals(
+            listOf(TypedChatUpdate.TurnStarted("t70", "From the Mac", "", own = false), approvalOf("srq-70")),
+            watched,
+        )
+    }
+
+    /**
+     * S2 (the review): the follower of the chat replaced ended after its successor began, and switched the router
+     * off under it; the phone's next send then routed every event a second time beside the router.
+     */
+    @Test
+    fun `a chat opened in another's place keeps the router on, and the phone's next send is routed once`() = wired { h ->
+        h.sessions.save(SessionStore.OwnSession(storedSessionId = "stored-1", runtimeSessionId = "rt-1"))
+        following(h)
+        h.answerLatest("session.resume", resumed(running = false, "user" to "Hi", "assistant" to "Hello"))
+        runCurrent()
+        val second = resumed(running = false).replace("rt-1", "rt-2").replace("stored-1", "stored-2")
+
+        // another chat is opened in its place: the follower of the first ends after the second began
+        backgroundScope.launch { h.port.openChat("stored-2") }
+        runCurrent()
+        h.answerLatest("session.resume", second)
+        settle()
+        assertEquals("the new chat's follower asks about it", 3, h.frames("session.resume").size)
+        h.answerLatest("session.resume", second)
+        settle()
+
+        val own = mutableListOf<TypedChatUpdate>()
+        backgroundScope.launch { h.port.send("Hi").collect { own += it } }
+        runCurrent()
+        h.answerLatest("prompt.submit", """{"status":"streaming","user_row_id":5}""")
+        runCurrent()
+        h.transport.frame(start("rt-2", 90, "t80"))
+        settle()
+        assertEquals(listOf(TypedChatUpdate.TurnStarted("t80", "", "", own = true)), own)
+        h.transport.frame(delta("rt-2", 91, "t80", 0, "Hello"))
+        settle()
+        assertEquals(listOf(TypedChatUpdate.TurnStarted("t80", "", "", own = true), TypedChatUpdate.Delta("Hello")), own)
+        assertEquals("the phone's own turn, acknowledged as streaming, is never asked about", 3, h.frames("session.resume").size)
+    }
+
+    /**
+     * S3 (the review): a turn of the phone's own that failed, with a prompt of its own steered into it, closed the
+     * send's channel and sent on it in the next line; the throw ended the listening for the chat for good.
+     */
+    @Test
+    fun `a failed turn of the phone's own with a prompt steered into it ends it, and the listening goes on`() = wired { h ->
+        h.sessions.save(SessionStore.OwnSession(storedSessionId = "stored-1", runtimeSessionId = "rt-1"))
+        val (watched, _) = following(h)
+        h.answerLatest("session.resume", resumed(running = false, "user" to "Hi", "assistant" to "Hello"))
+        runCurrent()
+
+        val first = mutableListOf<TypedChatUpdate>()
+        backgroundScope.launch { try { h.port.send("First").collect { first += it } } catch (failure: IOException) { first += TypedChatUpdate.Complete } }
+        runCurrent()
+        h.answerLatest("prompt.submit", """{"status":"streaming","user_row_id":5}""")
+        runCurrent()
+        h.transport.frame(start("rt-1", 80, "t90"))
+        settle()
+        assertEquals(TypedChatUpdate.TurnStarted("t90", "", "", own = true), first.last())
+
+        // a second prompt is steered into the running turn: its send's flow ends with the turn's
+        var steeredEnd: Throwable? = null
+        val steered = mutableListOf<TypedChatUpdate>()
+        backgroundScope.launch { try { h.port.send("Steered").collect { steered += it } } catch (failure: IOException) { steeredEnd = failure } }
+        runCurrent()
+        h.answerLatest("prompt.submit", """{"status":"steered"}""")
+        runCurrent()
+
+        // the turn fails
+        h.transport.frame(
+            """{"jsonrpc":"2.0","method":"event","params":{"type":"message.complete","session_id":"rt-1","seq":81,""" +
+                """"payload":{"text":"","status":"error","error":"The provider is down"}}}""",
+        )
+        settle()
+        assertEquals("The provider is down", steeredEnd?.message)
+
+        // nothing was thrown into the listening: a turn another device starts next is shown
+        h.transport.frame(start("rt-1", 90, "t91"))
+        settle()
+        h.answerLatest("session.resume", resumed(running = true, "user" to "Hi", "assistant" to "Hello", "user" to "From the Mac", inflightUser = "From the Mac"))
+        settle()
+        assertEquals(TypedChatUpdate.TurnStarted("t91", "From the Mac", "", own = false), watched.last())
+    }
+
+    /**
+     * The review's first nit, the cold-open half of C05: a request the resume lists in `open_requests` showed no
+     * card, at a join or on a cold open (the client remembered only what the event replay listed).
+     */
+    @Test
+    fun `a request the rows list as open is shown on the turn it was asked in, once, and is answered`() = wired { h ->
+        h.sessions.save(SessionStore.OwnSession(storedSessionId = "stored-1", runtimeSessionId = "rt-1"))
+        val (watched, _) = following(h)
+        h.answerLatest("session.resume", withOpenRequests(resumed(running = true, "user" to "Hi", "assistant" to "Hello", "user" to "From the Mac", inflightUser = "From the Mac"), "srq-71", "apr-71"))
+        settle()
+        assertEquals(listOf(TypedChatUpdate.TurnStarted("joined", "From the Mac", "", own = false), approvalOf("srq-71")), watched)
+
+        // the rows are read again (a cold open reads them once more): the same request is not shown twice
+        backgroundScope.launch { h.port.openChat("stored-1") }
+        runCurrent()
+        h.answerLatest("session.resume", withOpenRequests(resumed(running = true, "user" to "Hi", "assistant" to "Hello", "user" to "From the Mac", inflightUser = "From the Mac"), "srq-71", "apr-71"))
+        settle()
+        assertEquals(1, watched.count { it is TypedChatUpdate.ApprovalAsked })
+
+        assertTrue(h.port.answer("srq-71", TurnApprovalAnswer.Once))
+        settle()
+        val sent = h.frames("approval.respond").single()["params"]!!.jsonObject
+        assertEquals("apr-71", sent["request_id"]!!.jsonPrimitive.content)
+    }
+
+    /** The review's nit: a piece the server stamps with no offset moved where the screen shows, not where the stream ends. */
+    @Test
+    fun `pieces a server sends without a stamp are placed one after the other, across a seal`() = wired { h ->
+        h.sessions.save(SessionStore.OwnSession(storedSessionId = "stored-1", runtimeSessionId = "rt-1"))
+        val (watched, _) = following(h)
+        h.answerLatest("session.resume", resumed(running = false, "user" to "Hi", "assistant" to "Hello"))
+        runCurrent()
+
+        // another device's turn, seen from its start
+        h.transport.frame(startOf("rt-1", 80))
+        settle()
+        h.answerLatest("session.resume", resumed(running = true, "user" to "Hi", "assistant" to "Hello", "user" to "Desert sentences", inflightUser = "Desert sentences"))
+        settle()
+        h.transport.frame(plainDelta("rt-1", 81, "Hello"))
+        settle()
+        h.transport.frame(plainDelta("rt-1", 82, " world"))
+        settle()
+        // a commentary closes the reply's segment; the answer streams as the next one, stamped
+        h.transport.frame(interim("rt-1", 83, "joined:1", 0, "Checking the map", alreadyStreamed = false))
+        settle()
+        h.transport.frame(delta("rt-1", 84, "joined:1", 0, "!", segment = 1))
+        settle()
+        assertEquals(
+            listOf(
+                TypedChatUpdate.TurnStarted("joined:1", "Desert sentences", "", own = false),
+                TypedChatUpdate.Delta("Hello", 0),
+                TypedChatUpdate.Delta(" world", 5),
+                TypedChatUpdate.Delta("!", 11),
+            ),
+            watched,
+        )
     }
 }

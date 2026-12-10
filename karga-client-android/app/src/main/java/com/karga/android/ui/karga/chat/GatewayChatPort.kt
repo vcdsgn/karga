@@ -346,7 +346,15 @@ internal class GatewayChatPort(
 
     /** The turn's events are held while the server is asked whose turn it is and what its rows are. */
     private var holding = false
-    private val held = ArrayList<GatewayFrame.Event>()
+
+    /** What waits meanwhile, in its order: the events, and the requests Hermes asks, and their withdrawals. */
+    private sealed interface Held {
+        data class Event(val event: GatewayFrame.Event) : Held
+        data class Ask(val prompt: AgentPrompt) : Held
+        data class Withdrawal(val id: String) : Held
+    }
+
+    private val held = ArrayList<Held>()
 
     /** How many of the held events arrived before the server's answer: its rows hold their text already. -1 without an answer. */
     private var heldInRows = -1
@@ -425,29 +433,79 @@ internal class GatewayChatPort(
     /** The follower of the chat followed now; replaced when another chat is opened. */
     private var follower: Job? = null
 
-    /** One chat, until it is replaced or the watcher goes away: its router ends with it. */
+    /**
+     * One chat, until it is replaced or the watcher goes away: its router ends with it. What a follower put up it
+     * takes down only while it is still the follower of the moment: one that was replaced runs its end after its
+     * successor began, and must not switch the successor's router off under it.
+     */
     private suspend fun followOne(scope: CoroutineScope, out: SendChannel<TypedChatUpdate>, stored: String) {
         val client = awaitOnline() ?: return
+        val me = Any()
+        followerToken = me
         holding = true
         routerRunning = true
         try {
             scope.launch(start = CoroutineStart.UNDISPATCHED) {
                 // while the chat is asked about, every event is held: the chat's runtime id is known only from its answer
-                client.events.collect { if (holding || isOpenChat(it.frame.params.sessionId)) route(scope, client, it) }
+                client.events.collect { if (holding || isOpenChat(it.frame.params.sessionId)) route(scope, client, it, listening = true) }
             }
             scope.launch(start = CoroutineStart.UNDISPATCHED) {
-                client.prompts.collect { if (isOpenChat(promptSession(it))) routePrompt(it) }
+                client.prompts.collect { if (isOpenChat(promptSession(it))) routeAsk(it) }
             }
             scope.launch(start = CoroutineStart.UNDISPATCHED) {
-                client.prompts.collect { if (it is AgentPrompt.Cancelled) withdraw(it.srqId) }
+                client.prompts.collect { if (it is AgentPrompt.Cancelled) routeWithdrawal(it.srqId) }
             }
             joinOpenChat(client, stored)
             replayHeld(scope, client)
             awaitCancellation()
         } finally {
-            routerRunning = false
-            holding = false
-            held.clear()
+            if (followerToken === me) {
+                followerToken = null
+                routerRunning = false
+                holding = false
+                held.clear()
+            }
+        }
+    }
+
+    /** Which follower is the one of the moment; [followOne] compares it at its end, before it puts anything back. */
+    private var followerToken: Any? = null
+
+    /**
+     * A request Hermes asks in the open chat's turn. While the server is asked about a turn it waits with the
+     * events: which screen takes it is said with that turn, and nothing is to land on the turn before it.
+     * Nothing a request makes the router throw ends the listening: the failure is logged by its class.
+     */
+    private suspend fun routeAsk(prompt: AgentPrompt) = quietly {
+        if (holding) held += Held.Ask(prompt) else routePrompt(prompt)
+    }
+
+    /** A withdrawal, in its order behind the request it ends: one that overtook its request would leave that card up for good. */
+    private suspend fun routeWithdrawal(id: String) = quietly {
+        if (holding) held += Held.Withdrawal(id) else withdraw(id)
+    }
+
+    private suspend fun quietly(block: suspend () -> Unit) {
+        try {
+            block()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            android.util.Log.w(TAG, "watch: request not routed: ${failure.javaClass.simpleName}")
+        }
+    }
+
+    /**
+     * Work of the router that outlives one event: a turn's start, the rows read at its end. Nothing it throws ends
+     * the listening for the chat; the failure is logged by its class, and that work ends.
+     */
+    private fun CoroutineScope.launchQuietly(block: suspend CoroutineScope.() -> Unit): Job = launch {
+        try {
+            block()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            android.util.Log.w(TAG, "watch: work ended early: ${failure.javaClass.simpleName}")
         }
     }
 
@@ -486,7 +544,7 @@ internal class GatewayChatPort(
             // the pieces the rows hold are counted first, from the turn's start: they say in which segment, and where in it, the rows end
             if (rowsFollowed && !ownRunning) {
                 for (index in 0 until minOf(inRows, held.size)) {
-                    val event = held[index]
+                    val event = (held[index] as? Held.Event)?.event ?: continue
                     if (!isOpenChat(event.frame.params.sessionId)) continue
                     try {
                         when (event.frame.params.type) {
@@ -503,13 +561,21 @@ internal class GatewayChatPort(
             // then everything is routed in order; what arrives meanwhile waits in the list, behind it (holding is still on)
             var index = 0
             while (index < held.size) {
-                val event = held[index]
+                val item = held[index]
                 index += 1
-                if (!isOpenChat(event.frame.params.sessionId)) continue
-                val type = event.frame.params.type
-                if (index <= inRows && (type == GatewayEvents.MESSAGE_DELTA || type == GatewayEvents.MESSAGE_INTERIM)) continue
-                // not route(): holding is still on, and a held event must not be held again (it would never come out)
-                dispatch(scope, client, event)
+                when (item) {
+                    is Held.Event -> {
+                        val event = item.event
+                        if (!isOpenChat(event.frame.params.sessionId)) continue
+                        val type = event.frame.params.type
+                        if (index <= inRows && (type == GatewayEvents.MESSAGE_DELTA || type == GatewayEvents.MESSAGE_INTERIM)) continue
+                        // not route(): holding is still on, and a held event must not be held again (it would never come out)
+                        dispatch(scope, client, event, listening = true)
+                    }
+                    // asked while the server was asked: on the turn its events named meanwhile
+                    is Held.Ask -> if (isOpenChat(promptSession(item.prompt))) routePrompt(item.prompt)
+                    is Held.Withdrawal -> withdraw(item.id)
+                }
             }
         } finally {
             holding = false
@@ -550,7 +616,14 @@ internal class GatewayChatPort(
      * screen holds, and is dropped the same way. A piece already in the rows ([inRows]) only moves the stream's end.
      */
     private fun placeInStream(segment: Int, offset: Int?, length: Int, inRows: Boolean = false): Int? {
-        if (offset == null) return if (inRows) null else streamShown.also { streamShown += length }
+        // with no stamp the piece comes next, and moves the stream's end with the screen: a seal starts from it
+        if (offset == null) {
+            if (inRows) return null
+            val at = streamShown
+            streamShown += length
+            streamEnd = maxOf(streamEnd, streamShown)
+            return at
+        }
         if (streamSegment < 0) {
             // the rows end inside this piece's segment, at its offset; or, after a seal, where the segment began
             streamSegment = segment
@@ -617,7 +690,7 @@ internal class GatewayChatPort(
         }
         holding = true
         val candidate = ownQueuedPrompt ?: submitting
-        scope.launch {
+        scope.launchQuietly {
             val askedAt = System.nanoTime()
             val stored = openChat.value
             val resumed = askAboutChat(client, stored)
@@ -718,21 +791,30 @@ internal class GatewayChatPort(
      * path itself: a slow answer must not hold the stream back, so the rows are read aside and the turn's events wait
      * for them only while a turn begins.
      */
-    private suspend fun route(scope: CoroutineScope, client: GatewayClient, event: GatewayFrame.Event) {
+    private suspend fun route(scope: CoroutineScope, client: GatewayClient, event: GatewayFrame.Event, listening: Boolean = false) {
         if (holding) {
-            held += event
+            held += Held.Event(event)
             return
         }
-        dispatch(scope, client, event)
+        dispatch(scope, client, event, listening)
     }
 
-    /// One event to the screen of its turn, readable or not: one frame the phone cannot read must not end the listening.
-    private suspend fun dispatch(scope: CoroutineScope, client: GatewayClient, event: GatewayFrame.Event) {
+    /**
+     * One event to the screen of its turn, readable or not: a frame the phone cannot read must not end the
+     * listening. Of the router's ([listening]) nothing an event makes it throw ends it either: the failure is logged
+     * by its class, and the rows read at the turn's end are the truth about what was missed.
+     */
+    private suspend fun dispatch(scope: CoroutineScope, client: GatewayClient, event: GatewayFrame.Event, listening: Boolean) {
         try {
             routeEvent(scope, client, event)
         } catch (malformed: SerializationException) {
             // one frame the phone cannot read must not end the listening for the chat (M2.0)
             android.util.Log.w(TAG, "watch: event not read: ${event.frame.params.type}: ${malformed.javaClass.simpleName}")
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            if (!listening) throw failure
+            android.util.Log.w(TAG, "watch: event not routed: ${event.frame.params.type}: ${failure.javaClass.simpleName}")
         }
     }
 
@@ -779,13 +861,18 @@ internal class GatewayChatPort(
                 logTurn()
                 val done = event.payloadAs(MessageCompletePayload.serializer())
                 val error = done.error
-                if (error != null && ownRunning) {
-                    turnChannel?.close(IOException(error))
-                } else {
-                    // another device's turn that failed ends here too: its rows, read next, say what went wrong
-                    out?.send(TypedChatUpdate.Complete)
+                when {
+                    // the phone's own turn that failed: the send's flow ends with the failure, a prompt of its own steered
+                    // into it with it. Nothing goes to that channel after the close.
+                    error != null && ownRunning -> turnChannel?.close(IOException(error))
+                    // the phone's own turn, a steered prompt or not: the channel is out's, and one end is for both
+                    ownRunning -> turnChannel?.send(TypedChatUpdate.Complete)
+                    else -> {
+                        // another device's turn that failed ends here too: its rows, read next, say what went wrong
+                        out?.send(TypedChatUpdate.Complete)
+                        if (ownFollowsRunning) turnChannel?.send(TypedChatUpdate.Complete)
+                    }
                 }
-                if (ownFollowsRunning) turnChannel?.send(TypedChatUpdate.Complete)
                 if (ownRunning) ownQueuedPrompt = null
                 // a start always comes before its complete: a flag still set here names a turn that ran unseen
                 ownStartsNext = false
@@ -795,7 +882,7 @@ internal class GatewayChatPort(
                 runningTurnId = null
                 positionStream(null)
                 // another device's turn ended: its rows are the truth about what it said
-                if (!lastTurnOwn && watchChannel != null) scope.launch { refreshRows(client) }
+                if (!lastTurnOwn && watchChannel != null) scope.launchQuietly { refreshRows(client) }
             }
             // Hermes' background review summary: it follows the reply, so the listening goes on after Complete
             GatewayEvents.REVIEW_SUMMARY ->
@@ -826,7 +913,9 @@ internal class GatewayChatPort(
     private suspend fun routePrompt(prompt: AgentPrompt) {
         when (prompt) {
             is AgentPrompt.Approval -> {
-                approvals[prompt.srqId] = prompt
+                // said once while it is open, by whatever lists it (the event, the replay, the rows): twice would
+                // show a card that is answered already
+                if (approvals.putIfAbsent(prompt.srqId, prompt) != null) return
                 target()?.send(
                     TypedChatUpdate.ApprovalAsked(
                         TurnApproval(
@@ -840,7 +929,8 @@ internal class GatewayChatPort(
                 )
             }
             is AgentPrompt.Clarify -> {
-                questions[prompt.srqId] = prompt
+                // a set of questions stays open across its answers: said again, it would start over at the first
+                if (questions.putIfAbsent(prompt.srqId, prompt) != null) return
                 val only = prompt.params.questions.singleOrNull()
                 if (only == null) {
                     // a set (Hermes asks 1-5): the first question opens the card; each answer locks it and the
@@ -861,11 +951,11 @@ internal class GatewayChatPort(
                 }
             }
             is AgentPrompt.Secret -> {
-                secrets[prompt.srqId] = prompt
+                if (secrets.putIfAbsent(prompt.srqId, prompt) != null) return
                 target()?.send(TypedChatUpdate.SecretAsked(TurnSecret(prompt.srqId, TurnSecretKind.Secret, prompt.params.prompt)))
             }
             is AgentPrompt.Sudo -> {
-                secrets[prompt.srqId] = prompt
+                if (secrets.putIfAbsent(prompt.srqId, prompt) != null) return
                 target()?.send(TypedChatUpdate.SecretAsked(TurnSecret(prompt.srqId, TurnSecretKind.Sudo, prompt.params.command)))
             }
             else -> Unit
@@ -1824,7 +1914,9 @@ internal class GatewayChatPort(
 
     override fun answer(requestId: String, answer: TurnApprovalAnswer): Boolean {
         val prompt = approvals[requestId] ?: return false
-        val client = clients.value ?: return false
+        // not connected: the answer could not leave the phone. It is not taken, and the card stays as it was (to
+        // take it and hear it unsent would show the answer and take it back with no word to the user).
+        val client = onlineNow() ?: return false
         val choice = when (answer) {
             TurnApprovalAnswer.Once -> ApprovalChoice.ONCE
             TurnApprovalAnswer.Session -> ApprovalChoice.SESSION

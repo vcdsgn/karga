@@ -16,6 +16,7 @@ import com.karga.android.contract.generated.ConfigGetResult
 import com.karga.android.contract.generated.GatewayEventParams
 import com.karga.android.contract.generated.GatewayEvents
 import com.karga.android.contract.generated.GatewayReadyPayload
+import com.karga.android.contract.generated.OpenRequestEntry
 import com.karga.android.contract.generated.PingResult
 import com.karga.android.contract.generated.AttachedImageResult
 import com.karga.android.contract.generated.PromptSubmitResult
@@ -879,7 +880,9 @@ class GatewayClient(
         // X1-B: the seed request is the one call whose answer V is waiting for, and a
         // response frame cannot overtake a replayed one — so it goes out as soon as
         // the socket is up rather than behind capabilities' round trip.
-        return Gateway.decodeSessionResume(rpc(id, Gateway.sessionResume(id, params), sendEarly = true))
+        val resumed = Gateway.decodeSessionResume(rpc(id, Gateway.sessionResume(id, params), sendEarly = true))
+        rememberOpenRequests(resumed.openRequests)
+        return resumed
     }
 
     suspend fun sessionMostRecent(): SessionMostRecentResult {
@@ -1164,12 +1167,27 @@ class GatewayClient(
         watermarks.setSeq(sessionId, result.latestSeq)
         replayVerdicts[sessionId] =
             ReplayVerdict(sessionId, count = result.count.toInt(), truncated = result.truncated, latestSeq = result.latestSeq)
-        result.openRequests.forEach { open ->
-            val prompt = AgentPrompt.decode(open.id, open.method, open.params)
-            openPromptMap[open.id] = prompt
+        rememberOpenRequests(result.openRequests)
+        _resync.emit(ResyncSignal.Replayed(sessionId, result.count.toInt(), result.truncated))
+    }
+
+    /**
+     * The requests the server lists as still open for a session, in an event replay or in a resume's answer (M2.0):
+     * remembered as open and said on [prompts]. A chat the phone opens cold, or joins while a turn runs, then
+     * shows the card asked in it. One the phone cannot read is skipped, as an unreadable replayed event is.
+     */
+    private fun rememberOpenRequests(open: List<OpenRequestEntry>?) {
+        open.orEmpty().forEach { entry ->
+            val prompt = try {
+                AgentPrompt.decode(entry.id, entry.method, entry.params)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (unreadable: Exception) {
+                null
+            } ?: return@forEach
+            openPromptMap[entry.id] = prompt
             _prompts.tryEmit(prompt)
         }
-        _resync.emit(ResyncSignal.Replayed(sessionId, result.count.toInt(), result.truncated))
     }
 
     /** The parked frames go out in arrival order, each with room from the outbound guard (link stability). */

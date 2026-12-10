@@ -34,10 +34,11 @@ internal fun resumedTurns(
     } else {
         TypedChatTurn(prompt = prompt, reply = inflight.assistant, status = TypedChatTurn.Status.Sending, turnId = turnId)
     }
-    // a prompt in the queue has not started: it waits, whatever its row says
+    // a prompt in the queue has not started: it waits, whatever its row says. Its row is the transcript's last when the
+    // server filed it already (waiting); otherwise it is a turn of its own, whatever earlier turns asked ("yes", "go on")
     if (waiting != null) {
         turns += waiting.copy(status = TypedChatTurn.Status.Sending)
-    } else if (queued != null && turns.none { it.prompt == queued }) {
+    } else if (queued != null) {
         turns += TypedChatTurn(prompt = queued)
     }
     return turns

@@ -76,4 +76,19 @@ class ResumedTurnsTest {
         assertEquals(listOf("From the Mac", "Phone prompt"), turns.map { it.prompt })
         assertEquals(null, turns[1].turnId)
     }
+
+    /** S4 (the review of M2.0): "yes", "continue" and "go on" repeat in real chats; a queued one was hidden when any earlier turn asked the same. */
+    @Test
+    fun `a queued prompt an earlier turn asked too still waits`() {
+        val turns = resumedTurns(
+            resumed(
+                row("user", "yes"), row("assistant", "Done"), row("user", "From the Mac"),
+                inflight = InflightTurn(user = "From the Mac", assistant = "Working"), queued = QueuedPrompt(user = "yes"),
+            ),
+            "t6",
+        )
+        assertEquals(listOf("yes", "From the Mac", "yes"), turns.map { it.prompt })
+        assertEquals("the queue has no turn yet", null, turns[2].turnId)
+        assertEquals(TypedChatTurn.Status.Sending, turns[2].status)
+    }
 }

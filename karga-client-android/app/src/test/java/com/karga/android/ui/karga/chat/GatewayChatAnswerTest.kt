@@ -169,4 +169,29 @@ class GatewayChatAnswerTest {
         assertEquals(TypedChatUpdate.AnswerRefused("srq-42"), watched.last())
         assertTrue(h.port.answer("srq-42", TurnApprovalAnswer.Deny))
     }
+
+    /** The review's nit: an answer that could not leave the phone was taken, the card showed it, and reopened silently. It is not taken. */
+    @Test
+    fun `an answer that cannot leave the phone is not taken`() = wired { h ->
+        h.sessions.save(SessionStore.OwnSession(storedSessionId = "stored-1", runtimeSessionId = "rt-1"))
+        val watched = mutableListOf<TypedChatUpdate>()
+        backgroundScope.launch { h.port.watch().collect { watched += it } }
+        settle()
+        h.answerLatest("session.resume", resumed(running = false, "user" to "Hi", "assistant" to "Hello"))
+        settle()
+        h.transport.frame(start("rt-1", 40, "t7"))
+        settle()
+        h.answerLatest("session.resume", resumed(running = true, "user" to "Hi", "assistant" to "Hello", "user" to "From the Mac", inflightUser = "From the Mac"))
+        settle()
+        h.transport.frame(approvalAsked("srq-50", "apr-50"))
+        settle()
+        assertEquals(TypedChatUpdate.ApprovalAsked(TurnApproval("srq-50", "rm -rf build", "Deletes the build folder", allowSession = true, allowAlways = false)), watched.last())
+
+        // the socket drops; the phone is not connected when the card is answered
+        h.transport.close(1000, "gone")
+        settle()
+        assertFalse(h.port.answer("srq-50", TurnApprovalAnswer.Once))
+        assertEquals("nothing is sent", 0, h.frames("approval.respond").size)
+        assertEquals("and the card hears nothing: it stays as it was", TypedChatUpdate.ApprovalAsked(TurnApproval("srq-50", "rm -rf build", "Deletes the build folder", allowSession = true, allowAlways = false)), watched.last())
+    }
 }

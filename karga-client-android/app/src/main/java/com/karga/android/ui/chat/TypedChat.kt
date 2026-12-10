@@ -687,11 +687,13 @@ internal data class TypedChatState(
 
     fun apply(update: TypedChatUpdate): TypedChatState {
         if (update is TypedChatUpdate.TurnStarted) return turnStarted(update)
-        // a review summary arrives after the reply has completed, so it stays on the turn it followed: the last one
-        // that is not waiting (behind another device's running turn the phone's own prompt may still be queued)
+        // a review summary stays on the turn it followed: the one that runs, writing still (it can arrive before the
+        // reply's complete); else the last one that is not a prompt waiting to start (behind another device's turn
+        // the phone's own may be queued)
         if (update is TypedChatUpdate.ReviewNotice) {
-            val settled = turns.indexOfLast { it.status != TypedChatTurn.Status.Sending }
-            return onTurn(if (settled < 0) turns.lastIndex else settled) { copy(notices = notices + update.text) }
+            val writing = turns.indexOfLast { it.turnId != null && it.turnId == runningTurnId }
+            val followed = if (writing >= 0) writing else turns.indexOfLast { it.status != TypedChatTurn.Status.Sending }.let { if (it < 0) turns.lastIndex else it }
+            return onTurn(followed) { copy(notices = notices + update.text) }
         }
         if (update is TypedChatUpdate.Withdrawn) return updateRunning {
             copy(

@@ -301,4 +301,29 @@ class TypedChatForeignTurnTest {
         assertEquals("the turn has its row", listOf("Hi", "Desert sentences"), controller.state.value.turns.map { it.prompt })
     }
 
+
+    /** S5 (the review of M2.0): a review summary stays on the turn it followed, the running one; not on the turn before it, nor on the prompt waiting behind it. */
+    @Test
+    fun `a review notice stays on the turn it followed, not on the prompt waiting behind it`() = runTest {
+        val controller = open()
+        resyncs.emit(ChatResync(listOf(done("Hi", "Hello")), running = false, askedAt = System.nanoTime()))
+        runCurrent()
+        // another device's turn runs; the phone's own prompt waits behind it
+        resyncs.emit(
+            ChatResync(
+                listOf(done("Hi", "Hello"), running("From the Mac", "Working", "t13"), TypedChatTurn("Phone prompt", "", TypedChatTurn.Status.Sending)),
+                running = true, askedAt = System.nanoTime(), runningPrompt = "From the Mac", queuedPrompt = "Phone prompt",
+            ),
+        )
+        runCurrent()
+        assertEquals("t13", controller.state.value.runningTurnId)
+
+        // the summary arrives before the turn's complete: it belongs to the turn still writing
+        watched.emit(TypedChatUpdate.ReviewNotice("Checked twice."))
+        runCurrent()
+        val turns = controller.state.value.turns
+        assertEquals(listOf("Checked twice."), turns[1].notices)
+        assertTrue(turns[0].notices.isEmpty())
+        assertTrue(turns[2].notices.isEmpty())
+    }
 }
