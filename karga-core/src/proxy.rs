@@ -1059,12 +1059,16 @@ pub fn router_with_push(
 
 /// Liveness, the Hermes profile this server serves (K68) so a phone can name it: the pairing
 /// contract carries none. `connections` lists the live sessions' counters while they run (BRIEF
-/// "Link stability"): the `metrics` frame counters move only when a session ends.
+/// "Link stability"): the `metrics` frame counters move only when a session ends. `hermes` is what
+/// the last socket of this server's own learned of the gateway (`wire.rs`): its wire, whether it
+/// still answers as this Karga was written against, and the profile's model. `ok` stays true when it
+/// does not: this server is alive either way, and what cannot talk to Hermes is said there.
 async fn health(State(state): State<Arc<AppState>>) -> impl IntoResponse {
     Json(serde_json::json!({
         "ok": true,
         "service": "karga-core",
         "profile": state.cfg.profile,
+        "hermes": state.wire.report(),
         "metrics": state.metrics.snapshot(),
         "connections": state.live_conns.json(),
     }))

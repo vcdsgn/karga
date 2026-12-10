@@ -133,7 +133,7 @@ async fn live_a_paired_phone_talks_to_a_hermes_behind_a_session_authority() {
     };
     let keys = cfg.device_keys().expect("device keys parse");
     let wire = crate::wire::Shared::load(&dir);
-    let _probe = wire.models.clone().keep_fresh(cfg.upstream_url());
+    let _watch = wire.clone().watch(cfg.upstream_url());
     let metrics = Arc::new(crate::metrics::Metrics::default());
     let hub = crate::fcm::PushHub::production(&cfg.push, metrics.clone()).expect("push hub");
     let (tx, _rx) = tokio::sync::watch::channel(false);
@@ -185,6 +185,19 @@ async fn live_a_paired_phone_talks_to_a_hermes_behind_a_session_authority() {
         return;
     }
     eprintln!("gateway.ready: session_authority = true (the canonical wire)");
+    // And what the socket of this server's own learned of it is on /health.
+    let until = tokio::time::Instant::now() + std::time::Duration::from_secs(20);
+    let health = loop {
+        let resp = http_get(side.addr, "/health").await;
+        let v: Frame = serde_json::from_str(&resp.body).expect("health");
+        if !v["hermes"].is_null() || tokio::time::Instant::now() > until {
+            break v;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    };
+    assert_eq!(health["hermes"]["wire"], "canonical", "{health}");
+    assert_eq!(health["hermes"]["conformance"], "ok", "{health}");
+    eprintln!("/health hermes: wire=canonical conformance=ok");
 
     // 2. The chat's model, read the way the app reads it: answered on this side of the wire.
     let until = tokio::time::Instant::now() + std::time::Duration::from_secs(20);

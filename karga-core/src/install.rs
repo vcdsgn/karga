@@ -216,6 +216,82 @@ fn health_ok(addr: SocketAddr) -> bool {
     String::from_utf8_lossy(&head[..n]).contains(" 200")
 }
 
+/// The body of `GET /health` on `addr`, as JSON; None when nothing answers or it is not JSON.
+fn health_json(addr: SocketAddr) -> Option<serde_json::Value> {
+    let mut stream = TcpStream::connect_timeout(&addr, Duration::from_secs(2)).ok()?;
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+    let _ = stream.write_all(b"GET /health HTTP/1.0\r\nHost: karga\r\n\r\n");
+    let mut raw = Vec::new();
+    use std::io::Read;
+    stream.read_to_end(&mut raw).ok()?;
+    let text = String::from_utf8_lossy(&raw);
+    let body = text
+        .split_once("\r\n\r\n")
+        .map(|(_, body)| body)
+        .unwrap_or_default();
+    serde_json::from_str(body).ok()
+}
+
+/// The Hermes this layout's dashboard serves, asked on a socket of this binary's own (`wire.rs`): what a
+/// `karga` about to swap Karga's services for itself can know before anything is swapped. None when the
+/// dashboard is not running, or carries no token yet.
+fn ask_hermes(layout: &Layout) -> Option<crate::wire::Learned> {
+    let token = dashboard_token(&layout.env_file()).ok()?;
+    let upstream = format!("ws://127.0.0.1:{}/api/ws?token={token}", dashboard_port());
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .ok()?
+        .block_on(crate::wire::ask(&upstream))
+        .ok()
+}
+
+/// Whether a restart may go ahead once this binary asked the Hermes that is running. One answer stops it:
+/// the gateway answers, but not as this Karga was written against. A restart would put this binary in place
+/// of the one that runs; when that one still talks to the gateway, the services then keep it. A gateway
+/// that does not answer at all (Hermes stopped, or still starting) is no reason to hold a restart: chat
+/// needs Hermes running either way.
+fn restart_gate(learned: Option<&crate::wire::Learned>) -> Result<()> {
+    match learned.map(|learned| &learned.conformance) {
+        Some(crate::wire::Conformance::Broken(detail)) => bail!(
+            "This karga cannot talk to the Hermes that is running: {detail}. A restart would not make a phone's \
+             chat work, so nothing was restarted and the services keep running as they were. Update Karga \
+             (karga update), or fix Hermes, then try again. See: karga doctor"
+        ),
+        _ => Ok(()),
+    }
+}
+
+/// What the server on `addr` learned of Hermes, for one line to a person: waits for its first answer.
+fn hermes_line(addr: SocketAddr) -> Option<String> {
+    let deadline = Instant::now() + Duration::from_secs(12);
+    while Instant::now() < deadline {
+        match health_json(addr).and_then(|health| health.get("hermes").cloned()) {
+            Some(hermes) if !hermes.is_null() => return Some(hermes_summary(&hermes)),
+            _ => {}
+        }
+        std::thread::sleep(Duration::from_millis(500));
+    }
+    None
+}
+
+/// `/health`'s `hermes` in words a person can act on (`wire::Report`).
+fn hermes_summary(hermes: &serde_json::Value) -> String {
+    let wire = hermes["wire"].as_str().unwrap_or("unknown");
+    let conformance = hermes["conformance"].as_str().unwrap_or("unknown");
+    let detail = hermes["detail"]
+        .as_str()
+        .map(|detail| format!(": {detail}"))
+        .unwrap_or_default();
+    match conformance {
+        "ok" => format!("Hermes, as this server sees it: wire {wire}, conformance ok."),
+        "broken" => format!(
+            "THIS KARGA CANNOT TALK TO THIS HERMES (wire {wire}, broken{detail}): a phone's chat will not work until Karga is updated."
+        ),
+        _ => format!("Hermes, as this server sees it: wire {wire}, conformance {conformance}{detail}."),
+    }
+}
+
 fn wait_until(timeout: Duration, mut ready: impl FnMut() -> bool) -> bool {
     let deadline = Instant::now() + timeout;
     while Instant::now() < deadline {
@@ -878,6 +954,8 @@ pub fn restart() -> Result<()> {
     if !units.contains(&SERVER_UNIT) {
         bail!("Karga is not installed as a service here. Run karga setup first.");
     }
+    // Before anything is swapped: this binary asks the Hermes that is running whether it can talk to it.
+    restart_gate(ask_hermes(&layout).as_ref())?;
     println!("Restarting {}…", units.iter().map(|u| u.trim_end_matches(".service")).collect::<Vec<_>>().join(", "));
     let mut args = vec!["restart"];
     args.extend(units.iter().copied());
@@ -887,6 +965,9 @@ pub fn restart() -> Result<()> {
         bail!("karga-core did not answer on {addr} after the restart; see: journalctl --user -u {SERVER_UNIT}");
     }
     println!("Karga is running again on {addr}.");
+    if let Some(line) = hermes_line(addr) {
+        println!("{line}");
+    }
     Ok(())
 }
 
@@ -1018,6 +1099,9 @@ pub fn after_setup(pair: PairChoice) -> Result<()> {
         .context("karga-core is not installed next to karga. Install it, then run karga setup again.")?;
     let profile = committed_profile()?;
     let bind = reachable_address()?;
+    // Before the services are swapped for the programs on disk: if a dashboard is running, this binary asks
+    // its Hermes whether it can talk to it. On a first install nothing answers yet, and that is fine.
+    restart_gate(ask_hermes(&layout).as_ref())?;
     println!("Installing the Hermes dashboard and the Karga server, then starting them…");
     install(&layout, &hermes, &server, bind, &profile)?;
     let addr = configured_address(&layout.config_file())?;
@@ -1151,6 +1235,12 @@ pub fn run_identity() -> Result<()> {
         .spawn()
         .with_context(|| format!("starting {}", server.display()))?;
     println!("This identity's Karga server is on {addr}. Ctrl-C stops both.");
+    // On its own thread: the server and the dashboard are watched without a pause.
+    std::thread::spawn(move || {
+        if let Some(line) = hermes_line(addr) {
+            println!("{line}");
+        }
+    });
     loop {
         if let Some(status) = server.try_wait()? {
             let _ = stop(&mut dashboard);
@@ -1346,6 +1436,61 @@ mod tests {
     fn scratch(tag: &str) -> PathBuf {
         let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
         std::env::temp_dir().join(format!("karga-install-{tag}-{}-{nanos}", std::process::id()))
+    }
+
+    #[test]
+    fn a_restart_is_held_only_when_this_karga_cannot_talk_to_the_running_hermes() {
+        use crate::wire::{Conformance, Dialect, Learned};
+        let learned = |conformance| Learned {
+            dialect: Dialect::Canonical,
+            conformance,
+            model: None,
+        };
+        let held = restart_gate(Some(&learned(Conformance::Broken(
+            "prompt.submit: taken for a chat that does not exist".into(),
+        ))))
+        .unwrap_err()
+        .to_string();
+        assert!(
+            held.contains("cannot talk to the Hermes that is running: prompt.submit: taken"),
+            "{held}"
+        );
+        assert!(held.contains("nothing was restarted"), "{held}");
+        assert!(held.contains("karga doctor"), "{held}");
+        assert!(restart_gate(Some(&learned(Conformance::Ok))).is_ok());
+        assert!(
+            restart_gate(Some(&learned(Conformance::Drifted(
+                "approval.respond: invalid_params (recorded: not_found)".into()
+            ))))
+            .is_ok(),
+            "a wording that differs is no reason to hold a restart"
+        );
+        assert!(
+            restart_gate(None).is_ok(),
+            "a gateway that does not answer is no reason either"
+        );
+    }
+
+    #[test]
+    fn the_hermes_line_says_what_health_carries() {
+        assert_eq!(
+            hermes_summary(&serde_json::json!({"wire":"canonical","conformance":"ok"})),
+            "Hermes, as this server sees it: wire canonical, conformance ok."
+        );
+        assert!(
+            hermes_summary(&serde_json::json!({
+                "wire":"canonical","conformance":"broken","detail":"model.options: refused, -32601 unknown method"
+            }))
+            .contains("CANNOT TALK TO THIS HERMES (wire canonical, broken: model.options: refused, -32601 unknown method)"),
+            "{}",
+            hermes_summary(&serde_json::json!({"wire":"canonical","conformance":"broken","detail":"model.options: refused, -32601 unknown method"}))
+        );
+        assert_eq!(
+            hermes_summary(
+                &serde_json::json!({"wire":"legacy","conformance":"drifted","detail":"x"})
+            ),
+            "Hermes, as this server sees it: wire legacy, conformance drifted: x."
+        );
     }
 
     #[test]

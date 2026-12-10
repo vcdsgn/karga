@@ -10,7 +10,7 @@ use std::{
     path::PathBuf,
 };
 
-const HELP: &str = "karga — Hermes companion server\n\nUsage:\n  karga setup [--no-color] [--ascii]\n  karga setup dictation         turn dictation on, off, or change how it works\n  karga setup notifications     choose Instant, Time-based or Off\n  karga pair                    pair another phone (code first, then its name)\n  karga devices                 list paired phones\n  karga unpair <name>           remove a paired phone (type its name to confirm)\n  karga restart                 restart Karga's services (never Hermes's gateway)\n  karga update                  move to the newest release, rebuild, update and restart Karga\n  karga update --edge           follow the branch's tip instead (development)\n  karga run                      (KARGA_HOME only) start a development identity's dashboard and server\n  karga setup --preview [--scenario NAME] [--no-color] [--ascii]\n  karga setup --sandbox DIRECTORY [--scenario NAME] [--no-color] [--ascii]\n  karga --help\n  karga --version\n\nPreview is read-only. Sandbox saves private settings/drafts only beneath\nan explicit absolute directory; use a disposable directory for testing.\nBoth use fixture profiles, never contact endpoints or change profiles/services.\n\nkarga setup [--no-color] [--ascii]\n  Reads your running Hermes (it never starts or stops it), lists its real\n  profiles and saves private Karga settings. After you confirm, it installs and starts the Karga services.\nScenarios: ready, hermes-missing, hermes-stopped, hermes-auth, hermes-old,\n           tailscale-offline, key-upload\n\nA development identity (K67) is a second Karga with its own settings, data, keys and\nports: run commands with KARGA_HOME=<folder>. karga setup then installs nothing, and\nkarga run starts its dashboard and server in the foreground (Ctrl-C stops both).\n\nThe karga-core executable is the bridge itself; systemd starts it.\n";
+const HELP: &str = "karga — Hermes companion server\n\nUsage:\n  karga setup [--no-color] [--ascii]\n  karga setup dictation         turn dictation on, off, or change how it works\n  karga setup notifications     choose Instant, Time-based or Off\n  karga pair                    pair another phone (code first, then its name)\n  karga devices                 list paired phones\n  karga unpair <name>           remove a paired phone (type its name to confirm)\n  karga doctor                   what Karga can see of Hermes, and whether a phone's chat can work\n  karga restart                 restart Karga's services (never Hermes's gateway)\n  karga update                  move to the newest release, rebuild, update and restart Karga\n  karga update --edge           follow the branch's tip instead (development)\n  karga run                      (KARGA_HOME only) start a development identity's dashboard and server\n  karga setup --preview [--scenario NAME] [--no-color] [--ascii]\n  karga setup --sandbox DIRECTORY [--scenario NAME] [--no-color] [--ascii]\n  karga --help\n  karga --version\n\nPreview is read-only. Sandbox saves private settings/drafts only beneath\nan explicit absolute directory; use a disposable directory for testing.\nBoth use fixture profiles, never contact endpoints or change profiles/services.\n\nkarga setup [--no-color] [--ascii]\n  Reads your running Hermes (it never starts or stops it), lists its real\n  profiles and saves private Karga settings. After you confirm, it installs and starts the Karga services.\nScenarios: ready, hermes-missing, hermes-stopped, hermes-auth, hermes-old,\n           tailscale-offline, key-upload\n\nA development identity (K67) is a second Karga with its own settings, data, keys and\nports: run commands with KARGA_HOME=<folder>. karga setup then installs nothing, and\nkarga run starts its dashboard and server in the foreground (Ctrl-C stops both).\n\nThe karga-core executable is the bridge itself; systemd starts it.\n";
 #[derive(Debug, PartialEq, Eq)]
 enum Command {
     Help,
@@ -21,6 +21,8 @@ enum Command {
     Devices,
     /// Restart Karga's own services.
     Restart,
+    /// What Karga can see of Hermes, and whether a phone's chat can work.
+    Doctor,
     /// Fetch the newest release, rebuild and install, then hand over to the new karga ([Command::UpdateFinish]).
     Update,
     /// The same, following the branch's tip: [crate::update::Channel::Edge].
@@ -60,6 +62,7 @@ fn parse(args: &[String]) -> Result<Command> {
     match args {
         [cmd] if cmd.as_str() == "devices" => return Ok(Command::Devices),
         [cmd] if cmd.as_str() == "restart" => return Ok(Command::Restart),
+        [cmd] if cmd.as_str() == "doctor" => return Ok(Command::Doctor),
         [cmd] if cmd.as_str() == "run" => return Ok(Command::Run),
         [cmd] if cmd.as_str() == "update" => return Ok(Command::Update),
         [cmd, flag] if cmd.as_str() == "update" && flag.as_str() == crate::update::FINISH_FLAG => {
@@ -157,6 +160,7 @@ pub fn run(args: Vec<String>) -> Result<()> {
             crate::cli::print_devices(&config)?;
         }
         Command::Restart => crate::install::restart()?,
+        Command::Doctor => crate::doctor::run()?,
         Command::Run => crate::install::run_identity()?,
         Command::Update => crate::update::update(crate::update::Channel::Release)?,
         Command::UpdateEdge => crate::update::update(crate::update::Channel::Edge)?,
@@ -298,6 +302,8 @@ mod tests {
     fn restart_takes_no_arguments() {
         assert_eq!(parse(&args(&["restart"])).unwrap(), Command::Restart);
         assert!(parse(&args(&["restart", "hermes-gateway"])).is_err());
+        assert_eq!(parse(&args(&["doctor"])).unwrap(), Command::Doctor);
+        assert!(HELP.contains("karga doctor"));
         assert!(HELP.contains("karga restart"));
     }
     #[test]

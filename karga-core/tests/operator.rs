@@ -174,6 +174,49 @@ fn run_is_for_a_second_identity_and_needs_its_settings() {
 }
 
 #[test]
+fn doctor_runs_without_a_gateway_and_says_what_it_saw_without_secrets() {
+    // A second identity whose dashboard's socket nobody listens on (the discard port): the report is
+    // made all the same, names no token and no URL, and is not a failure — there was nothing to judge.
+    let identity = folder("doctor");
+    let home = folder("doctor-home");
+    let dir = identity.join(".config/karga");
+    std::fs::create_dir_all(&dir).unwrap();
+    let token = "a-token-that-must-not-be-printed";
+    std::fs::write(
+        dir.join("karga.toml"),
+        format!(
+            "bind = \"127.0.0.1:8914\"\nupstream = \"ws://127.0.0.1:9/api/ws\"\nprofile = \"doctor-check\"\ndashboard_token = \"{token}\"\n"
+        ),
+    )
+    .unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_karga"))
+        .args(["doctor"])
+        .stdin(Stdio::null())
+        .env_remove("KARGA_CONFIG")
+        .env_remove("HERMES_HOME")
+        .env_remove("KARGA_DASHBOARD_TOKEN")
+        .env("HOME", &home)
+        .env("KARGA_HOME", &identity)
+        .output()
+        .unwrap();
+    let said = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(out.status.success(), "{said}");
+    assert!(said.contains("profile: doctor-check; paired phones: 0"), "{said}");
+    assert!(said.contains("nothing listens on the dashboard's socket"), "{said}");
+    assert!(
+        said.contains("verdict: cannot say whether a phone's chat works: the gateway did not answer."),
+        "{said}"
+    );
+    assert!(!said.contains(token), "the token is never said: {said}");
+    assert!(!said.contains("ws://"), "nor the socket's URL: {said}");
+    assert!(!said.contains("karga-doctor-home"), "nor a path: {said}");
+}
+
+#[test]
 fn restart_and_update_refuse_under_a_second_identity() {
     let identity = folder("guards");
     let home = folder("guards-home");

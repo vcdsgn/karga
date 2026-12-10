@@ -22,6 +22,14 @@
 //! and a chat opened through the gateway is stored as a plain local chat — nothing says Karga opened it — so
 //! the word `karga` is put back where the app and the observer read it ([`Chats`]). Everything else passes as it
 //! came: `session.resume`, `prompt.submit`, the events, attachments, `clarify.lock`.
+//!
+//! The translation leans on what that Hermes answered, so it is checked rather than trusted: [`Shared::watch`]
+//! asks, on a socket of karga-core's own at the start and every five minutes, for a chat that cannot exist, and
+//! compares the verdicts with the ones recorded here ([`CALLS`]). A call that must be refused and is taken, or
+//! one that must be served and is not, means this Karga cannot talk to that Hermes: said once in the log, kept
+//! on `/health`, and `karga setup`, `karga update` and `karga restart` ask the same before they swap the
+//! services. A refusal in other words is noted, and nothing more. It cannot prove a chat works: only a real
+//! turn can.
 use futures_util::{Sink, SinkExt, Stream, StreamExt};
 use serde_json::{json, Map, Value};
 use std::collections::VecDeque;
@@ -50,11 +58,14 @@ pub enum Verdict {
     Answer(String),
 }
 
-/// What every part that speaks of Hermes shares: the chats Karga opened, and the profile's model.
+/// What every part that speaks of Hermes shares: the chats Karga opened, the profile's model, and what the last
+/// socket of karga-core's own learned of the gateway.
 #[derive(Clone)]
 pub struct Shared {
     pub chats: Arc<Chats>,
     pub models: Arc<Models>,
+    /// What the last socket of karga-core's own learned of Hermes.
+    report: Arc<RwLock<Option<Report>>>,
 }
 
 impl Shared {
@@ -63,6 +74,7 @@ impl Shared {
         Self {
             chats: Chats::load(config_dir),
             models: Models::new(),
+            report: Arc::new(RwLock::new(None)),
         }
     }
 
@@ -75,6 +87,7 @@ impl Shared {
                 chats: Mutex::new(VecDeque::new()),
             }),
             models: Models::new(),
+            report: Arc::new(RwLock::new(None)),
         }
     }
 }
@@ -156,7 +169,7 @@ fn is_id(id: &str) -> bool {
 
 /// What `model.options` last reported for this server's profile (`model`, `provider`, `providers`): what an
 /// older gateway answered to `config.get {key: "provider"}`, and what the app reads the chat's model from.
-/// Kept fresh on a socket of karga-core's own ([`Models::keep_fresh`]); until then, whatever a phone's own
+/// Kept fresh by [`Shared::watch`], a socket of karga-core's own; until then, whatever a phone's own
 /// `model.options` or `session.info` reported through this server fills it.
 #[derive(Default)]
 pub struct Models(RwLock<Option<Value>>);
@@ -190,113 +203,425 @@ impl Models {
             Some(json!({"model": model, "provider": provider, "providers": providers}));
     }
 
-    /// Ask `model.options` on a socket of karga-core's own now and then, for as long as the daemon runs.
-    /// The same dial as the proxy's upstream leg (tokened URL); a failure retries at a growing delay.
-    pub fn keep_fresh(self: &Arc<Self>, upstream: String) -> Option<tokio::task::JoinHandle<()>> {
-        let models = Arc::downgrade(self);
+    fn lock(&self) -> RwLockReadGuard<'_, Option<Value>> {
+        self.0.read().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+// ── What a socket of karga-core's own learned of Hermes ─────────────────────
+
+/// Which Hermes answers, whether it still answers as this Karga was written against, and the profile's model.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Learned {
+    pub dialect: Dialect,
+    pub conformance: Conformance,
+    pub model: Option<Value>,
+}
+
+/// Whether the gateway answered the calls Karga leans on with the answers it was written against.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Conformance {
+    /// Every call got it.
+    Ok,
+    /// A refusal came with another wording than the one recorded: worth a look, nothing to act on.
+    Drifted(String),
+    /// A call that must be refused was taken, or one that must be served was not: this Karga cannot talk
+    /// to that Hermes, and no restart will make it able to.
+    Broken(String),
+}
+
+/// The same for `/health`, `karga doctor` and the log: method names and verdicts, no frame content.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct Report {
+    /// `canonical` (1.0.0 and later) or `legacy`.
+    pub wire: &'static str,
+    /// `ok`, `drifted` or `broken`.
+    pub conformance: &'static str,
+    /// The call that was answered otherwise, and how.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+    /// What `model.options` reported (`model`, `provider`, `providers`).
+    pub model: Option<Value>,
+}
+
+impl Learned {
+    /// `ok` when every call got its answer, `drifted`, or `broken`.
+    pub fn verdict(&self) -> &'static str {
+        match self.conformance {
+            Conformance::Ok => "ok",
+            Conformance::Drifted(_) => "drifted",
+            Conformance::Broken(_) => "broken",
+        }
+    }
+
+    pub fn report(&self) -> Report {
+        Report {
+            wire: match self.dialect {
+                Dialect::Legacy => "legacy",
+                Dialect::Canonical => "canonical",
+            },
+            conformance: self.verdict(),
+            detail: match &self.conformance {
+                Conformance::Ok => None,
+                Conformance::Drifted(detail) | Conformance::Broken(detail) => Some(detail.clone()),
+            },
+            model: self.model.clone(),
+        }
+    }
+}
+
+impl Shared {
+    /// What the last socket of karga-core's own learned of Hermes; None until there was one.
+    pub fn report(&self) -> Option<Report> {
+        self.report
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    /// Keep watch on the Hermes this server talks to, for as long as the daemon runs: [`Shared::ask`] on a
+    /// socket of karga-core's own at the start, every [`WATCH_INTERVAL`], and again after a failure. The
+    /// same dial as the proxy's upstream leg (tokened URL).
+    pub fn watch(self, upstream: String) -> Option<tokio::task::JoinHandle<()>> {
         if upstream.is_empty() {
             return None;
         }
         Some(tokio::spawn(async move {
             let mut backoff = BACKOFF_START;
             loop {
-                let fresh = match tokio_tungstenite::connect_async_with_config(
-                    upstream.as_str(),
-                    Some(tokio_tungstenite::tungstenite::protocol::WebSocketConfig {
-                        max_message_size: Some(crate::proxy::MAX_MESSAGE_BYTES),
-                        ..Default::default()
-                    }),
-                    true,
-                )
-                .await
-                {
-                    Ok((ws, _)) => {
-                        let (sink, stream) = ws.split();
-                        match ask_models((stream, sink)).await {
-                            Some(report) => {
-                                if let Some(models) = models.upgrade() {
-                                    models.learn(&report);
-                                }
-                                true
-                            }
-                            None => {
-                                tracing::warn!(
-                                    "model.options: no answer on a socket of this server's own"
-                                );
-                                false
-                            }
-                        }
+                // A gateway that answered at all is not hammered for it; only a dial that failed is.
+                let answered = match ask(&upstream).await {
+                    Ok(learned) => {
+                        self.note(&learned);
+                        true
                     }
-                    // The token travels in the URL: the error's kind only, never its text.
-                    Err(e) => {
-                        tracing::warn!(
-                            kind = crate::proxy::upstream_err_kind(&e),
-                            "model.options: connect failed"
-                        );
+                    Err(Silent::Unreachable(kind)) => {
+                        // The token travels in the URL: the error's kind only, never its text.
+                        tracing::warn!(kind, "Hermes probe: connect failed");
                         false
                     }
+                    Err(silent @ (Silent::NotAGateway | Silent::NoHello)) => {
+                        tracing::warn!(?silent, "Hermes probe: the dashboard's socket is not a gateway's, or says nothing");
+                        true
+                    }
                 };
-                if fresh {
+                if answered {
                     backoff = BACKOFF_START;
                 }
-                tokio::time::sleep(if fresh { MODELS_INTERVAL } else { backoff }).await;
+                tokio::time::sleep(if answered { WATCH_INTERVAL } else { backoff }).await;
                 backoff = (backoff * 2).min(BACKOFF_CAP);
             }
         }))
     }
 
-    fn lock(&self) -> RwLockReadGuard<'_, Option<Value>> {
-        self.0.read().unwrap_or_else(PoisonError::into_inner)
+    /// Take what a probe learned, and say when it changed: a Hermes this Karga cannot talk to is said once,
+    /// as a warning, not on every probe.
+    pub(crate) fn note(&self, learned: &Learned) {
+        let report = learned.report();
+        let previous = self.report();
+        let changed = previous
+            .as_ref()
+            .map(|previous| (previous.conformance, previous.detail.clone()))
+            != Some((report.conformance, report.detail.clone()));
+        if let Some(model) = &learned.model {
+            self.models.learn(model);
+        }
+        *self.report.write().unwrap_or_else(PoisonError::into_inner) = Some(report);
+        if !changed {
+            return;
+        }
+        match &learned.conformance {
+            Conformance::Ok => tracing::info!(
+                wire = learned.report().wire,
+                "Hermes answers as this Karga was written against"
+            ),
+            Conformance::Drifted(detail) => {
+                tracing::warn!(detail, "Hermes answers one call differently than recorded; chat should work")
+            }
+            Conformance::Broken(detail) => tracing::error!(
+                detail,
+                "this Karga cannot talk to this Hermes: a phone's chat will not work until Karga is updated"
+            ),
+        }
     }
+}
+
+/// An upstream connect failure in words a person can act on: never the error's text (the token travels in
+/// the URL). The proxy's category, and for an I/O error its kind: `connection refused`.
+fn unreachable_kind(e: &tokio_tungstenite::tungstenite::Error) -> String {
+    match e {
+        tokio_tungstenite::tungstenite::Error::Io(io) => io.kind().to_string(),
+        other => crate::proxy::upstream_err_kind(other).to_owned(),
+    }
+}
+
+/// Why a probe could say nothing of Hermes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Silent {
+    /// The dial failed; the error's kind (`proxy::upstream_err_kind`), never its text: the token is in the URL.
+    Unreachable(String),
+    /// The socket's first frame was not a gateway's `gateway.ready`.
+    NotAGateway,
+    /// The socket opened and said nothing before the deadline, or closed first.
+    NoHello,
+}
+
+/// Ask once, on a socket of karga-core's own: for the daemon's watch, `karga doctor` and the check before
+/// a restart.
+pub async fn ask(upstream: &str) -> Result<Learned, Silent> {
+    let (ws, _) = tokio_tungstenite::connect_async_with_config(
+        upstream,
+        Some(tokio_tungstenite::tungstenite::protocol::WebSocketConfig {
+            max_message_size: Some(crate::proxy::MAX_MESSAGE_BYTES),
+            ..Default::default()
+        }),
+        true,
+    )
+    .await
+    .map_err(|e| Silent::Unreachable(unreachable_kind(&e)))?;
+    let (sink, stream) = ws.split();
+    probe((stream, sink)).await
 }
 
 const BACKOFF_START: Duration = Duration::from_secs(1);
 const BACKOFF_CAP: Duration = Duration::from_secs(60);
-/// Often enough to follow a model changed elsewhere; a short-lived socket each time.
-const MODELS_INTERVAL: Duration = Duration::from_secs(300);
-/// `gateway.ready` and then the answer, each within this.
-const MODELS_DEADLINE: Duration = Duration::from_secs(10);
+/// Often enough to follow a model changed elsewhere and to notice a Hermes that changed under Karga; a
+/// short-lived socket each time.
+const WATCH_INTERVAL: Duration = Duration::from_secs(300);
+/// `gateway.ready` and then each answer, within this.
+const PROBE_DEADLINE: Duration = Duration::from_secs(10);
 
-/// The one request: what the app asks for its model picker, with no chat named.
-const MODELS_ASK: &str = r#"{"jsonrpc":"2.0","id":1,"method":"model.options","params":{}}"#;
+/// A chat id in Hermes 1.0.0's shape that cannot exist: every call of the check names it, so nothing the
+/// gateway does with such a call can change anything.
+const NO_CHAT: &str = "local-0000000000000000000000000000000000000000000000000000000000000000";
 
-/// On a fresh upstream socket: wait for `gateway.ready`, ask `model.options`, return its result. None when
-/// the socket is not a gateway's, or stays silent past the deadline. Generic over stream/sink so it is
-/// unit-testable without a socket.
-async fn ask_models<S, K, E, KE>((mut src, mut sink): (S, K)) -> Option<Value>
+/// What a call of the check must come back with.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Expected {
+    /// A result: the gateway serves the call.
+    Taken,
+    /// An error with this message, as recorded.
+    RefusedAs(&'static str),
+    /// Not asked on that wire.
+    Skip,
+}
+
+/// One call of the check: what it sends, and what each wire answered when this was written.
+struct Call {
+    method: &'static str,
+    params: fn() -> Value,
+    legacy: Expected,
+    canonical: Expected,
+}
+
+/// The calls, and what Hermes answered when this was written. `canonical` was observed on 1.0.0 (`2e0157dd`)
+/// in a throwaway home. `legacy` is Karga's own contract, the one the clients speak: there the check only
+/// makes sure the gateway still serves the two calls every chat begins with — no refusal is asserted on a
+/// wire that was not observed for this.
+///
+/// On the canonical wire each refusal pins something the translation leans on: `session.resume` naming a
+/// chat that does not exist is `not_found`; `prompt.submit` for it is refused before anything is admitted;
+/// `session.interrupt` takes a generation without a `stale_generation`; and `approval.respond` in the
+/// four-key shape is understood (`not_found`: the chat is missing, not the shape — any other key set is
+/// `invalid_params`).
+const CALLS: [Call; 6] = [
+    Call {
+        method: "model.options",
+        params: || json!({}),
+        legacy: Expected::Taken,
+        canonical: Expected::Taken,
+    },
+    Call {
+        method: "config.get",
+        params: || json!({"key": "reasoning"}),
+        legacy: Expected::Taken,
+        canonical: Expected::Taken,
+    },
+    Call {
+        method: "session.resume",
+        params: || json!({"session_id": NO_CHAT}),
+        legacy: Expected::Skip,
+        canonical: Expected::RefusedAs("not_found"),
+    },
+    Call {
+        method: "prompt.submit",
+        params: || json!({"session_id": NO_CHAT, "text": ""}),
+        legacy: Expected::Skip,
+        canonical: Expected::RefusedAs("permission_denied"),
+    },
+    Call {
+        method: "session.interrupt",
+        params: || json!({"session_id": NO_CHAT, "execution_generation": 0}),
+        legacy: Expected::Skip,
+        canonical: Expected::RefusedAs("not_found"),
+    },
+    Call {
+        method: "approval.respond",
+        params: || json!({"session_id": NO_CHAT, "execution_generation": 0, "prompt_id": NO_CHAT, "choice": "once"}),
+        legacy: Expected::Skip,
+        canonical: Expected::RefusedAs("not_found"),
+    },
+];
+
+/// On a fresh upstream socket: read `gateway.ready`, make the calls of the check, read `model.options`.
+/// [`Silent`] when the socket is not a gateway's, or its first frame stays away. Generic over stream/sink
+/// so it is unit-testable without a socket.
+///
+/// The check proves the gateway answers the calls the translation leans on with the verdicts it leaned on
+/// when this was written. It cannot prove that a phone's chat works: only a real turn can.
+async fn probe<S, K, E, KE>((mut src, mut sink): (S, K)) -> Result<Learned, Silent>
 where
     S: Stream<Item = Result<Message, E>> + Unpin,
     K: Sink<Message, Error = KE> + Unpin,
 {
-    let first = tokio::time::timeout(MODELS_DEADLINE, src.next())
-        .await
-        .ok()??
-        .ok()?;
-    let Message::Text(text) = first else {
-        return None;
+    let first = match tokio::time::timeout(PROBE_DEADLINE, src.next()).await {
+        Ok(Some(Ok(message))) => message,
+        _ => return Err(Silent::NoHello),
     };
-    if !parse(&text).is_some_and(|frame| is_event(&frame, "gateway.ready")) {
-        return None;
+    let Message::Text(text) = first else {
+        return Err(Silent::NotAGateway);
+    };
+    let Some(frame) = parse(&text) else {
+        return Err(Silent::NotAGateway);
+    };
+    if !is_event(&frame, "gateway.ready") {
+        return Err(Silent::NotAGateway);
     }
-    sink.send(Message::Text(MODELS_ASK.to_owned())).await.ok()?;
+    let dialect = if frame
+        .pointer("/params/payload/session_authority")
+        .and_then(Value::as_bool)
+        == Some(true)
+    {
+        Dialect::Canonical
+    } else {
+        Dialect::Legacy
+    };
+    let mut learned = Learned {
+        dialect,
+        conformance: Conformance::Ok,
+        model: None,
+    };
+    for (at, call) in CALLS.iter().enumerate() {
+        let expected = match dialect {
+            Dialect::Legacy => call.legacy,
+            Dialect::Canonical => call.canonical,
+        };
+        if expected == Expected::Skip {
+            continue;
+        }
+        let id = at as u64 + 2;
+        let request =
+            json!({"jsonrpc": "2.0", "id": id, "method": call.method, "params": (call.params)()});
+        if sink.send(Message::Text(request.to_string())).await.is_err() {
+            return Err(Silent::NoHello);
+        }
+        let Some(reply) = reply_to(&mut src, id).await else {
+            learned.conformance = Conformance::Broken(format!("{}: no answer", call.method));
+            break;
+        };
+        let outcome = Outcome::of(&reply);
+        let verdict = match (expected, &outcome) {
+            (Expected::Taken, Outcome::Taken(_)) => Conformance::Ok,
+            (Expected::Taken, Outcome::Refused(code, message)) => Conformance::Broken(format!(
+                "{}: refused, {} {}",
+                call.method,
+                code.map(|code| code.to_string()).unwrap_or_default(),
+                message
+            )),
+            (Expected::RefusedAs(recorded), Outcome::Refused(_, message))
+                if message == recorded =>
+            {
+                Conformance::Ok
+            }
+            (Expected::RefusedAs(recorded), Outcome::Refused(_, message)) => Conformance::Drifted(
+                format!("{}: {} (recorded: {})", call.method, message, recorded),
+            ),
+            (_, Outcome::Taken(_)) => Conformance::Broken(format!(
+                "{}: taken for a chat that does not exist",
+                call.method
+            )),
+            (Expected::Skip, _) => unreachable!("skipped before the call was made"),
+        };
+        if let Outcome::Taken(result) = &outcome {
+            // Served: that is all the check asks of it. An empty model is the profile's business, not a
+            // verdict on the gateway — and it is kept all the same, so the app's read of the chat's model is
+            // answered on this side of the wire rather than sent to a gateway that refuses it.
+            if call.method == "model.options"
+                && str_of(result, "model").is_some()
+                && str_of(result, "provider").is_some()
+            {
+                learned.model = Some(result.clone());
+            }
+        }
+        match (&learned.conformance, verdict) {
+            (_, Conformance::Ok) => {}
+            (Conformance::Ok, other) => learned.conformance = other,
+            (Conformance::Drifted(_), Conformance::Broken(detail)) => {
+                learned.conformance = Conformance::Broken(detail)
+            }
+            _ => {}
+        }
+        if matches!(learned.conformance, Conformance::Broken(_)) {
+            break;
+        }
+    }
+    Ok(learned)
+}
+
+/// The reply to a call: a result, or an error's code and message.
+enum Outcome {
+    Taken(Value),
+    Refused(Option<i64>, String),
+}
+
+impl Outcome {
+    fn of(reply: &Value) -> Self {
+        match reply.get("error").filter(|error| error.is_object()) {
+            Some(error) => Outcome::Refused(
+                error.get("code").and_then(Value::as_i64),
+                error
+                    .get("message")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned(),
+            ),
+            None => Outcome::Taken(reply.get("result").cloned().unwrap_or(Value::Null)),
+        }
+    }
+}
+
+/// Frames until the reply to `id` (events come and go); None at the deadline or the socket's end.
+async fn reply_to<S, E>(src: &mut S, id: u64) -> Option<Value>
+where
+    S: Stream<Item = Result<Message, E>> + Unpin,
+{
     loop {
-        let next = tokio::time::timeout(MODELS_DEADLINE, src.next())
+        let next = tokio::time::timeout(PROBE_DEADLINE, src.next())
             .await
             .ok()??
             .ok()?;
         match next {
             Message::Text(text) => {
                 let Some(frame) = parse(&text) else { continue };
-                if frame.get("id").and_then(Value::as_i64) != Some(1) {
-                    continue; // an event that came first
+                if frame.get("id").and_then(Value::as_u64) == Some(id)
+                    && frame.get("method").is_none()
+                {
+                    return Some(frame);
                 }
-                let result = frame.get("result")?;
-                return (str_of(result, "model").is_some() && str_of(result, "provider").is_some())
-                    .then(|| result.clone());
             }
             Message::Close(_) => return None,
             _ => {}
         }
+    }
+}
+
+/// The model and its provider as a person reads them, when `model.options` named both.
+pub fn model_name(report: &Value) -> Option<String> {
+    match (str_of(report, "model"), str_of(report, "provider")) {
+        (Some(model), Some(provider)) if !model.is_empty() && !provider.is_empty() => {
+            Some(format!("{model} ({provider})"))
+        }
+        _ => None,
     }
 }
 
@@ -1193,48 +1518,286 @@ mod tests {
         }
     }
 
-    #[tokio::test(start_paused = true)]
-    async fn model_options_is_asked_on_a_socket_of_karga_cores_own() {
-        fn gateway(frames: Vec<String>) -> impl Stream<Item = Result<Message, std::io::Error>> {
-            futures_util::stream::iter(frames.into_iter().map(|text| Ok(Message::Text(text))))
+    /// A gateway's answers, scripted: one text frame per entry, in order.
+    fn gateway(frames: Vec<String>) -> impl Stream<Item = Result<Message, std::io::Error>> {
+        futures_util::stream::iter(frames.into_iter().map(|text| Ok(Message::Text(text))))
+    }
+
+    fn reply(id: u64, result: Value) -> String {
+        json!({"jsonrpc": "2.0", "id": id, "result": result}).to_string()
+    }
+
+    fn refusal(id: u64, code: i64, message: &str) -> String {
+        json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message, "data": {"reason": message}}})
+            .to_string()
+    }
+
+    /// Hermes 1.0.0's answers to the check, in the order the calls are made (ids 2 to 7), with an event
+    /// in between for good measure.
+    fn canonical_answers() -> Vec<String> {
+        vec![
+            READY_CANONICAL.to_owned(),
+            reply(
+                2,
+                json!({"model":"example-model","provider":"example-provider","providers":["example-provider"]}),
+            ),
+            event("sessions.changed", json!({})),
+            reply(3, json!({"value":"medium","display":"Medium"})),
+            refusal(4, 4001, "not_found"),
+            refusal(5, 4001, "permission_denied"),
+            refusal(6, 4001, "not_found"),
+            refusal(7, 4001, "not_found"),
+        ]
+    }
+
+    fn sent_text(message: &Message) -> String {
+        match message {
+            Message::Text(text) => text.as_str().to_owned(),
+            other => panic!("expected a text frame, got {other:?}"),
         }
-        let ready = READY_CANONICAL;
-        let delta = r#"{"jsonrpc":"2.0","method":"event","params":{"type":"message.delta","payload":{"text":"x"}}}"#;
-        let answer = r#"{"jsonrpc":"2.0","id":1,"result":{"model":"example-model","provider":"example-provider","providers":["example-provider"]}}"#;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_check_reads_a_canonical_gateway_as_it_was_recorded() {
         let sent = Collect::default();
-        let report = ask_models((
-            gateway(vec![ready.to_owned(), delta.to_owned(), answer.to_owned()]),
-            sent.clone(),
+        let learned = probe((gateway(canonical_answers()), sent.clone()))
+            .await
+            .expect("a gateway");
+        assert_eq!(learned.dialect, Dialect::Canonical);
+        assert_eq!(learned.conformance, Conformance::Ok);
+        assert_eq!(learned.verdict(), "ok");
+        assert_eq!(
+            learned.model.as_ref().and_then(|m| m["model"].as_str()),
+            Some("example-model")
+        );
+        assert_eq!(
+            learned.report(),
+            Report {
+                wire: "canonical",
+                conformance: "ok",
+                detail: None,
+                model: Some(
+                    json!({"model":"example-model","provider":"example-provider","providers":["example-provider"]})
+                ),
+            }
+        );
+        // Six calls, each for a chat that does not exist; the approval answer has exactly the four keys.
+        let asked: Vec<Value> = sent
+            .0
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|message| serde_json::from_str(&sent_text(message)).unwrap())
+            .collect();
+        let methods: Vec<&str> = asked
+            .iter()
+            .map(|frame| frame["method"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            methods,
+            [
+                "model.options",
+                "config.get",
+                "session.resume",
+                "prompt.submit",
+                "session.interrupt",
+                "approval.respond"
+            ]
+        );
+        assert_eq!(
+            asked[5]["params"],
+            json!({"session_id": NO_CHAT, "execution_generation": 0, "prompt_id": NO_CHAT, "choice": "once"})
+        );
+        assert!(asked[2..]
+            .iter()
+            .all(|frame| frame["params"]["session_id"] == NO_CHAT));
+        assert_eq!(asked[3]["params"]["text"], "");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_taken_call_for_a_chat_that_does_not_exist_is_broken_and_stops_the_check() {
+        let mut frames = canonical_answers();
+        frames[5] = reply(5, json!({"admission_id": "a1", "status": "queued"})); // prompt.submit, taken
+        let sent = Collect::default();
+        let learned = probe((gateway(frames), sent.clone())).await.unwrap();
+        assert_eq!(
+            learned.conformance,
+            Conformance::Broken("prompt.submit: taken for a chat that does not exist".into())
+        );
+        assert_eq!(learned.verdict(), "broken");
+        assert_eq!(
+            sent.0.lock().unwrap().len(),
+            4,
+            "nothing is asked after a broken call"
+        );
+        assert_eq!(
+            learned.report().detail.as_deref(),
+            Some("prompt.submit: taken for a chat that does not exist")
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_call_that_must_be_served_and_is_not_is_broken() {
+        let mut frames = canonical_answers();
+        frames[1] = refusal(2, -32601, "unknown method: model.options");
+        let learned = probe((gateway(frames), Collect::default())).await.unwrap();
+        assert_eq!(
+            learned.conformance,
+            Conformance::Broken(
+                "model.options: refused, -32601 unknown method: model.options".into()
+            )
+        );
+        assert!(learned.model.is_none());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn another_refusal_wording_is_drifted_not_broken() {
+        let mut frames = canonical_answers();
+        frames[7] = refusal(7, 4001, "invalid_params"); // approval.respond: the shape, not the chat, refused
+        let sent = Collect::default();
+        let learned = probe((gateway(frames), sent.clone())).await.unwrap();
+        assert_eq!(
+            learned.conformance,
+            Conformance::Drifted("approval.respond: invalid_params (recorded: not_found)".into())
+        );
+        assert_eq!(learned.verdict(), "drifted");
+        assert_eq!(
+            sent.0.lock().unwrap().len(),
+            6,
+            "the check goes on after a drift"
+        );
+        assert_eq!(learned.report().wire, "canonical");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_gateway_that_stays_silent_is_broken() {
+        let learned = probe((
+            gateway(vec![READY_CANONICAL.to_owned()]),
+            Collect::default(),
         ))
         .await
         .unwrap();
-        assert_eq!(report["model"], "example-model");
-        assert_eq!(report["provider"], "example-provider");
-        {
-            let asked = sent.0.lock().unwrap();
-            assert_eq!(asked.len(), 1, "one request on the socket");
-            assert!(matches!(&asked[0], Message::Text(text) if text.as_str() == MODELS_ASK));
-        }
-        // Not answered before the deadline, or not a gateway's socket at all: nothing.
-        let report = ask_models((gateway(vec![ready.to_owned()]), Collect::default())).await;
-        assert!(report.is_none(), "silent past the deadline");
-        let report = ask_models((
-            gateway(vec![delta.to_owned(), answer.to_owned()]),
-            Collect::default(),
-        ))
-        .await;
-        assert!(report.is_none(), "not a gateway's socket");
-        let report = ask_models((
-            gateway(vec![
-                ready.to_owned(),
-                r#"{"jsonrpc":"2.0","id":1,"result":{"model":"m"}}"#.to_owned(),
-            ]),
-            Collect::default(),
-        ))
-        .await;
+        assert_eq!(
+            learned.conformance,
+            Conformance::Broken("model.options: no answer".into())
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn on_a_legacy_gateway_only_the_two_calls_every_chat_begins_with_are_made() {
+        let frames = vec![
+            READY_LEGACY.to_owned(),
+            reply(2, json!({"model":"m","provider":"p","providers":[]})),
+            reply(3, json!({"value":"medium","display":"Medium"})),
+        ];
+        let sent = Collect::default();
+        let learned = probe((gateway(frames), sent.clone())).await.unwrap();
+        assert_eq!(learned.dialect, Dialect::Legacy);
+        assert_eq!(learned.conformance, Conformance::Ok);
+        let asked = sent.0.lock().unwrap();
+        let methods: Vec<String> = asked
+            .iter()
+            .map(|message| {
+                serde_json::from_str::<Value>(&sent_text(message)).unwrap()["method"]
+                    .as_str()
+                    .unwrap()
+                    .to_owned()
+            })
+            .collect();
+        assert_eq!(methods, ["model.options", "config.get"]);
+        drop(asked);
+        // And a gateway that stopped serving one of them is not one Karga can talk to either.
+        let frames = vec![
+            READY_LEGACY.to_owned(),
+            refusal(2, -32601, "unknown method"),
+            reply(3, json!({"value":"medium"})),
+        ];
+        let learned = probe((gateway(frames), Collect::default())).await.unwrap();
+        assert_eq!(
+            learned.conformance,
+            Conformance::Broken("model.options: refused, -32601 unknown method".into())
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_socket_that_is_not_a_gateway_s_says_so() {
+        let frames = vec![event("message.delta", json!({"text": "x"}))];
+        assert_eq!(
+            probe((gateway(frames), Collect::default())).await,
+            Err(Silent::NotAGateway)
+        );
+        assert_eq!(
+            probe((gateway(vec![]), Collect::default())).await,
+            Err(Silent::NoHello)
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn model_options_served_without_a_model_is_ok_and_kept() {
+        // A profile with no model set is the profile's business, not a verdict on the gateway; and the
+        // answer is kept, so the app's model read is still answered here.
+        let mut frames = canonical_answers();
+        frames[1] = reply(2, json!({"model": "", "provider": "", "providers": []}));
+        let learned = probe((gateway(frames), Collect::default())).await.unwrap();
+        assert_eq!(learned.conformance, Conformance::Ok);
+        assert_eq!(
+            learned.model,
+            Some(json!({"model": "", "provider": "", "providers": []}))
+        );
+        assert_eq!(
+            model_name(learned.model.as_ref().unwrap()),
+            None,
+            "and a person reads it as none set"
+        );
+    }
+
+    #[test]
+    fn what_a_probe_learned_is_kept_for_health_and_doctor() {
+        let shared = Shared::in_memory();
         assert!(
-            report.is_none(),
-            "an answer without a provider is not a report"
+            shared.report().is_none(),
+            "nothing until a socket of this server's own asked"
+        );
+        let learned = Learned {
+            dialect: Dialect::Canonical,
+            conformance: Conformance::Broken(
+                "prompt.submit: taken for a chat that does not exist".into(),
+            ),
+            model: None,
+        };
+        shared.note(&learned);
+        assert_eq!(shared.report().unwrap().conformance, "broken");
+        assert_eq!(
+            shared.report().unwrap().detail.as_deref(),
+            Some("prompt.submit: taken for a chat that does not exist")
+        );
+        assert_eq!(
+            shared.models.get(),
+            None,
+            "no model came back: the app's read is not answered from nothing"
+        );
+        let learned = Learned {
+            dialect: Dialect::Canonical,
+            conformance: Conformance::Ok,
+            model: Some(json!({"model":"m","provider":"p","providers":["p"]})),
+        };
+        shared.note(&learned);
+        assert_eq!(shared.report().unwrap().conformance, "ok");
+        assert_eq!(
+            shared.models.get(),
+            Some(json!({"model":"m","provider":"p","providers":["p"]})),
+            "what the app reads the chat's model from"
+        );
+        let learned = Learned {
+            dialect: Dialect::Canonical,
+            conformance: Conformance::Broken("model.options: no answer".into()),
+            model: None,
+        };
+        shared.note(&learned);
+        assert_eq!(
+            shared.models.get(),
+            Some(json!({"model":"m","provider":"p","providers":["p"]})),
+            "a later probe without a model keeps the last one"
         );
     }
 

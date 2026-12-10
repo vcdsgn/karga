@@ -264,6 +264,10 @@ async fn health_is_unauthenticated_and_complete() {
             "/health missing metric {key}"
         );
     }
+    // The gateway as the last socket of this server's own learned of it (`wire.rs`): named from the
+    // start, and nothing until one asked.
+    assert!(v.get("hermes").is_some(), "/health names the Hermes it talks to");
+    assert!(v["hermes"].is_null(), "no socket of this server's own has asked yet: {}", v["hermes"]);
 }
 
 #[tokio::test]

@@ -71,7 +71,7 @@ async fn serve() -> Result<()> {
     // probe see the same chats Karga opened and the same profile model.
     let wire = crate::wire::Shared::load(config_file.parent().unwrap_or(std::path::Path::new(".")));
     let _observer = observer::spawn(cfg.clone(), push_hub.clone(), live.clone(), metrics.clone(), wire.clone());
-    let _models = wire.models.clone().keep_fresh(cfg.upstream_url());
+    let _watch = wire.clone().watch(cfg.upstream_url());
 
     let app = proxy::router_with_push(
         cfg.clone(),
