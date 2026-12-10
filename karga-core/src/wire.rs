@@ -3,9 +3,10 @@
 //! Karga's installed clients speak the gateway Karga was built against (Hermes up to 0.23.4): JSON-RPC 2.0 on
 //! the dashboard's socket. Hermes 1.0.0 put each chat behind a session authority (`gateway/session_*.py`), and
 //! its gateway refuses several frames those clients send — by hand-written checks, not by a changed contract:
-//! every answer still decodes (of its declared models, 75 share a name with the clients' generated ones and no
-//! required field is missing); only requests are refused. So the place to keep up is here, in karga-core, and
-//! an installed app needs no update: the phone keeps speaking Karga's contract, karga-core speaks Hermes'.
+//! every declared answer model still matches the clients' (75 share a name with the clients' generated ones and
+//! no required field is missing), and by that contract only requests are refused. What the declared contract
+//! does not say is below, in both directions. So the place to keep up is here, in karga-core, and an installed
+//! app needs no update: the phone keeps speaking Karga's contract, karga-core speaks Hermes'.
 //!
 //! The first frame of an upstream socket says which Hermes answers: from 1.0.0 on, `gateway.ready` carries
 //! `session_authority: true` (the canonical wire). Up to 0.23.4 it does not, and every frame is forwarded as it
@@ -22,6 +23,17 @@
 //! and a chat opened through the gateway is stored as a plain local chat — nothing says Karga opened it — so
 //! the word `karga` is put back where the app and the observer read it ([`Chats`]). Everything else passes as it
 //! came: `session.resume`, `prompt.submit`, the events, attachments, `clarify.lock`.
+//!
+//! Back to the phone, one difference is in no declared model. A chat's live information (`info`, in the answers
+//! to `session.create` and `session.resume`) carries `title: null` until Hermes has written a title, where the
+//! apps' generated models say a title is a string that is never null. The Android app then fails to read the
+//! answer to `session.create` and ends the send before its prompt goes out — seen on a real turn, after every
+//! frame of it had passed the check below. So a null title is sent as `""`, the default those models were
+//! generated with ([`untitled`]). And `prompt.submit`'s answer is put in the words the apps were cut from:
+//! Hermes 1.0.0 admits every prompt as `queued` and starts it when the chat is free, where `streaming` said
+//! "the turn that starts next is this prompt's" — the only answer by which the app reads the turn as its own
+//! and ends with it. A prompt admitted to a chat Hermes last said was idle is answered `streaming`; behind a
+//! running turn it stays `queued` ([`Wire::starts_next`]).
 //!
 //! The translation leans on what that Hermes answered, so it is checked rather than trusted: [`Shared::watch`]
 //! asks, on a socket of karga-core's own at the start and every five minutes, for a chat that cannot exist, and
@@ -684,6 +696,8 @@ pub struct Wire {
     asked: Bounded<Asked>,
     /// Session id → the execution generation last seen for it: a reply, an event, or a refusal's data.
     generations: Bounded<i64>,
+    /// Session id → whether Hermes last said the chat runs a turn.
+    running: Bounded<bool>,
     /// A question the backend asked (an approval, a clarify): its id → the chat, and the chat's generation
     /// when it was asked.
     prompts: Bounded<(String, i64)>,
@@ -696,6 +710,7 @@ impl Wire {
             shared,
             asked: Bounded::new(MAX_ASKED),
             generations: Bounded::new(MAX_SESSIONS),
+            running: Bounded::new(MAX_SESSIONS),
             prompts: Bounded::new(MAX_PROMPTS),
         }
     }
@@ -842,8 +857,8 @@ impl Wire {
         if self.dialect == Some(Dialect::Legacy) {
             return text;
         }
-        // Canonical. An event matters for a generation, a question, the model (while none is known);
-        // a reply or a question is read whole.
+        // Canonical. An event matters for a generation, a question, the model (while none is known), or whether
+        // its chat runs a turn; a reply or a question is read whole.
         let model_wanted = self.shared.models.get().is_none();
         let needles = [
             "execution_generation",
@@ -851,12 +866,7 @@ impl Wire {
             "request_id",
             "session.info",
         ];
-        let relevant = |needle: &str| needle != "session.info" || model_wanted;
-        if text.starts_with(EVENT_PREFIX)
-            && !needles
-                .iter()
-                .any(|needle| relevant(needle) && text.contains(needle))
-        {
+        if text.starts_with(EVENT_PREFIX) && !needles.iter().any(|needle| text.contains(needle)) {
             return text;
         }
         let Some(mut frame) = parse(&text) else {
@@ -889,6 +899,7 @@ impl Wire {
                 .unwrap_or(-1);
             self.prompts.insert(&question, (session, generation));
         }
+        self.note_running(&frame);
         if model_wanted {
             let report = frame
                 .pointer("/result")
@@ -912,6 +923,8 @@ impl Wire {
                 result.insert("resolved".to_owned(), json!(resolved));
                 changed = true;
             }
+            changed |= Self::readable(asked.as_ref(), result);
+            changed |= self.starts_next(asked.as_ref(), result);
             changed |= say_karga(result, &self.shared.chats);
             if let Some(Value::Array(rows)) = result.get_mut("sessions") {
                 for row in rows.iter_mut().filter_map(Value::as_object_mut) {
@@ -924,6 +937,73 @@ impl Wire {
         } else {
             text
         }
+    }
+
+    /// Whether a chat runs a turn, as Hermes last said of it: in the answer to `session.create` or
+    /// `session.resume`, and in each `session.info` that carries a verdict. Events that only show a turn say
+    /// nothing here; the verdict does.
+    fn note_running(&mut self, frame: &Value) {
+        let mut note = |body: &Value| {
+            let Some(running) = body.get("running").and_then(Value::as_bool) else {
+                return;
+            };
+            for key in ["session_id", "stored_session_id"] {
+                if let Some(chat) = body.get(key).and_then(Value::as_str) {
+                    self.running.insert(chat, running);
+                }
+            }
+        };
+        if let Some(result) = frame.get("result") {
+            note(result);
+        } else if is_event(frame, "session.info") {
+            if let Some(payload) = frame.pointer("/params/payload") {
+                note(payload);
+            }
+        }
+    }
+
+    /// What `prompt.submit`'s answer says of the prompt, in the words the apps were cut from (the module's doc
+    /// says why). A chat whose state Hermes has not said of here is left as it came.
+    fn starts_next(&self, asked: Option<&Asked>, result: &mut Map<String, Value>) -> bool {
+        let Some(asked) = asked.filter(|asked| asked.method == "prompt.submit") else {
+            return false;
+        };
+        let idle = || {
+            asked
+                .session
+                .as_deref()
+                .and_then(|chat| self.running.get(chat))
+                .copied()
+                == Some(false)
+        };
+        let starts = match result.get("status").and_then(Value::as_str) {
+            // A word the apps cannot read: the claim began before the answer went out.
+            Some("started") => true,
+            Some("queued") => idle(),
+            _ => return false,
+        };
+        if !starts {
+            return false;
+        }
+        result.insert("status".to_owned(), json!("streaming"));
+        true
+    }
+
+    /// What an answer carries that the phone cannot read as it comes; the module's doc says which, and why.
+    fn readable(asked: Option<&Asked>, result: &mut Map<String, Value>) -> bool {
+        let Some(asked) = asked else {
+            return false;
+        };
+        if !matches!(
+            asked.method.as_str(),
+            "session.create" | "session.resume" | "session.most_recent"
+        ) {
+            return false;
+        }
+        result
+            .get_mut("info")
+            .and_then(Value::as_object_mut)
+            .map_or(false, untitled)
     }
 
     /// Chats Karga opened: the answer to a `session.create` sent through here, a row Hermes still marks `karga`.
@@ -1056,6 +1136,18 @@ fn questions_in(frame: &Value, session: &Option<String>) -> Vec<(String, String,
 }
 
 /// For a chat Karga opened, the word the app and the observer read a chat by. True when it was not there yet.
+/// A chat's title before Hermes has written one: `null` on the canonical wire, absent on the wire the installed
+/// apps were cut from. Their models say it is a string that is never null, and the null ends a send before its
+/// prompt goes out. `""` is the default those models were generated with.
+fn untitled(info: &mut Map<String, Value>) -> bool {
+    if info.get("title") == Some(&Value::Null) {
+        info.insert("title".to_owned(), Value::String(String::new()));
+        true
+    } else {
+        false
+    }
+}
+
 fn say_karga(row: &mut Map<String, Value>, chats: &Chats) -> bool {
     let opened_here = ["session_id", "id"]
         .iter()
@@ -1200,8 +1292,116 @@ mod tests {
         assert_eq!(out["params"], json!({"request_id": "r1"}));
     }
 
+    #[test]
+    fn a_chat_without_a_title_yet_comes_to_the_phone_with_an_empty_one() {
+        let mut wire = canonical();
+        wire.on_phone_frame(
+            json!({"jsonrpc":"2.0","id":7,"method":"session.create","params":{"source":"karga"}})
+                .to_string(),
+        );
+        // The shape of a real answer, with made-up values: a null title, a null that may be one.
+        let reply = json!({"jsonrpc":"2.0","id":7,"result":{"session_id":CHAT,"stored_session_id":STORED,"message_count":0,"messages":[],"running":false,"info":{"title":null,"model":"m","provider":"p","project":null}}});
+        let out: Value = serde_json::from_str(&wire.on_hermes_frame(reply.to_string())).unwrap();
+        assert_eq!(out["result"]["info"]["title"], "");
+        assert_eq!(out["result"]["info"]["project"], Value::Null);
+        assert_eq!(out["result"]["info"]["model"], "m");
+        assert_eq!(out["result"]["session_id"], CHAT);
+        assert_eq!(out["result"]["messages"], json!([]));
+    }
+
+    #[test]
+    fn a_title_that_exists_is_left_alone_and_so_is_a_null_outside_a_chats_live_info() {
+        let mut wire = canonical();
+        wire.on_phone_frame(
+            json!({"jsonrpc":"2.0","id":1,"method":"session.resume","params":{"session_id":CHAT,"source":"karga"}}).to_string(),
+        );
+        let reply =
+            json!({"jsonrpc":"2.0","id":1,"result":{"session_id":CHAT,"info":{"title":"Notes"}}})
+                .to_string();
+        assert_eq!(wire.on_hermes_frame(reply.clone()), reply);
+        wire.on_phone_frame(
+            json!({"jsonrpc":"2.0","id":2,"method":"session.list","params":{"include_hidden":true}}).to_string(),
+        );
+        let other = json!({"jsonrpc":"2.0","id":2,"result":{"sessions":[{"id":CHAT,"title":null}],"info":{"title":null}}}).to_string();
+        assert_eq!(wire.on_hermes_frame(other.clone()), other);
+    }
+
     /// A fresh directory under the system temp dir, removed when it goes out of scope.
     struct TempDir(std::path::PathBuf);
+
+    #[test]
+    fn a_prompt_admitted_to_an_idle_chat_is_answered_as_the_turn_that_starts_next() {
+        let mut wire = canonical();
+        let ask = |wire: &mut Wire, id: i64, method: &str, params: Value| {
+            wire.on_phone_frame(
+                json!({"jsonrpc":"2.0","id":id,"method":method,"params":params}).to_string(),
+            );
+        };
+        // A new chat: Hermes says it runs nothing.
+        ask(&mut wire, 7, "session.create", json!({"source": "karga"}));
+        wire.on_hermes_frame(
+            json!({"jsonrpc":"2.0","id":7,"result":{"session_id":CHAT,"stored_session_id":STORED,"running":false,"info":{"title":null}}}).to_string(),
+        );
+        ask(
+            &mut wire,
+            8,
+            "prompt.submit",
+            json!({"session_id": CHAT, "text": "hi"}),
+        );
+        let out: Value = serde_json::from_str(&wire.on_hermes_frame(
+            json!({"jsonrpc":"2.0","id":8,"result":{"admission_id":"a1","status":"queued","outcome":null,"execution_generation":null,"sequence":3}}).to_string(),
+        )).unwrap();
+        assert_eq!(out["result"]["status"], "streaming");
+        // Everything else in the answer is as it came.
+        assert_eq!(out["result"]["admission_id"], "a1");
+        assert_eq!(out["result"]["sequence"], 3);
+        assert_eq!(out["result"]["execution_generation"], Value::Null);
+    }
+
+    #[test]
+    fn a_prompt_behind_a_running_turn_stays_queued_and_a_chat_hermes_said_nothing_of_is_left_alone()
+    {
+        let mut wire = canonical();
+        let submit = |wire: &mut Wire, id: i64, chat: &str| {
+            wire.on_phone_frame(
+                json!({"jsonrpc":"2.0","id":id,"method":"prompt.submit","params":{"session_id":chat,"text":"hi"}}).to_string(),
+            );
+        };
+        let queued = |id: i64| {
+            json!({"jsonrpc":"2.0","id":id,"result":{"status":"queued","sequence":1}}).to_string()
+        };
+        // A chat Hermes last said was running: the prompt waits, as on the wire the apps speak.
+        wire.on_hermes_frame(
+            json!({"jsonrpc":"2.0","id":1,"result":{"session_id":CHAT,"running":true}}).to_string(),
+        );
+        submit(&mut wire, 2, CHAT);
+        assert_eq!(wire.on_hermes_frame(queued(2)), queued(2));
+        // A chat nothing was heard of: not guessed.
+        submit(&mut wire, 3, STORED);
+        assert_eq!(wire.on_hermes_frame(queued(3)), queued(3));
+        // The turn ends, and Hermes says so of the chat: the next prompt starts the next turn.
+        wire.on_hermes_frame(event(
+            "session.info",
+            json!({"stored_session_id": CHAT, "running": false}),
+        ));
+        submit(&mut wire, 4, CHAT);
+        let out: Value = serde_json::from_str(&wire.on_hermes_frame(queued(4))).unwrap();
+        assert_eq!(out["result"]["status"], "streaming");
+        // A verdict about another chat is not this chat's; a `session.info` without one says nothing.
+        wire.on_hermes_frame(event(
+            "session.info",
+            json!({"stored_session_id": STORED, "running": true}),
+        ));
+        wire.on_hermes_frame(event("session.info", json!({"stored_session_id": CHAT})));
+        submit(&mut wire, 5, CHAT);
+        let out: Value = serde_json::from_str(&wire.on_hermes_frame(queued(5))).unwrap();
+        assert_eq!(out["result"]["status"], "streaming");
+        // A claim that began before its answer went out: a word the apps cannot read.
+        submit(&mut wire, 6, STORED);
+        let started = json!({"jsonrpc":"2.0","id":6,"result":{"status":"started"}}).to_string();
+        let out: Value = serde_json::from_str(&wire.on_hermes_frame(started)).unwrap();
+        assert_eq!(out["result"]["status"], "streaming");
+    }
 
     impl TempDir {
         fn new(tag: &str) -> Self {
