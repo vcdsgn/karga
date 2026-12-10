@@ -259,14 +259,26 @@ async fn wedged_teardown_upstream_sees_close() {
         .await
         .expect("upgrade")
         .split();
-    let mut upstream = up.accept().await;
+    let upstream = up.accept().await;
 
-    // A little upstream traffic so the up-pump is live too.
-    upstream.send(TM::Text("nudge".into())).await.unwrap();
+    // Upstream traffic the whole while, so that only the client's direction can idle. One nudge at the start
+    // left the two 1 s timers to begin about together: on a slow runner the upstream's could end first, and the
+    // upstream then read its own teardown ("connection ended") instead of the idle close (GitHub's runner: one
+    // run in three; 400 runs at once here: 6).
+    let (mut up_sink, mut up_stream) = upstream.split();
+    let traffic = tokio::spawn(async move {
+        loop {
+            if up_sink.send(TM::Text("nudge".into())).await.is_err() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+    });
 
     let started = Instant::now();
     // Down pump idles at 1 s (client sends nothing) → upstream gets idle close.
-    let c = recv_msg(&mut upstream, Duration::from_secs(10)).await;
+    let c = recv_msg(&mut up_stream, Duration::from_secs(10)).await;
+    traffic.abort();
     expect_close(&c, 1001, "idle timeout");
     let elapsed = started.elapsed();
     assert!(
