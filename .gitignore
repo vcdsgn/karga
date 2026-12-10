@@ -22,3 +22,8 @@ docs/preview/
 
 # A Firebase service account key never belongs in the repository.
 firebase-service-account*.json
+
+# By-products of running the Mac client's gates from the repository root (SwiftPM's build folder, a coverage
+# profile from xcodebuild). karga-client-macos/.gitignore covers its own directory; these cover the root.
+.build/
+*.profraw
