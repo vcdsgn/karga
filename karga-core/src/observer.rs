@@ -405,6 +405,14 @@ impl Observer {
                 // re-pull the table now (the same guarded pass as the
                 // sweep tick, labeled "reply"; the 300 s backstop cadence
                 // is untouched).
+                if flow.pending_history.is_some() {
+                    // The settle pass is waiting for its history answer. A list sent
+                    // now would shadow that answer (an answer is matched against the
+                    // pending list first), so the trigger fires again once it landed.
+                    flow.changed_at =
+                        Some(tokio::time::Instant::now() + Duration::from_millis(200));
+                    continue;
+                }
                 flow.changed_at = None;
                 if flow.pending_list.is_none() && flow.pending_active.is_none() {
                     flow.via = "reply";
@@ -423,7 +431,13 @@ impl Observer {
                 continue;
             }
             if swept {
-                if flow.pending_list.is_none() && flow.pending_active.is_none() {
+                // Not while the settle pass waits for its history answer: a list sent
+                // now would shadow that answer (2026-12-10, a dropped push on a loaded
+                // runner; a_settle_answer_is_not_dropped_by_a_sweep_tick).
+                if flow.pending_list.is_none()
+                    && flow.pending_active.is_none()
+                    && flow.pending_history.is_none()
+                {
                     flow.via = "sweep";
                     let id = self
                         .send(
@@ -439,7 +453,8 @@ impl Observer {
                     next_sweep =
                         tokio::time::Instant::now() + Duration::from_secs(pcfg.sweep_interval_secs);
                 } else {
-                    // Previous sweep still unanswered; retry soon.
+                    // A previous sweep, or the settle pass's answer, still on its way;
+                    // retry soon.
                     next_sweep = tokio::time::Instant::now() + Duration::from_secs(1);
                 }
                 continue;
@@ -487,7 +502,10 @@ impl Observer {
         match classify_frame(&v) {
             // Answer to one of our requests. Ids echo verbatim — ours are
             // numeric, so another client's string ids never land here.
-            // Only the sweep list carries state.
+            // Only the sweep list carries state. An answer is matched against the
+            // first pending request, so the passes ask one request at a time, and
+            // no sweep or trigger starts a list while the settle pass waits for its
+            // history answer.
             Some(FrameKind::Response { id, result, error }) => {
                 if let Some(want) = flow.pending_list {
                     if responds_to(&id, want) {

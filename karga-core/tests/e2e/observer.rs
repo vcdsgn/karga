@@ -48,6 +48,9 @@ struct GwState {
     /// (`{count, messages}`); an unscripted session answers an empty history.
     history: Arc<Mutex<HashMap<String, serde_json::Value>>>,
     sinks: Arc<Mutex<Vec<mpsc::UnboundedSender<AxMessage>>>>,
+    /// Answers a connection holds back for a while, by method
+    /// ([MockGateway::hold_answers]).
+    holds: Arc<Mutex<HashMap<String, Duration>>>,
 }
 
 /// A gateway that speaks the real frame shapes and — like the real
@@ -66,6 +69,7 @@ struct MockGateway {
     history: Arc<Mutex<HashMap<String, serde_json::Value>>>,
     inject_tx: mpsc::UnboundedSender<serde_json::Value>,
     close_tx: mpsc::UnboundedSender<()>,
+    holds: Arc<Mutex<HashMap<String, Duration>>>,
 }
 
 impl MockGateway {
@@ -80,6 +84,7 @@ impl MockGateway {
         let active_list_error = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let history: Arc<Mutex<HashMap<String, serde_json::Value>>> = Arc::default();
         let sinks: Arc<Mutex<Vec<mpsc::UnboundedSender<AxMessage>>>> = Arc::default();
+        let holds: Arc<Mutex<HashMap<String, Duration>>> = Arc::default();
         let (inject_tx, mut inject_rx) = mpsc::unbounded_channel::<serde_json::Value>();
         let (close_tx, mut close_rx) = mpsc::unbounded_channel::<()>();
 
@@ -92,6 +97,7 @@ impl MockGateway {
                 active_list_error: active_list_error.clone(),
                 history: history.clone(),
                 sinks: sinks.clone(),
+                holds: holds.clone(),
             }),
         );
 
@@ -126,6 +132,7 @@ impl MockGateway {
             history,
             inject_tx,
             close_tx,
+            holds,
         }
     }
 
@@ -153,6 +160,19 @@ impl MockGateway {
             sid.to_string(),
             serde_json::json!({"count": messages.len(), "messages": messages}),
         );
+    }
+
+    /// Hold every answer to `method` back for `delay` before it leaves, while
+    /// the other requests are answered at once: a slow answer, as a loaded
+    /// dashboard gives. A request that has already arrived keeps its delay
+    /// when [Self::release_answers] ends the hold.
+    fn hold_answers(&self, method: &str, delay: Duration) {
+        self.holds.lock().unwrap().insert(method.to_string(), delay);
+    }
+
+    /// End [Self::hold_answers] for `method`.
+    fn release_answers(&self, method: &str) {
+        self.holds.lock().unwrap().remove(method);
     }
 
     /// Make `session.active_list` answer an error (fail-open lane).
@@ -300,7 +320,16 @@ async fn gw_conn(socket: WebSocket, st: GwState) {
             }
         };
         let resp = serde_json::json!({"jsonrpc": "2.0", "id": id, "result": reply});
-        let _ = tx.send(AxMessage::Text(resp.to_string()));
+        if let Some(delay) = st.holds.lock().unwrap().get(&method).copied() {
+            // A held answer leaves from its own task; the loop keeps answering the rest.
+            let tx = tx.clone();
+            tokio::spawn(async move {
+                tokio::time::sleep(delay).await;
+                let _ = tx.send(AxMessage::Text(resp.to_string()));
+            });
+        } else {
+            let _ = tx.send(AxMessage::Text(resp.to_string()));
+        }
     }
 }
 
@@ -906,14 +935,12 @@ async fn active_list_error_fails_open() {
 
 /// How long [a_bot_chat_growth_pushes_once_its_reply_row_is_there] waits for
 /// its push. The settle pass asks about the row once its 5 s lie-still delay
-/// is over, so the push lands about 6 to 8 s after the reply is stored. But a
-/// sweep tick can fall inside that history round trip: the observer then
-/// matches the answer against the list's id, drops it, and asks again only
-/// after its 15 s unanswered guard, the row's 5 s delay on top. On a loaded
-/// runner (a failed check, 2026-12-10) that passed the test's old 25 s. The
-/// bound leaves room for that twice. It is a product race, reported with a
-/// reproducing test apart from this.
-const SETTLE_PUSH_BOUND: Duration = Duration::from_secs(90);
+/// is over, so the push lands about 6 to 8 s after the reply is stored. Until
+/// 2026-12-10 a sweep tick could fall inside that history round trip and the
+/// answer was dropped for 15 s, which on a loaded runner passed 25 s
+/// ([a_settle_answer_is_not_dropped_by_a_sweep_tick] keeps that from coming
+/// back); the bound is room for a slow runner.
+const SETTLE_PUSH_BOUND: Duration = Duration::from_secs(25);
 
 /// 2026-12-10 (the notifications-with-nothing-behind-them trace): a Bot
 /// Chat row grows the moment the job's own row lands — the turn runs in the
@@ -970,6 +997,65 @@ async fn a_bot_chat_growth_pushes_once_its_reply_row_is_there() {
         "the reply's row was read before the push"
     );
     tokio::time::sleep(Duration::from_secs(7)).await;
+    assert_eq!(sc.metrics.snapshot().push_sent, 1, "exactly one push for the turn");
+}
+
+/// 2026-12-10 (a failed check on a loaded runner): the settle pass asks
+/// `session.history` and waits. A sweep tick that fell inside that wait sent
+/// `session.list`, and the answer chain then matched every answer against the
+/// list's id: the history answer was dropped, and the row was asked about
+/// again only after the 15 s unanswered guard. Here the gateway holds its
+/// history answer for longer than a sweep tick.
+#[tokio::test]
+async fn a_settle_answer_is_not_dropped_by_a_sweep_tick() {
+    let gw = MockGateway::spawn().await;
+    let sk = test_key(39);
+    let bot_row = |count: i64| row("s-bot", "Bot Chat", "karga", count, Some("s-bot"));
+    let job_row = serde_json::json!({
+        "role": "user",
+        "text": "[Cronjob \"newsletter cleaner\" output — scheduled job, not the user.]",
+    });
+    let reply_row =
+        serde_json::json!({"role": "assistant", "text": "Nothing to clean today."});
+    // Longer than a sweep tick (1 s): ticks fall inside the wait for the answer.
+    let held = Duration::from_millis(2_500);
+    gw.set_rows(vec![bot_row(10)]);
+    gw.hold_answers("session.history", held);
+    let sc = spawn_obs_sidecar(gw.addr, &sk).await;
+    wait_for_method(&gw, "session.list").await; // the baseline: never a push
+    tokio::time::sleep(Duration::from_millis(500)).await;
+
+    // The job's row lands: the turn has only started, and the settle pass asks about it.
+    gw.set_rows(vec![bot_row(11)]);
+    gw.set_history("s-bot", vec![job_row.clone()]);
+    wait_until("the settle pass to ask", Duration::from_secs(30), || {
+        !gw.method_calls("session.history").is_empty()
+    })
+    .await;
+    let lists_when_asked = gw.method_calls("session.list").len();
+    // Two sweep ticks pass while the answer is still on its way (it lands at `held`).
+    tokio::time::sleep(held - Duration::from_millis(500)).await;
+    assert_eq!(
+        gw.method_calls("session.list").len(),
+        lists_when_asked,
+        "a list request while the history answer is on its way would shadow that answer"
+    );
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(sc.metrics.snapshot().push_sent, 0, "no reply row, no push");
+
+    // The reply is stored: the sweep runs again, the row is asked about one settle
+    // delay after the first answer, and the push comes once.
+    gw.set_rows(vec![bot_row(12)]);
+    gw.set_history("s-bot", vec![job_row, reply_row]);
+    wait_until("the sweep to run again", Duration::from_secs(10), || {
+        gw.method_calls("session.list").len() > lists_when_asked
+    })
+    .await;
+    wait_until("the settle push", Duration::from_secs(25), || {
+        sc.metrics.snapshot().push_sent == 1
+    })
+    .await;
+    tokio::time::sleep(Duration::from_secs(3)).await;
     assert_eq!(sc.metrics.snapshot().push_sent, 1, "exactly one push for the turn");
 }
 
