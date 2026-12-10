@@ -34,11 +34,16 @@ jobs:
           persist-credentials: false
       # actions/setup-java v5.7.0. v5 is the v4 line on Node 24; GitHub is
       # retiring Node 20 for actions.
+      # `cache: gradle` keeps Gradle's dependencies between runs. On
+      # 2026-12-10 Maven Central answered 429 Too Many Requests to the runner
+      # and the job stopped before a test ran; a warm cache asks it for
+      # nothing. The commands stay the ones under "Build and test".
       - name: Java 17
         uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961
         with:
           distribution: temurin
           java-version: "17"
+          cache: gradle
       # The machine's own Android SDK. Its command-line tools are not on the
       # runner's path, so the licences are accepted through their full location.
       # With the licences accepted, the build downloads the platform and
