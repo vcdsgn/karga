@@ -3,6 +3,28 @@
 What changed in each release of the Android app and the server, newest first. The version is the app's
 `versionName`, with its Play `versionCode`. Decisions are numbered as in [docs/BRIEF.md](docs/BRIEF.md).
 
+## 0.1.9 (versionCode 11), 2026-12-11
+
+### Fixed
+
+- **The phone chats again with Hermes 1.0.0.** Hermes 1.0.0 changed how its gateway talks to Karga's
+  server: a phone connected and showed Online, but every message ended as "Reply interrupted". The
+  server now speaks the newer Hermes' wire, in both directions, in what it asks and in what it answers.
+  The fix is on the server, so an installed phone needs no app update.
+
+### Added
+
+- **`karga doctor` says whether a phone's chat can work.** It reports which Hermes answers and whether
+  it answers as Karga expects, and exits with an error when it does not.
+- **`karga setup`, `karga update` and `karga restart` ask Hermes first.** When the running Hermes cannot
+  be talked to, the services are left as they are and the command says why.
+
+This release changes the server only. Run `karga update` on the server; it follows release tags
+(K61). There is nothing to install on the phone.
+
+Known with Hermes 1.0.0: a message sent while a reply is still running shows its reply, but the chat
+may keep showing Stop until it is reopened, and the context counter stays hidden.
+
 ## 0.1.8 (versionCode 10), 2026-12-10
 
 ### Added
