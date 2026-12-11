@@ -56,6 +56,7 @@ import com.karga.android.ui.chat.TypedChatTurn
 import com.karga.android.ui.chat.TypedChatPort
 import com.karga.android.ui.chat.TypedChatUpdate
 import java.io.IOException
+import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.TimeoutCancellationException
@@ -121,6 +122,8 @@ internal class GatewayChatPort(
     scope: kotlinx.coroutines.CoroutineScope? = null,
     /** The pictures sent with a message, kept by the row the server files it under; null keeps none. */
     private val sentPictures: com.karga.android.net.SentImageStore? = null,
+    /** The paired server's Hermes profile name (for `profiles.describe` / `profiles.configure`; karga-core aims it at its configured profile). */
+    private val profile: () -> String = { "default" },
 ) : TypedChatPort {
 
     // declared before the init below: the reconnect watcher it starts may emit here at once
@@ -1147,12 +1150,13 @@ internal class GatewayChatPort(
     override suspend fun attach(name: String, mime: String, bytes: ByteArray): AttachedRef? {
         val client = awaitOnline() ?: return null
         return try {
-            val sessionId = sessionFor(client)
-            if (mime.startsWith("image/")) {
-                if (client.imageAttachBytes(sessionId, bytes, name).attached) AttachedRef(null) else null
-            } else {
-                val result = client.fileAttach(sessionId, bytes, name, mime)
-                if (result.attached) AttachedRef(result.refText) else null
+            withSessionRetry(client) { sessionId ->
+                if (mime.startsWith("image/")) {
+                    if (client.imageAttachBytes(sessionId, bytes, name).attached) AttachedRef(null) else null
+                } else {
+                    val result = client.fileAttach(sessionId, bytes, name, mime)
+                    if (result.attached) AttachedRef(result.refText) else null
+                }
             }
         } catch (cancelled: CancellationException) {
             throw cancelled
@@ -1163,11 +1167,25 @@ internal class GatewayChatPort(
     }
 
     /**
-     * The model Hermes is set to use (config.get `provider` returns the configured model). Read without a chat, so the
-     * top bar can show it before the first reply. Null when it cannot be read; nothing is guessed.
+     * The model Hermes is set to use for new chats. Reads `profiles.describe` first so a write through
+     * `profiles.configure` is seen at once, then falls back to `config.get provider` on servers without it.
+     * Null when it cannot be read; nothing is guessed.
      */
     override suspend fun defaultModel(): String? {
         val client = awaitOnline() ?: return null
+        val name = profile().trim().ifEmpty { "default" }
+        try {
+            val described = client.request("profiles.describe", buildJsonObject { put("name", name) }).frame
+            if (described.error == null) {
+                described.result?.jsonObject?.get("model")?.jsonObject?.get("default")?.jsonPrimitive?.contentOrNull
+                    ?.takeIf { it.isNotBlank() }
+                    ?.let { return it }
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            // fall back to config.get provider below
+        }
         return try {
             val result = client.request("config.get", buildJsonObject { put("key", "provider") }).frame.result?.jsonObject
             result?.get("model")?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
@@ -1226,34 +1244,285 @@ internal class GatewayChatPort(
         }
     }
 
-    /**
-     * Switches this chat's model (F18.03). Session-scoped (config.set model with the session id), so other chats keep
-     * theirs. [effort] is the chat's reasoning level, carried over so the chat keeps it across the switch (K74: Hermes
-     * derives a switched model's reasoning from its own config again). Null when the server did not take it.
-     */
-    override suspend fun switchModel(model: String, providerSlug: String, effort: String?, confirm: Boolean): ModelSwitch? =
-        modelSwitch(model, com.karga.android.domain.ModelPicker.switchValue(model, providerSlug, effort), confirm)
+    private data class ModelConfirmKey(val sessionId: String, val model: String, val providerSlug: String, val effort: String?)
+    private data class PendingModelConfirm(val token: String, var sent: Boolean)
+    private data class ModelMutationKey(
+        val sessionId: String,
+        val model: String,
+        val providerSlug: String,
+        val effort: String?,
+        val confirmToken: String?,
+    )
+    private data class RetainedModelMutation(val requestId: String, val expectedRevision: Long, val expectedGeneration: Long)
+
+    private val pendingModelConfirms = ConcurrentHashMap<ModelConfirmKey, PendingModelConfirm>()
+    private val retainedModelMutations = ConcurrentHashMap<ModelMutationKey, RetainedModelMutation>()
 
     /**
-     * Makes the model and the effort the default for new chats (F18.05–F18.07): the sheet's own switch with `--global`,
-     * so Hermes saves the default model and its reasoning effort together and switches the live session as well. It
-     * still carries the session id: Hermes writes a model only through a live session. While a reply is running Hermes
-     * holds the whole switch until the reply ends (deferred).
+     * Switches this chat's model (F18.03). On Hermes 1.0.0's canonical session authority this is `session.mutate`
+     * (`operation: "model"`, revision- and generation-fenced, retry-idempotent via a retained `request_id`). Older
+     * gateways without session authority still receive `config.set key=model`. [effort] is carried over so the chat
+     * keeps its reasoning level across the switch (K74).
      */
-    override suspend fun setDefaultModel(model: String, providerSlug: String, effort: String?, confirm: Boolean): ModelSwitch? =
-        modelSwitch(model, com.karga.android.domain.ModelPicker.defaultSwitchValue(model, providerSlug, effort), confirm)
-
-    /** One `config.set model` for the chat's session, and the server's answer: taken, held until the reply ends, guarded, or unconfirmed. */
-    private suspend fun modelSwitch(model: String, value: String, confirm: Boolean): ModelSwitch? {
+    override suspend fun switchModel(model: String, providerSlug: String, effort: String?, confirm: Boolean): ModelSwitch? {
         val client = awaitOnline() ?: return ModelSwitch.Unconfirmed
+        val cleanModel = model.trim()
+        val cleanProvider = providerSlug.trim()
         return try {
             val sessionId = sessionFor(client)
-            val result = client.request("config.set", buildJsonObject {
-                put("key", "model")
-                put("session_id", sessionId)
-                put("value", value)
+            if (client.isSessionAuthority || client.sessionFence(sessionId) != null) {
+                mutateModel(client, sessionId, cleanModel, cleanProvider, effort, confirm)
+            } else {
+                val legacyValue = com.karga.android.domain.ModelPicker.switchValue(cleanModel, cleanProvider, effort)
+                val legacy = legacyModelSwitch(client, cleanModel, legacyValue, confirm)
+                if (legacy is ModelSwitch.Refused && legacy.reason == "use_session_mutation_model") {
+                    mutateModel(client, sessionFor(client), cleanModel, cleanProvider, effort, confirm)
+                } else {
+                    legacy
+                }
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            android.util.Log.w(TAG, "switchModel: unconfirmed: ${failure.javaClass.simpleName}")
+            ModelSwitch.Unconfirmed
+        }
+    }
+
+    /**
+     * Makes the model and optional effort the default for new chats (F18.05–F18.07, K54): writes the profile default
+     * through `profiles.configure` (which enforces Hermes' selection guards) and, when an effort is given, writes the
+     * profile default reasoning level through `config.set {key: "reasoning", scope: "global"}`. Falls back to legacy
+     * `config.set key=model --global` only when the server has no `profiles.configure` (`-32601`).
+     */
+    override suspend fun setDefaultModel(model: String, providerSlug: String, effort: String?, confirm: Boolean): ModelSwitch? {
+        val client = awaitOnline() ?: return ModelSwitch.Unconfirmed
+        val cleanModel = model.trim()
+        val cleanProvider = providerSlug.trim()
+        if (cleanModel.isEmpty() || cleanProvider.isEmpty()) {
+            return ModelSwitch.Refused(reason = "model_resolution_failed")
+        }
+        return try {
+            val response = client.request("profiles.configure", buildJsonObject {
+                put("name", profile().trim().ifEmpty { "default" })
+                put("model", cleanModel)
+                put("provider", cleanProvider)
                 put("confirm_expensive_model", confirm)
-            }).resultAs(com.karga.android.domain.ModelSetResult.serializer())
+            })
+            val error = response.frame.error
+            if (error != null) {
+                if (error.code == METHOD_NOT_FOUND) {
+                    return legacyModelSwitch(
+                        client,
+                        cleanModel,
+                        com.karga.android.domain.ModelPicker.defaultSwitchValue(cleanModel, cleanProvider, effort),
+                        confirm,
+                    )
+                }
+                android.util.Log.w(TAG, "setDefaultModel: profiles.configure refused: ${error.code} ${error.message}")
+                return ModelSwitch.Refused(errorReason(error), errorDetail(error) ?: error.message)
+            }
+            val result = response.frame.result?.jsonObject ?: return ModelSwitch.Unconfirmed
+            if (result["confirm_required"]?.jsonPrimitive?.booleanOrNull == true) {
+                return ModelSwitch.NeedsConfirmation(result["confirm_message"]?.jsonPrimitive?.contentOrNull.orEmpty())
+            }
+            val appliedModel = result["applied"]?.jsonObject?.get("model")?.jsonPrimitive?.booleanOrNull
+            if (appliedModel != true) {
+                return ModelSwitch.Refused(reason = "model_resolution_failed")
+            }
+            val carried = com.karga.android.domain.ModelPicker.carriedEffort(effort)
+            if (carried != null) {
+                withSessionRetry(client) { sessionId ->
+                    val effortReply = client.request("config.set", buildJsonObject {
+                        put("key", "reasoning")
+                        put("session_id", sessionId)
+                        put("value", carried)
+                        put("scope", "global")
+                    })
+                    effortReply.frame.error?.let { throw RpcException(it.code, it.message, it.data) }
+                    effortReply
+                }
+            }
+            ModelSwitch.Switched(model = cleanModel, deferred = false)
+        } catch (refused: RpcException) {
+            android.util.Log.w(TAG, "setDefaultModel: Hermes refused: ${refused.code} ${refused.rpcMessage}")
+            ModelSwitch.Refused(errorReason(refused), errorDetail(refused))
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            android.util.Log.w(TAG, "setDefaultModel: unconfirmed: ${failure.javaClass.simpleName}")
+            ModelSwitch.Unconfirmed
+        }
+    }
+
+    /** Canonical `session.mutate` (`operation: "model"`) with retained `request_id`, confirm token, and one fence/stale retry. */
+    private suspend fun mutateModel(
+        client: GatewayClient,
+        initialSessionId: String,
+        model: String,
+        providerSlug: String,
+        effort: String?,
+        confirm: Boolean,
+    ): ModelSwitch {
+        var sessionId = initialSessionId
+        var fence = client.sessionFence(sessionId)
+        if (fence == null) {
+            val snap = try {
+                resumeSnapshot(client, sessions.own()?.storedSessionId ?: sessionId)
+            } catch (refused: RpcException) {
+                if (isSessionNotFound(refused)) {
+                    sessionId = recoverStaleSession(client)
+                    fence = client.sessionFence(sessionId)
+                    if (fence == null) resumeSnapshot(client, sessionId) else null
+                } else {
+                    android.util.Log.w(TAG, "mutateModel: resume refused: ${refused.code} ${refused.rpcMessage}")
+                    return ModelSwitch.Refused(errorReason(refused), errorDetail(refused))
+                }
+            }
+            snap?.get("session_id")?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }?.let { sessionId = it }
+            fence = client.sessionFence(sessionId)
+                ?: return legacyModelSwitch(
+                    client,
+                    model,
+                    com.karga.android.domain.ModelPicker.switchValue(model, providerSlug, effort),
+                    confirm,
+                )
+        }
+        val carried = com.karga.android.domain.ModelPicker.carriedEffort(effort)
+        for (attempt in 0..1) {
+            val currentFence = fence ?: return ModelSwitch.Unconfirmed
+            val confirmKey = ModelConfirmKey(sessionId, model, providerSlug, carried)
+            val pendingConfirm = pendingModelConfirms[confirmKey]
+            val confirmToken = if (pendingConfirm != null && (confirm || pendingConfirm.sent)) {
+                pendingConfirm.sent = true
+                pendingConfirm.token
+            } else {
+                null
+            }
+            val mutationKey = ModelMutationKey(sessionId, model, providerSlug, carried, confirmToken)
+            val retained = retainedModelMutations.getOrPut(mutationKey) {
+                RetainedModelMutation(
+                    requestId = UUID.randomUUID().toString(),
+                    expectedRevision = currentFence.revision,
+                    expectedGeneration = currentFence.executionGeneration,
+                )
+            }
+            val payload = com.karga.android.domain.ModelPicker.mutationPayload(model, providerSlug, carried, confirmToken)
+            val response = try {
+                client.request("session.mutate", buildJsonObject {
+                    put("session_id", sessionId)
+                    put("request_id", retained.requestId)
+                    put("expected_revision", retained.expectedRevision)
+                    put("expected_generation", retained.expectedGeneration)
+                    put("operation", "model")
+                    put("payload", payload)
+                })
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                // Ambiguous transport failure: keep the retained request_id (and sent confirm token) so a retry replays verbatim.
+                android.util.Log.w(TAG, "mutateModel: unconfirmed: ${failure.javaClass.simpleName}")
+                return ModelSwitch.Unconfirmed
+            }
+
+            val error = response.frame.error
+            if (error != null) {
+                retainedModelMutations.remove(mutationKey)
+                settleModelConfirm(confirmKey, confirmToken)
+                if (error.code == METHOD_NOT_FOUND) {
+                    return legacyModelSwitch(
+                        client,
+                        model,
+                        com.karga.android.domain.ModelPicker.switchValue(model, providerSlug, effort),
+                        confirm,
+                    )
+                }
+                val reason = errorReason(error)
+                val detail = errorDetail(error)
+                android.util.Log.w(TAG, "mutateModel: Hermes refused: ${error.code} $reason")
+                if (attempt == 0 && isFenceRefusal(reason)) {
+                    val data = error.data as? JsonObject
+                    val freshRev = data?.get("revision")?.jsonPrimitive?.longOrNull
+                    val freshGen = data?.get("execution_generation")?.jsonPrimitive?.longOrNull
+                    if (freshRev != null && freshGen != null) {
+                        client.updateSessionFence(sessionId, freshRev, freshGen, authoritative = true)
+                    } else {
+                        val snap = try {
+                            resumeSnapshot(client, sessions.own()?.storedSessionId ?: sessionId)
+                        } catch (refused: RpcException) {
+                            return ModelSwitch.Refused(errorReason(refused), errorDetail(refused))
+                        }
+                        snap?.get("session_id")?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }?.let { sessionId = it }
+                    }
+                    fence = client.sessionFence(sessionId)
+                    continue
+                }
+                if (attempt == 0 && isSessionNotFound(error.code, reason, error.message)) {
+                    sessionId = try {
+                        recoverStaleSession(client)
+                    } catch (refused: RpcException) {
+                        return ModelSwitch.Refused(errorReason(refused), errorDetail(refused))
+                    }
+                    fence = client.sessionFence(sessionId)
+                    if (fence == null) {
+                        val snap = try {
+                            resumeSnapshot(client, sessionId)
+                        } catch (refused: RpcException) {
+                            return ModelSwitch.Refused(errorReason(refused), errorDetail(refused))
+                        }
+                        snap?.get("session_id")?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }?.let { sessionId = it }
+                        fence = client.sessionFence(sessionId)
+                    }
+                    continue
+                }
+                return ModelSwitch.Refused(reason, detail)
+            }
+
+            retainedModelMutations.remove(mutationKey)
+            settleModelConfirm(confirmKey, confirmToken)
+            val result = response.frame.result?.jsonObject ?: return ModelSwitch.Unconfirmed
+            val status = result["status"]?.jsonPrimitive?.contentOrNull
+            val needsConfirm = status == "confirmation_required" || result["confirm_required"]?.jsonPrimitive?.booleanOrNull == true
+            if (needsConfirm) {
+                val token = result["confirm"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+                val message = result["confirm_message"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                if (token != null) pendingModelConfirms[confirmKey] = PendingModelConfirm(token, sent = false)
+                return ModelSwitch.NeedsConfirmation(message)
+            }
+            val newRev = result["revision"]?.jsonPrimitive?.longOrNull
+            val newGen = result["execution_generation"]?.jsonPrimitive?.longOrNull
+            if (newRev != null) {
+                retireModelMutations(sessionId, newRev)
+                if (newGen != null) client.updateSessionFence(sessionId, newRev, newGen, authoritative = false)
+            }
+            val applied = result["model"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() } ?: model
+            return ModelSwitch.Switched(model = applied, deferred = status == "deferred")
+        }
+        return ModelSwitch.Refused(reason = "revision_conflict")
+    }
+
+    private fun settleModelConfirm(key: ModelConfirmKey, usedToken: String?) {
+        if (usedToken == null) return
+        if (pendingModelConfirms[key]?.token == usedToken) pendingModelConfirms.remove(key)
+    }
+
+    private fun retireModelMutations(sessionId: String, revision: Long) {
+        retainedModelMutations.entries.removeIf { (key, value) ->
+            key.sessionId == sessionId && value.expectedRevision < revision
+        }
+    }
+
+    /** Legacy `config.set model` for gateways without `session.mutate`, with one stale-session resume+retry. */
+    private suspend fun legacyModelSwitch(client: GatewayClient, model: String, value: String, confirm: Boolean): ModelSwitch {
+        return try {
+            val result = withSessionRetry(client) { sessionId ->
+                client.request("config.set", buildJsonObject {
+                    put("key", "model")
+                    put("session_id", sessionId)
+                    put("value", value)
+                    put("confirm_expensive_model", confirm)
+                }).resultAs(com.karga.android.domain.ModelSetResult.serializer())
+            }
             if (result.confirmRequired == true) {
                 ModelSwitch.NeedsConfirmation(result.confirmMessage.orEmpty())
             } else {
@@ -1263,13 +1532,13 @@ internal class GatewayChatPort(
                 )
             }
         } catch (refused: RpcException) {
-            android.util.Log.w(TAG, "modelSwitch: Hermes refused: ${refused.code} ${refused.message}")
-            null
+            android.util.Log.w(TAG, "legacyModelSwitch: Hermes refused: ${refused.code} ${refused.rpcMessage}")
+            ModelSwitch.Refused(errorReason(refused), errorDetail(refused))
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (failure: Exception) {
             // no socket or a lost reply: the switch may have landed, so it is not reported as a refusal
-            android.util.Log.w(TAG, "modelSwitch: unconfirmed: ${failure.javaClass.simpleName}")
+            android.util.Log.w(TAG, "legacyModelSwitch: unconfirmed: ${failure.javaClass.simpleName}")
             ModelSwitch.Unconfirmed
         }
     }
@@ -1312,16 +1581,19 @@ internal class GatewayChatPort(
     /**
      * Sets this chat's reasoning effort: Hermes' own `/reasoning <level>` (`config.set key=reasoning`), scoped to the chat
      * through its session id. Never a model switch, and never the profile default: a frame without a live session id would
-     * write Hermes' config for every chat, so [sessionFor] names (or opens) the chat's session first. A stale session is
-     * Hermes' 4001, a refusal here. What the server did with it.
+     * write Hermes' config for every chat, so [withSessionRetry] names (or opens) the chat's session first and resumes
+     * once if the runtime id went stale after a server restart.
      */
     override suspend fun setReasoningEffort(effort: String): SettingResult = settingChange("setReasoningEffort") { client ->
-        val sessionId = sessionFor(client)
-        client.request("config.set", buildJsonObject {
-            put("key", "reasoning")
-            put("session_id", sessionId)
-            put("value", effort)
-        })
+        withSessionRetry(client) { sessionId ->
+            val response = client.request("config.set", buildJsonObject {
+                put("key", "reasoning")
+                put("session_id", sessionId)
+                put("value", effort)
+            })
+            response.frame.error?.let { throw RpcException(it.code, it.message, it.data) }
+            response
+        }
     }
 
     override suspend fun mediaSessionId(): String? = sessions.own()?.let { it.storedSessionId ?: it.runtimeSessionId }
@@ -1349,11 +1621,24 @@ internal class GatewayChatPort(
 
     /** `config.set reasoning show|hide`, as Hermes Desktop's /reasoning does; this chat follows at once. */
     override suspend fun setShowReasoning(show: Boolean): SettingResult = settingChange("setShowReasoning") { client ->
-        client.request("config.set", buildJsonObject {
-            put("key", "reasoning")
-            put("value", if (show) "show" else "hide")
-            sessions.own()?.runtimeSessionId?.let { put("session_id", it) }
-        })
+        val value = if (show) "show" else "hide"
+        val currentSession = sessions.own()?.runtimeSessionId
+        if (currentSession == null) {
+            client.request("config.set", buildJsonObject {
+                put("key", "reasoning")
+                put("value", value)
+            })
+        } else {
+            withSessionRetry(client) { sessionId ->
+                val response = client.request("config.set", buildJsonObject {
+                    put("key", "reasoning")
+                    put("value", value)
+                    put("session_id", sessionId)
+                })
+                response.frame.error?.let { throw RpcException(it.code, it.message, it.data) }
+                response
+            }
+        }
     }
 
     /** The context counters for this chat (F21, session.usage). Null when they cannot be read; nothing is guessed. */
@@ -1954,6 +2239,89 @@ internal class GatewayChatPort(
         watchChannel?.send(TypedChatUpdate.AnswerRefused(id))
     }
 
+    private fun errorReason(error: com.karga.android.contract.generated.RpcError): String? =
+        (error.data as? JsonObject)?.get("reason")?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+            ?: error.message.takeIf { it.isNotBlank() }
+
+    private fun errorReason(error: RpcException): String? =
+        (error.data as? JsonObject)?.get("reason")?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+            ?: error.rpcMessage.takeIf { it.isNotBlank() }
+
+    private fun errorDetail(error: com.karga.android.contract.generated.RpcError): String? =
+        (error.data as? JsonObject)?.get("detail")?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+
+    private fun errorDetail(error: RpcException): String? =
+        (error.data as? JsonObject)?.get("detail")?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+
+    private fun isFenceRefusal(reason: String?): Boolean =
+        reason in setOf("revision_conflict", "stale_revision", "stale_generation")
+
+    private fun isSessionNotFound(error: RpcException): Boolean =
+        isSessionNotFound(error.code, errorReason(error), error.rpcMessage)
+
+    private fun isSessionNotFound(code: Int, reason: String?, rawMessage: String?): Boolean =
+        code == STALE_SESSION && (
+            reason.equals("not_found", ignoreCase = true) ||
+                rawMessage?.contains("session not found", ignoreCase = true) == true
+            )
+
+    /** Lightweight `session.resume` without transcript rows: refreshes the runtime session id and canonical fence. */
+    private suspend fun resumeSnapshot(client: GatewayClient, sessionId: String): JsonObject? {
+        val response = client.request(
+            "session.resume",
+            buildJsonObject {
+                put("session_id", sessionId)
+                put("defer_history", true)
+                put("omit_messages", true)
+            },
+        )
+        response.frame.error?.let { throw RpcException(it.code, it.message, it.data) }
+        val obj = response.frame.result as? JsonObject ?: return null
+        val runtime = obj["session_id"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() } ?: sessionId
+        val stored = obj["stored_session_id"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+        val own = sessions.own()
+        if (own != null) {
+            val nextStored = stored ?: own.storedSessionId
+            if (own.runtimeSessionId != runtime || own.storedSessionId != nextStored) {
+                sessions.save(own.copy(storedSessionId = nextStored, runtimeSessionId = runtime))
+            }
+            if (runningSession == own.runtimeSessionId) runningSession = runtime
+        }
+        openRuntime = runtime
+        if (stored != null) openChat.value = stored
+        return obj
+    }
+
+    /** After a server restart the stored runtime id is stale: resume once from its stored id, or open a new chat if gone. */
+    private suspend fun recoverStaleSession(client: GatewayClient): String {
+        val stored = sessions.own()?.storedSessionId
+        if (stored != null) {
+            try {
+                val resumed = resumeSnapshot(client, stored)
+                val id = resumed?.get("session_id")?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+                if (id != null) return id
+            } catch (refused: RpcException) {
+                if (!isSessionNotFound(refused)) throw refused
+            }
+        }
+        sessions.clear()
+        openChat.value = null
+        openRuntime = null
+        return sessionFor(client)
+    }
+
+    /** Runs a session-bound call; on `4001 not_found` / `session not found`, resumes the chat once and retries. */
+    private suspend fun <T> withSessionRetry(client: GatewayClient, block: suspend (String) -> T): T {
+        val first = sessionFor(client)
+        return try {
+            block(first)
+        } catch (refused: RpcException) {
+            if (!isSessionNotFound(refused)) throw refused
+            val fresh = recoverStaleSession(client)
+            block(fresh)
+        }
+    }
+
     private suspend fun sessionFor(client: GatewayClient): String {
         sessions.own()?.let {
             openChat.value = it.storedSessionId
@@ -1974,6 +2342,9 @@ internal class GatewayChatPort(
     private companion object {
         /** The gateway's "session not found": the server no longer has the session (it restarted). */
         const val STALE_SESSION = 4001
+
+        /** JSON-RPC method not found (legacy gateways that predate `session.mutate` / `profiles.configure`). */
+        const val METHOD_NOT_FOUND = -32601
 
         /** `status.update` payloads about the chat's goal carry this kind (F20.04). */
         const val GOAL_STATUS_KIND = "goal"

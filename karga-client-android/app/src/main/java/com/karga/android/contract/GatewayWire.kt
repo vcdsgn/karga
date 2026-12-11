@@ -15,9 +15,9 @@ import kotlinx.serialization.json.jsonPrimitive
 /** A JSON-RPC error frame answering one of our calls. */
 class RpcException(
     val code: Int,
-    message: String,
+    val rpcMessage: String,
     val data: JsonElement? = null,
-) : RuntimeException("rpc $code: $message")
+) : RuntimeException("rpc $code: $rpcMessage")
 
 /** Anything the socket can hand us — the three frame kinds of PROTOCOL.md §Framing. */
 sealed interface GatewayFrame {

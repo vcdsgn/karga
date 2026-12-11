@@ -61,9 +61,12 @@ import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ConcurrentLinkedQueue
@@ -300,6 +303,61 @@ class GatewayClient(
     private val nextId = AtomicLong(0)
     private val seqCache = ConcurrentHashMap<String, Long>()
     private val lastPersistAt = ConcurrentHashMap<String, Long>()
+
+    /** Canonical session authority fences (`revision`, `execution_generation`) learned from replies and events. */
+    data class SessionFence(val revision: Long, val executionGeneration: Long)
+
+    @Volatile private var _isSessionAuthority: Boolean = false
+
+    /** True when the current connection's `gateway.ready` advertised Hermes 1.0.0's `session_authority`. */
+    val isSessionAuthority: Boolean get() = _isSessionAuthority
+
+    private val sessionFences = ConcurrentHashMap<String, SessionFence>()
+
+    fun sessionFence(sessionId: String): SessionFence? = sessionFences[sessionId]
+
+    fun updateSessionFence(
+        sessionId: String,
+        revision: Long,
+        executionGeneration: Long,
+        authoritative: Boolean = false,
+    ) {
+        if (sessionId.isBlank() || revision < 0L || executionGeneration < 0L) return
+        if (authoritative) {
+            sessionFences[sessionId] = SessionFence(revision, executionGeneration)
+            return
+        }
+        sessionFences.compute(sessionId) { _, existing ->
+            if (existing == null) {
+                SessionFence(revision, executionGeneration)
+            } else {
+                SessionFence(
+                    revision = maxOf(existing.revision, revision),
+                    executionGeneration = maxOf(existing.executionGeneration, executionGeneration),
+                )
+            }
+        }
+    }
+
+    private fun learnFence(obj: JsonObject?, fallbackSessionId: String? = null, authoritative: Boolean = false) {
+        obj ?: return
+        val sid = obj["session_id"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+            ?: fallbackSessionId?.takeIf { it.isNotBlank() }
+            ?: return
+        val rev = obj["revision"]?.jsonPrimitive?.longOrNull
+        val gen = obj["execution_generation"]?.jsonPrimitive?.longOrNull
+        if (rev != null && gen != null) {
+            updateSessionFence(sid, rev, gen, authoritative = authoritative)
+        } else if (rev != null || gen != null) {
+            val prev = sessionFences[sid] ?: return
+            updateSessionFence(
+                sid,
+                revision = rev ?: prev.revision,
+                executionGeneration = gen ?: prev.executionGeneration,
+                authoritative = authoritative,
+            )
+        }
+    }
 
     private sealed interface EndCause {
         data class Closed(val code: Int?, val reason: String?) : EndCause
@@ -719,6 +777,8 @@ class GatewayClient(
         when (frame.frame.params.type) {
             GatewayEvents.GATEWAY_READY -> {
                 val payload = runCatching { Gateway.decodeGatewayReady(frame) }.getOrNull() ?: return
+                _isSessionAuthority = (frame.frame.params.payload as? JsonObject)
+                    ?.get("session_authority")?.jsonPrimitive?.booleanOrNull == true
                 readySignal?.complete(payload)
             }
             GatewayEvents.REQUEST_CANCEL -> {
@@ -726,6 +786,13 @@ class GatewayClient(
                 withdrawPrompt(payload)
             }
             else -> {
+                if (frame.frame.params.type == "session.updated") {
+                    learnFence(
+                        frame.frame.params.payload as? JsonObject,
+                        fallbackSessionId = frame.frame.params.sessionId,
+                        authoritative = false,
+                    )
+                }
                 trackWatermark(frame)
                 emitEvent(frame)
             }
@@ -872,7 +939,9 @@ class GatewayClient(
 
     suspend fun sessionCreate(params: SessionCreateParams): SessionCreateResult {
         val id = nextRpcId()
-        return Gateway.decodeSessionCreate(rpc(id, Gateway.sessionCreate(id, params)))
+        val response = rpc(id, Gateway.sessionCreate(id, params))
+        learnFence(response.frame.result as? JsonObject, authoritative = true)
+        return Gateway.decodeSessionCreate(response)
     }
 
     suspend fun sessionResume(params: SessionResumeParams): SessionResumeResult {
@@ -880,7 +949,9 @@ class GatewayClient(
         // X1-B: the seed request is the one call whose answer V is waiting for, and a
         // response frame cannot overtake a replayed one — so it goes out as soon as
         // the socket is up rather than behind capabilities' round trip.
-        val resumed = Gateway.decodeSessionResume(rpc(id, Gateway.sessionResume(id, params), sendEarly = true))
+        val response = rpc(id, Gateway.sessionResume(id, params), sendEarly = true)
+        learnFence(response.frame.result as? JsonObject, authoritative = true)
+        val resumed = Gateway.decodeSessionResume(response)
         rememberOpenRequests(resumed.openRequests)
         return resumed
     }
@@ -1027,7 +1098,16 @@ class GatewayClient(
             RpcRequest.serializer(),
             RpcRequest(jsonrpc = "2.0", id = id, method = method, params = params),
         )
-        return rpc(id, wire, expectedAttempt = expectedAttempt)
+        val response = rpc(id, wire, expectedAttempt = expectedAttempt)
+        if (method == "session.resume" || method == "session.create" || method == "session.mutate") {
+            val fallbackSid = (params as? JsonObject)?.get("session_id")?.jsonPrimitive?.contentOrNull
+            learnFence(
+                response.frame.result as? JsonObject,
+                fallbackSessionId = fallbackSid,
+                authoritative = method != "session.mutate",
+            )
+        }
+        return response
     }
 
     // ── server-request answering (plain response frames) ────────────────

@@ -104,6 +104,39 @@ internal object KargaModelCopy {
     /** How many models a provider offers, in words. */
     fun modelsCaption(count: Int): String = if (count == 1) "1 model" else "$count models"
     fun switchedToast(name: String): String = "$name for this chat"
+    fun switchedDeferredToast(name: String): String = "$name applies when this reply ends."
+
+    /** Explains why Hermes refused a chat model pick instead of repeating a generic "Try again." */
+    fun switchFailedToast(model: String, reason: String?, detail: String?): String =
+        refusalToast(model = model, reason = reason, detail = detail, forDefault = false)
+
+    /** Explains why Hermes refused a default-model write instead of repeating a generic "Try again." */
+    fun defaultFailedToast(model: String, reason: String?, detail: String?): String =
+        refusalToast(model = model, reason = reason, detail = detail, forDefault = true)
+
+    private fun refusalToast(model: String, reason: String?, detail: String?, forDefault: Boolean): String {
+        val code = reason?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
+        val note = detail?.trim()?.takeIf { it.isNotEmpty() }
+        val named = model.trim().takeIf { it.isNotEmpty() }
+        val fallback = if (forDefault) DEFAULT_FAILED else SWITCH_FAILED
+        return when (code) {
+            "model_resolution_failed" -> if (named != null) "Hermes could not resolve $named." else fallback
+            "permission_denied" -> note ?: "Hermes refused this change."
+            "profile_mismatch" -> "This profile cannot be changed here."
+            "revision_conflict", "stale_revision", "stale_generation" -> "This chat changed while switching. Try again."
+            "not_found" -> "This chat is no longer on the server. Try again."
+            "invalid_params" -> note ?: fallback
+            null -> note ?: fallback
+            else -> {
+                val cause = note ?: code.replace('_', ' ')
+                when {
+                    forDefault && named != null -> "Could not save $named as default ($cause)."
+                    named != null -> "Could not switch to $named ($cause)."
+                    else -> cause
+                }
+            }
+        }
+    }
 
     /* Set as default for new chats (F18.02, F18.05–F18.07). Quoted strings are verbatim from the frames. */
     const val DEFAULT_TITLE = "Make this your default?"

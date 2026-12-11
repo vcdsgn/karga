@@ -65,6 +65,9 @@ internal sealed interface ModelSwitch {
     /** The server asks first (a model with unusually high known pricing). The app shows the server's text and does not switch. */
     data class NeedsConfirmation(val message: String) : ModelSwitch
 
+    /** The server refused the switch (for example, unknown model or managed setting). */
+    data class Refused(val reason: String? = null, val detail: String? = null) : ModelSwitch
+
     /**
      * No answer: the socket was not there, or the reply was lost. The switch may have landed, so nothing is claimed
      * (not a refusal either); the chat reads the server again when the connection is back.

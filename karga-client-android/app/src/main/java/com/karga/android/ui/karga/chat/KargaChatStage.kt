@@ -572,12 +572,17 @@ private fun KargaModelSheetHost(
                             KargaModelMenu.remember(prefs, KargaRecentModel(result.model, pick.slug, pick.providerName))
                             // open, the check moving is the confirmation (V, 2026-11-26); closed mid-switch, or held
                             // until the running reply ends, it needs a word
-                            if (result.deferred || !sheetOpen) KargaModelCopy.switchedToast(result.model) else null
+                            when {
+                                result.deferred -> KargaModelCopy.switchedDeferredToast(result.model)
+                                !sheetOpen -> KargaModelCopy.switchedToast(result.model)
+                                else -> null
+                            }
                         }
                         is ModelSwitch.NeedsConfirmation -> {
                             confirmSwitch = pick.copy(message = result.message)
                             null
                         }
+                        is ModelSwitch.Refused -> KargaModelCopy.switchFailedToast(pick.model, result.reason, result.detail)
                         // a model pick keeps its word when the answer is lost too: the top bar names the model in use again when the connection is back
                         ModelSwitch.Unconfirmed, null -> KargaModelCopy.SWITCH_FAILED
                     },

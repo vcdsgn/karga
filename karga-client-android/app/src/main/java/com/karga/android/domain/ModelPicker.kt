@@ -2,6 +2,9 @@ package com.karga.android.domain
 
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 
 /**
  * The `/model` picker's wire contract (gateway-contract.openrpc.json `model.options` + `config.set`, as the
@@ -73,6 +76,22 @@ object ModelPicker {
      * --reasoning <level>` does. Null when no level is known or the word is not Hermes': the model then goes alone.
      */
     fun carriedEffort(level: String?): String? = level?.trim()?.lowercase()?.takeIf { it in HERMES_REASONING_WORDS }
+
+    /**
+     * Canonical `session.mutate` (`operation: "model"`) payload (Hermes 1.0.0 `persistence/authority/runtime.py::_parse_model`):
+     * bare model id plus optional `provider`, `reasoning` and `confirm`, each a non-empty string.
+     */
+    fun mutationPayload(
+        model: String,
+        providerSlug: String,
+        effort: String? = null,
+        confirmToken: String? = null,
+    ): JsonObject = buildJsonObject {
+        put("model", model.trim())
+        providerSlug.trim().takeIf { it.isNotEmpty() }?.let { put("provider", it) }
+        carriedEffort(effort)?.let { put("reasoning", it) }
+        confirmToken?.trim()?.takeIf { it.isNotEmpty() }?.let { put("confirm", it) }
+    }
 
     /**
      * The switch value for a model with the chat's reasoning level carried over ([carriedEffort]): Hermes applies the

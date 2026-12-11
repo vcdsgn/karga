@@ -131,14 +131,30 @@ class ReasoningFramesTest {
     }
 
     @Test
-    fun `a stale session is Hermes' refusal, answered as one`() = wired { h ->
+    fun `a stale session resumes once and retries, and refuses if the retry still fails`() = wired { h ->
         h.sessions.save(com.karga.android.net.SessionStore.OwnSession(storedSessionId = "stored-1", runtimeSessionId = "rt-gone"))
 
         val set = async { h.port.setReasoningEffort("high") }
         runCurrent()
         h.answerError("config.set", 4001, "session not found")
+        runCurrent()
 
-        assertEquals(com.karga.android.ui.chat.SettingResult.Refused, set.await())
+        val resume = h.frames("session.resume").single()
+        assertEquals("stored-1", h.params(resume).getValue("session_id").jsonPrimitive.content)
+        h.answer("session.resume", """{"session_id":"rt-live","stored_session_id":"stored-1","message_count":0,"messages":[],"info":{}}""")
+        runCurrent()
+
+        val retried = h.frames("config.set").last()
+        assertEquals("rt-live", h.params(retried).getValue("session_id").jsonPrimitive.content)
+        h.transport.frame(TestFrames.respondTo(h.transport.sent.last { it.contains("\"config.set\"") }, """{"key":"reasoning","value":"high"}"""))
+        assertEquals(com.karga.android.ui.chat.SettingResult.Taken, set.await())
+        assertEquals("rt-live", h.sessions.own()?.runtimeSessionId)
+
+        // if the server still refuses after resume, it is answered as a refusal
+        val set2 = async { h.port.setReasoningEffort("low") }
+        runCurrent()
+        h.transport.frame(TestFrames.respondErrorTo(h.transport.sent.last { it.contains("\"config.set\"") }, 4001, "invalid_params"))
+        assertEquals(com.karga.android.ui.chat.SettingResult.Refused, set2.await())
     }
 
     @Test
@@ -173,15 +189,26 @@ class ReasoningFramesTest {
     }
 
     @Test
-    fun `the default sheet's write keeps its global flag`() = wired { h ->
+    fun `the default sheet writes the profile model via profiles configure and the effort globally`() = wired { h ->
         h.sessions.save(com.karga.android.net.SessionStore.OwnSession(storedSessionId = "stored-1", runtimeSessionId = "rt-1"))
 
         val write = async { h.port.setDefaultModel("glm-4.7", "zai", "high", confirm = false) }
         runCurrent()
-        val p = h.params(h.frames("config.set").single())
-        assertEquals("glm-4.7 --provider zai --reasoning high --global", p.getValue("value").jsonPrimitive.content)
+        val configure = h.params(h.frames("profiles.configure").single())
+        assertEquals("default", configure.getValue("name").jsonPrimitive.content)
+        assertEquals("glm-4.7", configure.getValue("model").jsonPrimitive.content)
+        assertEquals("zai", configure.getValue("provider").jsonPrimitive.content)
+        assertEquals(false, configure.getValue("confirm_expensive_model").jsonPrimitive.booleanOrNull)
 
-        h.answer("config.set", """{"key":"model","value":"glm-4.7","warning":"","confirm_required":false,"scope":"global"}""")
+        h.answer("profiles.configure", """{"ok":true,"applied":{"model":true}}""")
+        runCurrent()
+        val effort = h.params(h.frames("config.set").single())
+        assertEquals("reasoning", effort.getValue("key").jsonPrimitive.content)
+        assertEquals("rt-1", effort.getValue("session_id").jsonPrimitive.content)
+        assertEquals("high", effort.getValue("value").jsonPrimitive.content)
+        assertEquals("global", effort.getValue("scope").jsonPrimitive.content)
+
+        h.answer("config.set", """{"key":"reasoning","value":"high","scope":"global"}""")
         assertEquals(com.karga.android.ui.chat.ModelSwitch.Switched("glm-4.7", deferred = false), write.await())
     }
 }

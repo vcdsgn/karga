@@ -388,6 +388,7 @@ class ClientRuntime(
                 scope = scope,
                 // F19.05: the pictures sent with a message, kept by its row so the reopened chat shows them again
                 sentPictures = com.karga.android.net.FileSentImageStore.fromContext(appContext),
+                profile = { gatewayProfile.value },
             ),
         )
     }
