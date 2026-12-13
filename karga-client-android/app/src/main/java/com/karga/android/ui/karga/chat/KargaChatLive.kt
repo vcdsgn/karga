@@ -23,6 +23,8 @@ internal class KargaLiveChat(
     port: TypedChatPort,
     client: OkHttpClient? = null,
     makeController: (TypedChatPort) -> TypedChatController = { TypedChatController(it, scope) },
+    /** Suspends until this phone holds speech settings; the launch speech check waits for it (karga-dev #19). */
+    settingsArrived: suspend () -> Unit = {},
 ) {
 
     private val http = client ?: OkHttpClient.Builder()
@@ -37,5 +39,5 @@ internal class KargaLiveChat(
         controller.refineEnabled = { settings().cleanup }
     }
 
-    val host = KargaDictationHost(SttDictationSource(voice), chat, SttHealthProbe(settings, http), scope)
+    val host = KargaDictationHost(SttDictationSource(voice), chat, SttHealthProbe(settings, http, settingsArrived), scope)
 }

@@ -10,11 +10,18 @@ import okhttp3.Request
 /**
  * The speech check (F09.06): one read-only GET of the endpoint's health route. It runs only when the user taps Retry
  * (brief K24, K25). Missing settings, or any failure, means not ready; nothing else is sent.
+ *
+ * [settingsArrived] suspends until this phone holds speech settings. Production passes the settings store's flow
+ * (`first { it.isEnabled }`), so a server without dictation costs nothing: no polling and no request. The default
+ * returns at once, for a caller with nothing to wait for.
  */
 internal class SttHealthProbe(
     private val settings: () -> SttSettings,
     private val http: OkHttpClient,
+    private val settingsArrived: suspend () -> Unit = {},
 ) : SpeechProbe {
+    override suspend fun awaitSettings() = settingsArrived()
+
     override suspend fun confirmReady(): Boolean = withContext(Dispatchers.IO) {
         val current = settings()
         if (!current.isEnabled) return@withContext false

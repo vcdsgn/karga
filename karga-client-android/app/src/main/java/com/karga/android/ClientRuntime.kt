@@ -380,6 +380,9 @@ class ClientRuntime(
             scope = scope,
             voice = voice,
             settings = { latestStt.value },
+            // karga-dev #19: the launch speech check starts once this phone holds speech settings, which a phone
+            // paired a moment ago receives seconds after its first chat opens
+            settingsArrived = { configStore.stt.first { it.isEnabled } },
             port = com.karga.android.ui.karga.chat.GatewayChatPort(
                 clients = _clients,
                 sessions = com.karga.android.net.DataStoreSessionStore.fromContext(appContext),

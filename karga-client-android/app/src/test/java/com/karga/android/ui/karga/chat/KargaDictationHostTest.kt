@@ -7,8 +7,10 @@ import com.karga.android.ui.chat.PromptSource
 import com.karga.android.ui.chat.TypedChatController
 import com.karga.android.ui.chat.TypedChatPort
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -16,6 +18,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
@@ -202,5 +205,49 @@ class KargaDictationHostTest {
         host.retrySpeech()
         advanceUntilIdle()
         assertEquals(5, probes)
+    }
+
+    @Test
+    fun `the launch check waits for the speech settings instead of failing without them`() = runTest {
+        // karga-dev #19: a phone paired a moment ago receives its settings seconds after its first chat opens, and
+        // four misses without them used to label an endpoint nobody had asked as down
+        val settings = CompletableDeferred<Unit>()
+        var probes = 0
+        val (_, _, host) = setUp(
+            probe = object : SpeechProbe {
+                override suspend fun awaitSettings() = settings.await()
+                override suspend fun confirmReady(): Boolean {
+                    probes++
+                    return true
+                }
+            },
+        )
+        advanceTimeBy(10_000)
+        advanceUntilIdle()
+        assertEquals(0, probes)
+        assertEquals(KargaSpeech.Starting, host.ui.value.speech)
+        settings.complete(Unit)
+        advanceUntilIdle()
+        assertEquals(1, probes)
+        assertEquals(KargaSpeech.Ready, host.ui.value.speech)
+    }
+
+    @Test
+    fun `a server without dictation gets no banner from the launch check, because it never asks`() = runTest {
+        // the settings never come: the check stays waiting, at no cost, and the chat shows the typed composer alone
+        var probes = 0
+        val (_, _, host) = setUp(
+            probe = object : SpeechProbe {
+                override suspend fun awaitSettings() = awaitCancellation()
+                override suspend fun confirmReady(): Boolean {
+                    probes++
+                    return false
+                }
+            },
+        )
+        advanceTimeBy(120_000)
+        advanceUntilIdle()
+        assertEquals(0, probes)
+        assertEquals(KargaSpeech.Starting, host.ui.value.speech)
     }
 }

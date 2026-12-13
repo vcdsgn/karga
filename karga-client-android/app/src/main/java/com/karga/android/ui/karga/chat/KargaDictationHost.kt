@@ -96,6 +96,13 @@ internal class SttDictationSource(private val stt: SttController) : DictationSpe
  */
 internal fun interface SpeechProbe {
     suspend fun confirmReady(): Boolean
+
+    /**
+     * Returns once the probe has what it needs to ask: this phone's speech settings. The launch check waits for it
+     * (karga-dev #19): a phone paired a moment ago receives its settings seconds after its first chat opens, and a
+     * miss without them says nothing about the endpoint. At once for a probe with nothing to wait for.
+     */
+    suspend fun awaitSettings() {}
 }
 
 /**
@@ -117,9 +124,13 @@ internal class KargaDictationHost(
     }.stateIn(scope, SharingStarted.Eagerly, KargaDictationUi())
 
     init {
-        // the launch check: a health read, no audio. The speech settings and the tunnel can take a moment after
-        // launch, so a miss is tried again before the banner says anything.
+        // the launch check: a health read, no audio. It starts once the probe has this phone's speech settings: a
+        // phone paired a moment ago receives them seconds after its first chat opens (the config is the last of the
+        // first-connect reads), and four misses without them used to label an endpoint nobody had asked as down
+        // (karga-dev #19). The tunnel can take a moment too, so a real miss is tried again before the banner says
+        // anything.
         scope.launch {
+            probe.awaitSettings()
             var ready = false
             for (attempt in 0 until LAUNCH_CHECKS) {
                 if (availability.value != KargaSpeech.Starting) return@launch
