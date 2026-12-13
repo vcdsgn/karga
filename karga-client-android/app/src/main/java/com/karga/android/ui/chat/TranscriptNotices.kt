@@ -2,18 +2,20 @@ package com.karga.android.ui.chat
 
 import com.karga.android.contract.generated.TranscriptMessage
 import com.karga.android.ui.karga.chat.KargaAttachment
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 
 /**
  * Labels Hermes gives a `user` row it wrote itself: a finished background process, a subagent batch, a system note, a
  * model switch. The model has to read them as input, so they are stored under `role = user`; the label says they are
- * not V's words. The first three are Hermes' `MACHINERY_DISPLAY_KINDS`; the rest are its other stamps.
+ * not V's words. The first three are Hermes' `MACHINERY_DISPLAY_KINDS`; the rest are its other stamps. (`failed_turn`
+ * is an assistant row that closes a failed turn: not a notice, see [transcriptTurns].)
  */
 private val MACHINE_KINDS = setOf(
     "internal_notification",
     "process_complete",
     "async_delegation_complete",
     "model_switch",
-    "failed_turn",
     "skill_invocation",
     "auto_continue",
 )
@@ -39,7 +41,8 @@ private val LEGACY_OPENERS = listOf(
  * The notice a transcript row carries, or null when the row is V's own message and belongs in his bubble.
  *
  * A `steer` row is his too: words typed while a turn ran, which Hermes already unwraps to what he typed. A label
- * this app does not know is treated the same way, so nothing of his is hidden for being new.
+ * this app does not know is treated the same way, so nothing of his is hidden for being new. A `failed_turn` row
+ * is not a notice either: it closes the turn it belongs to as failed (see [transcriptTurns], karga-dev #13).
  */
 internal fun noticeText(text: String, displayKind: String?): String? = when {
     LEGACY_OPENERS.any { text.startsWith(it) } -> text
@@ -68,10 +71,24 @@ internal fun quietNotice(text: String): QuietNotice {
 }
 
 /**
+ * The row Hermes writes to close a turn that ended without a reply (`display_kind: failed_turn`, karga-dev #13): a
+ * transcript boundary, never the model's answer. Its `display_metadata.error` is what went wrong, in the words the
+ * live `message.complete` frame carried, kept so a reopened chat can say it again.
+ */
+internal fun failedTurnReason(message: TranscriptMessage): String? {
+    if (message.displayKind != "failed_turn") return null
+    val metadata = message.displayMetadata as? JsonObject
+    val error = metadata?.get("error")?.let { it as? JsonPrimitive }?.takeIf { it.isString }?.content?.trim()
+    // the row's own text is Hermes' generic "Your request was not processed. …"; the banner has Retry, so the
+    // reason is preferred, and nothing is shown over the generic line
+    return error?.takeIf { it.isNotEmpty() }
+}
+
+/**
  * Pairs each of V's messages with the assistant text that follows it. A machine notice is not a prompt: it goes
  * under the turn it followed, as a quiet line, and a reply the agent gives it carries on in that same turn. A notice
  * that arrives before the first message is kept for that message, so it is still shown. Tool and other rows are not
- * shown here.
+ * shown here. A failed-turn row ends its turn as failed, with the reason from its metadata (karga-dev #13).
  *
  * The pictures a message was sent with are kept on the server as text plumbing (see [promptWithoutPictures]); the
  * turn shows what was typed, and [pictures] gives the pills for the row's pictures by its row id. None when the phone
@@ -102,9 +119,12 @@ internal fun transcriptTurns(
             }
             "assistant" -> {
                 val last = turns.lastOrNull() ?: continue
-                turns[turns.lastIndex] = last.copy(
-                    reply = if (last.reply.isEmpty()) text else last.reply + "\n\n" + text,
-                )
+                turns[turns.lastIndex] = if (message.displayKind == "failed_turn") {
+                    // Hermes' boundary row: the turn ended without a reply; its reason rides display_metadata
+                    last.copy(status = TypedChatTurn.Status.Failed, failure = failedTurnReason(message) ?: text)
+                } else {
+                    last.copy(reply = if (last.reply.isEmpty()) text else last.reply + "\n\n" + text)
+                }
             }
             else -> Unit
         }

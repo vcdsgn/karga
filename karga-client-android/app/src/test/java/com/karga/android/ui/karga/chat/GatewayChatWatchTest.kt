@@ -26,6 +26,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -683,10 +684,19 @@ class GatewayChatWatchTest {
         settle()
         assertEquals(TypedChatUpdate.TurnStarted("t90", "", "", own = true), first.last())
 
-        // a second prompt is steered into the running turn: its send's flow ends with the turn's
+        // a second prompt is steered into the running turn: its send's flow ends with the turn's. Before karga-dev #13
+        // that end was an exception the screen read as the user's Stop; it is now the turn's own account of the failure.
         var steeredEnd: Throwable? = null
+        var steeredClosed = false
         val steered = mutableListOf<TypedChatUpdate>()
-        backgroundScope.launch { try { h.port.send("Steered").collect { steered += it } } catch (failure: IOException) { steeredEnd = failure } }
+        backgroundScope.launch {
+            try {
+                h.port.send("Steered").collect { steered += it }
+                steeredClosed = true
+            } catch (failure: IOException) {
+                steeredEnd = failure
+            }
+        }
         runCurrent()
         h.answerLatest("prompt.submit", """{"status":"steered"}""")
         runCurrent()
@@ -697,7 +707,9 @@ class GatewayChatWatchTest {
                 """"payload":{"text":"","status":"error","error":"The provider is down"}}}""",
         )
         settle()
-        assertEquals("The provider is down", steeredEnd?.message)
+        assertEquals(TypedChatUpdate.Failed("The provider is down"), steered.last())
+        assertNull("a failed turn closes the send's flow, not with an exception", steeredEnd)
+        assertTrue("the flow ended", steeredClosed)
 
         // nothing was thrown into the listening: a turn another device starts next is shown
         h.transport.frame(start("rt-1", 90, "t91"))
@@ -705,6 +717,54 @@ class GatewayChatWatchTest {
         h.answerLatest("session.resume", resumed(running = true, "user" to "Hi", "assistant" to "Hello", "user" to "From the Mac", inflightUser = "From the Mac"))
         settle()
         assertEquals(TypedChatUpdate.TurnStarted("t91", "From the Mac", "", own = false), watched.last())
+    }
+
+    /** karga-dev #13: Hermes' live wait line, on the phone's own turn and on another device's. */
+    @Test
+    fun `thinking lines are the wait line, on the phone's own turn and on another device's`() = wired { h ->
+        h.sessions.save(SessionStore.OwnSession(storedSessionId = "stored-1", runtimeSessionId = "rt-1"))
+        following(h)
+        h.answerLatest("session.resume", resumed(running = false, "user" to "Hi", "assistant" to "Hello"))
+        runCurrent()
+
+        val own = mutableListOf<TypedChatUpdate>()
+        backgroundScope.launch { try { h.port.send("Rate limited?").collect { own += it } } catch (_: IOException) {} }
+        runCurrent()
+        h.answerLatest("prompt.submit", """{"status":"streaming","user_row_id":5}""")
+        runCurrent()
+        h.transport.frame(start("rt-1", 79, "t90"))
+        settle()
+        h.transport.frame(event("rt-1", 80, "thinking.delta", """{"text":"⏳ rate limited — retrying in 30s (attempt 2/5)"}"""))
+        settle()
+        assertEquals(TypedChatUpdate.Waiting("⏳ rate limited — retrying in 30s (attempt 2/5)"), own.last())
+        // the provider answers again: Hermes clears the line
+        h.transport.frame(event("rt-1", 81, "thinking.delta", """{"text":""}"""))
+        settle()
+        assertEquals(TypedChatUpdate.Waiting(""), own.last())
+    }
+
+    /** karga-dev #13: the fallback switch is Hermes' own `fallback` kind of status line, not the goal's. */
+    @Test
+    fun `a fallback switch is a wait line on the turn`() = wired { h ->
+        h.sessions.save(SessionStore.OwnSession(storedSessionId = "stored-1", runtimeSessionId = "rt-1"))
+        following(h)
+        h.answerLatest("session.resume", resumed(running = false, "user" to "Hi", "assistant" to "Hello"))
+        runCurrent()
+
+        val own = mutableListOf<TypedChatUpdate>()
+        backgroundScope.launch { try { h.port.send("Hi").collect { own += it } } catch (_: IOException) {} }
+        runCurrent()
+        h.answerLatest("prompt.submit", """{"status":"streaming","user_row_id":5}""")
+        runCurrent()
+        h.transport.frame(start("rt-1", 79, "t90"))
+        settle()
+        h.transport.frame(event("rt-1", 80, "status.update", """{"kind":"fallback","text":"⚠ Fallback active: glm-5.3 via zai — rate limit: 429 Too Many Requests"}"""))
+        settle()
+        assertEquals(TypedChatUpdate.Waiting("⚠ Fallback active: glm-5.3 via zai — rate limit: 429 Too Many Requests"), own.last())
+        // a goal line still goes to the goal banner, not to the turn
+        h.transport.frame(event("rt-1", 81, "status.update", """{"kind":"goal","text":"✓ Goal achieved"}"""))
+        settle()
+        assertEquals(TypedChatUpdate.Waiting("⚠ Fallback active: glm-5.3 via zai — rate limit: 429 Too Many Requests"), own.last())
     }
 
     /**

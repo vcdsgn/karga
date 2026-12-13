@@ -14,6 +14,7 @@ import com.karga.android.contract.generated.CommandsCatalogResult
 import com.karga.android.contract.generated.StatusUpdatePayload
 import com.karga.android.contract.generated.ToolCompletePayload
 import com.karga.android.contract.generated.ToolStartPayload
+import com.karga.android.contract.generated.TurnStatus
 import kotlinx.serialization.Serializable
 import com.karga.android.contract.generated.PromptSubmitStatus
 import com.karga.android.contract.generated.SessionResumeParams
@@ -830,10 +831,16 @@ internal class GatewayChatPort(
                 if (reasoningStarted == null) reasoningStarted = System.currentTimeMillis()
                 out?.send(TypedChatUpdate.ReasoningDelta(event.payloadAs(ReasoningTextPayload.serializer()).text))
             }
-            // thinking.delta is the CLI spinner line ("(｡•́︿•̀｡) pondering..."), not the model's reasoning.
-            // Hermes Desktop keeps it out of the transcript (message-stream.ts); so does Karga. Before this,
-            // it was appended to the reasoning, so "pondering..." showed as thought even with reasoning off.
-            GatewayEvents.THINKING_DELTA -> Unit
+            // thinking.delta is Hermes' live wait line (karga-dev #13): the quiet spinner text ("(｡•́︿•̀｡) pondering..."),
+            // a rate-limit retry ("⏳ Rate limited — retrying in 30s (attempt 2/5)"), a silent provider it reconnects to,
+            // a process lease it waits on. Not the model's reasoning, so it never joins the reasoning row (before this
+            // it was dropped whole, and a rate-limited turn spun on "Thinking" in silence). It rewrites one line;
+            // empty clears it.
+            GatewayEvents.THINKING_DELTA ->
+                event.payloadAs(ReasoningTextPayload.serializer()).text.let { text ->
+                    if (text.isNotEmpty()) markEvent(token = false)
+                    if (ownRunning) turnChannel?.send(TypedChatUpdate.Waiting(text)) else out?.send(TypedChatUpdate.Waiting(text))
+                }
             GatewayEvents.MESSAGE_DELTA -> {
                 markEvent(token = true)
                 val started = reasoningStarted
@@ -863,15 +870,26 @@ internal class GatewayChatPort(
             GatewayEvents.MESSAGE_COMPLETE -> {
                 logTurn()
                 val done = event.payloadAs(MessageCompletePayload.serializer())
-                val error = done.error
+                val failed = done.status == TurnStatus.ERROR || done.error != null
+                // what went wrong, in Hermes' words: its error copy (a title, a Details line, a next step), else the
+                // warning it sent with a reply it did finish (karga-dev #13)
+                val reason = done.error?.trim()?.takeIf { it.isNotEmpty() } ?: done.failureReason?.trim()?.takeIf { it.isNotEmpty() }
                 when {
-                    // the phone's own turn that failed: the send's flow ends with the failure, a prompt of its own steered
-                    // into it with it. Nothing goes to that channel after the close.
-                    error != null && ownRunning -> turnChannel?.close(IOException(error))
+                    // the phone's own turn that failed: said as Failed on the send's flow, with a prompt of its own steered
+                    // into it; the channel then closes, so nothing goes to it after this. Before #13 it was closed with
+                    // the failure as an exception, which the screen read as the user's Stop ("Reply interrupted").
+                    failed && ownRunning -> {
+                        turnChannel?.send(TypedChatUpdate.Failed(reason))
+                        turnChannel?.close()
+                    }
                     // the phone's own turn, a steered prompt or not: the channel is out's, and one end is for both
                     ownRunning -> turnChannel?.send(TypedChatUpdate.Complete)
-                    else -> {
+                    failed -> {
                         // another device's turn that failed ends here too: its rows, read next, say what went wrong
+                        out?.send(TypedChatUpdate.Failed(reason))
+                        if (ownFollowsRunning) turnChannel?.send(TypedChatUpdate.Complete)
+                    }
+                    else -> {
                         out?.send(TypedChatUpdate.Complete)
                         if (ownFollowsRunning) turnChannel?.send(TypedChatUpdate.Complete)
                     }
@@ -890,9 +908,15 @@ internal class GatewayChatPort(
             // Hermes' background review summary: it follows the reply, so the listening goes on after Complete
             GatewayEvents.REVIEW_SUMMARY ->
                 (if (lastTurnOwn) turnChannel else watchChannel)?.send(TypedChatUpdate.ReviewNotice(event.payloadAs(ReviewSummaryPayload.serializer()).text))
-            // the goal's state lines ("↻ Continuing toward goal …", "✓ Goal achieved …") go to the goal banner (F20.04)
-            GatewayEvents.STATUS_UPDATE ->
-                event.payloadAs(StatusUpdatePayload.serializer()).takeIf { it.kind == GOAL_STATUS_KIND }?.let { goalStatusLines.tryEmit(it.text) }
+            // the goal's state lines ("↻ Continuing toward goal …", "✓ Goal achieved …") go to the goal banner (F20.04).
+            // A fallback switch ("⚠ Fallback active: …", Hermes' own `fallback` kind) is a wait line on the turn: the
+            // user must see which model answers while it runs (karga-dev #13); it replaces the quiet "Thinking" line.
+            GatewayEvents.STATUS_UPDATE -> event.payloadAs(StatusUpdatePayload.serializer()).let { status ->
+                when (status.kind) {
+                    GOAL_STATUS_KIND -> goalStatusLines.tryEmit(status.text)
+                    FALLBACK_STATUS_KIND -> if (ownRunning) turnChannel?.send(TypedChatUpdate.Waiting(status.text)) else out?.send(TypedChatUpdate.Waiting(status.text))
+                }
+            }
             else -> Unit
         }
     }
@@ -2348,6 +2372,9 @@ internal class GatewayChatPort(
 
         /** `status.update` payloads about the chat's goal carry this kind (F20.04). */
         const val GOAL_STATUS_KIND = "goal"
+
+        /** Hermes' `agent.fallback_notice.FALLBACK_STATUS_KIND`: the switch to a fallback model, shown while it answers. */
+        const val FALLBACK_STATUS_KIND = "fallback"
 
         /** How long a chat waits for the connection before it opens empty. */
         const val HISTORY_WAIT_MS = 15_000L

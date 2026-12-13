@@ -22,9 +22,16 @@ class TranscriptNoticesTest {
     @Test
     fun `the labels are recognised whatever the text says`() {
         val text = "Background process proc_c80a477c948b completed normally (exit code 0)."
-        for (kind in listOf("internal_notification", "process_complete", "async_delegation_complete", "model_switch", "failed_turn", "skill_invocation", "auto_continue")) {
+        for (kind in listOf("internal_notification", "process_complete", "async_delegation_complete", "model_switch", "skill_invocation", "auto_continue")) {
             assertEquals(kind, text, noticeText(text, kind))
         }
+    }
+
+    @Test
+    fun `a failed-turn row is not a notice`() {
+        // Hermes writes `failed_turn` on the assistant row that closes a failed turn, never on a user row; it is
+        // read by transcriptTurns as the turn's end (karga-dev #13), not as a quiet line
+        assertNull(noticeText("Your request was not processed.", "failed_turn"))
     }
 
     @Test
@@ -144,6 +151,37 @@ class TranscriptNoticesTest {
             ),
         )
         assertEquals(listOf(TypedChatTurn(prompt = "hello", status = TypedChatTurn.Status.Complete)), turns)
+    }
+
+    @Test
+    fun `a failed-turn row ends its turn as failed with the reason from its metadata`() {
+        // karga-dev #13: the row Hermes writes to close a turn that ended without a reply is a boundary, not the
+        // model's answer; its display_metadata keeps the error for a client that reads the chat later
+        val failed = TranscriptMessage(
+            role = "assistant",
+            text = "Your request was not processed. Send it again if you still want me to carry it out.",
+            displayKind = "failed_turn",
+            displayMetadata = buildJsonObject {
+                put("error", JsonPrimitive("The model provider is rate-limiting requests (openai). Your message was not answered."))
+            },
+        )
+        val turns = transcriptTurns(listOf(row("check the backups"), failed, row("and the logs"), reply("Logs are clean.")))
+        assertEquals(listOf("check the backups", "and the logs"), turns.map { it.prompt })
+        val first = turns[0]
+        assertEquals(TypedChatTurn.Status.Failed, first.status)
+        assertEquals("", first.reply)
+        assertEquals("The model provider is rate-limiting requests (openai). Your message was not answered.", first.failure)
+        assertEquals(TypedChatTurn.Status.Complete, turns[1].status)
+    }
+
+    @Test
+    fun `a failed-turn row without metadata keeps Hermes' own line as the reason`() {
+        val turns = transcriptTurns(listOf(row("go"), reply("Half done."), TranscriptMessage(role = "assistant", text = "This turn did not complete. Some actions may already have run; verify their effects before resending.", displayKind = "failed_turn")))
+        val turn = turns.single()
+        assertEquals(TypedChatTurn.Status.Failed, turn.status)
+        // text the agent did write before the failure stays; the boundary is not appended to it
+        assertEquals("Half done.", turn.reply)
+        assertEquals("This turn did not complete. Some actions may already have run; verify their effects before resending.", turn.failure)
     }
 
     @Test

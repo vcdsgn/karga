@@ -95,6 +95,23 @@ import com.karga.android.ui.karga.chat.KargaClarifyCopy
 /** Copy for states the Figma does not draw yet (see docs/design/karga-android-design-requests.md). */
 internal object KargaChatStateCopy {
     const val INTERRUPTED = "Reply interrupted. Your message is still here."
+
+    /** The plain account for a failed turn Hermes wrote no reason for (karga-dev #13). */
+    const val FAILED = "Reply failed. Your message is still here."
+
+    /**
+     * What a failed turn's banner says: Hermes' own account when it sent one (its `error` copy: a title, a
+     * `Details:` line with the provider's words, a next step), else [FAILED]. The banner has a Retry button, so the
+     * next step Hermes writes for the terminal (`/retry`, `/model`) is not repeated: the lines that name it go.
+     */
+    fun failed(reason: String?): String {
+        val kept = reason?.lineSequence()?.map { it.trim() }?.filter { it.isNotEmpty() && !it.terminalHint() }?.joinToString("\n")
+        return kept?.takeIf { it.isNotEmpty() } ?: FAILED
+    }
+
+    // Hermes' turn_error_text: "Send /retry, or switch with /model.", "Wait a moment, then /retry.", "Run /compress, then /retry."
+    private fun String.terminalHint(): Boolean =
+        contains("/retry") || contains("/model") || contains("/compress") || contains("/new")
 }
 
 /**
@@ -421,11 +438,20 @@ internal fun KargaChatScreen(
                                 val toolRunning = turn.tools.any { it.running && !it.stopped }
                                 val waitingOnPerson = (turn.approval != null && turn.approval.answered == null) ||
                                     (turn.question != null && turn.question.answer == null)
+                                // Hermes' own line about waiting on its provider (karga-dev #13): a rate-limit retry, a reconnect, a
+                                // fallback model. In place of "Thinking", so a minute of retries is never an anonymous shimmer.
+                                val waiting = turn.waiting
                                 androidx.compose.animation.AnimatedVisibility(
                                     visible = !streaming && !toolRunning && !waitingOnPerson,
                                     enter = androidx.compose.animation.fadeIn(com.karga.android.ui.karga.kit.KargaMotion.fade()),
                                     exit = androidx.compose.animation.fadeOut(com.karga.android.ui.karga.kit.KargaMotion.fade()),
-                                ) { com.karga.android.ui.karga.chat.KargaWorkingLine() }
+                                ) {
+                                    if (waiting != null) {
+                                        com.karga.android.ui.karga.chat.KargaWaitingLine(text = waiting)
+                                    } else {
+                                        com.karga.android.ui.karga.chat.KargaWorkingLine()
+                                    }
+                                }
                             }
                             // F06.07: the partial reply stays above; the banner says the message is still here and offers Retry
                             if (turn.status == TypedChatTurn.Status.Interrupted) {
@@ -433,6 +459,16 @@ internal fun KargaChatScreen(
                                     text = KargaChatStateCopy.INTERRUPTED,
                                     actionLabel = KargaChatCopy.RETRY,
                                     onAction = { onMessageAction(KargaMessageAction.Retry) },
+                                )
+                            }
+                            // karga-dev #13: a turn Hermes ended with an error is not the user's Stop. Hermes' own account of
+                            // what went wrong, in the danger tone, with Retry; a turn it wrote no reason for gets a plain one.
+                            if (turn.status == TypedChatTurn.Status.Failed) {
+                                KargaWarningBanner(
+                                    text = KargaChatStateCopy.failed(turn.failure),
+                                    actionLabel = KargaChatCopy.RETRY,
+                                    onAction = { onMessageAction(KargaMessageAction.Retry) },
+                                    tone = com.karga.android.ui.karga.chat.Tone.Danger,
                                 )
                             }
                         }

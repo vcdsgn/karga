@@ -639,6 +639,31 @@ fun KargaWorkingLine(modifier: Modifier = Modifier) {
     }
 }
 
+/** Semantics tag of the line that says what Hermes is waiting on (karga-dev #13), in the working line's place. */
+const val KARGA_WAITING_TAG = "karga-waiting"
+
+/**
+ * Hermes' own line about a wait, while it waits (karga-dev #13): a rate-limit retry ("⏳ Rate limited — retrying in
+ * 30s (attempt 2/5)"), a provider it is reconnecting to, a fallback model it switched to. Sits exactly where
+ * [KargaWorkingLine] sits, for as long as the wait lasts: text streaming again, or the turn ending, takes it away.
+ * Caption style, up to two lines, so the wait and the attempt count can be read without opening anything.
+ * Assumption to confirm in DESIGN.md §6: no Figma frame for it yet.
+ */
+@Composable
+fun KargaWaitingLine(text: String, modifier: Modifier = Modifier) {
+    androidx.compose.foundation.layout.Box(
+        modifier.heightIn(min = 24.dp).semantics { contentDescription = text }.testTag(KARGA_WAITING_TAG),
+        contentAlignment = Alignment.CenterStart,
+    ) {
+        BasicText(
+            text,
+            style = KargaTokenType.caption.copy(color = KargaTokenColors.textSecondary),
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
 /**
  * An assistant turn: full-width prose with no bubble, then what it sends, then copy, retry, branch and more (Figma
  * `Message / Assistant`).

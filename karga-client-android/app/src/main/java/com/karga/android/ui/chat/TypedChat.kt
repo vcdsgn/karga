@@ -390,6 +390,16 @@ internal sealed interface TypedChatUpdate {
     data class Delta(val text: String, val offset: Int? = null) : TypedChatUpdate
     data object Complete : TypedChatUpdate
     /**
+     * The turn ended in an error (karga-dev #13): Hermes gave up retrying its provider, or something else failed.
+     * [reason] is its own words for it (`error` / `failure_reason` / `warning`), null when it said nothing.
+     */
+    data class Failed(val reason: String?) : TypedChatUpdate
+    /**
+     * Hermes is waiting on its provider (karga-dev #13): a rate-limit retry, a reconnect after silence, a fallback
+     * model. Its own line, shown live in place of "Thinking"; an empty [text] clears it (the wait is over).
+     */
+    data class Waiting(val text: String) : TypedChatUpdate
+    /**
      * A turn of the open chat started (M2.0): [own] when this phone submitted it, else another device did and the
      * port says which turn it is, with the prompt and the reply so far as the server holds them.
      */
@@ -534,8 +544,24 @@ internal data class TypedChatTurn(
     val timeline: List<TurnMark> = emptyList(),
     /** The server's id of this turn while it runs (M2.0); null for a completed row, for the phone's own unstarted turn and for a queued prompt. */
     val turnId: String? = null,
+    /**
+     * Why a [Status.Failed] turn failed, in Hermes' own words (its `error` or `failure_reason`); null when it said
+     * nothing. Kept with the turn so the banner can say it, and so a stored chat shows the same reason again.
+     */
+    val failure: String? = null,
+    /**
+     * The last line Hermes said about waiting on its provider while this turn ran (karga-dev #13): a rate-limit
+     * retry, a silent provider it is reconnecting to, a fallback model it switched to. Live only: it replaces the
+     * quiet-stretch "Thinking" line, and is cleared once reply text streams again or the turn ends.
+     */
+    val waiting: String? = null,
 ) {
-    enum class Status { Sending, Complete, Interrupted }
+    /**
+     * [Failed] is a turn Hermes ended with `status: "error"` (the provider stayed rate-limited, a fallback ran out,
+     * a tool it needed was refused). It is not [Interrupted], which is the user's Stop: the two read differently on
+     * screen (karga-dev #13).
+     */
+    enum class Status { Sending, Complete, Interrupted, Failed }
 }
 
 /**
@@ -714,11 +740,17 @@ internal data class TypedChatState(
             when (update) {
                 is TypedChatUpdate.Delta -> when (update.offset) {
                     // the server's offset says where this text belongs: older than what the screen has (a join
-                    // snapshot already holds it) is dropped, a gap is left to the server's rows, the rest is appended
-                    null, reply.length -> copy(reply = reply + update.text)
+                    // snapshot already holds it) is dropped, a gap is left to the server's rows, the rest is appended.
+                    // Text arriving is the provider answering again: a wait line on the turn is over (karga-dev #13)
+                    null, reply.length -> copy(reply = reply + update.text, waiting = null)
                     else -> this
                 }
-                TypedChatUpdate.Complete -> copy(status = TypedChatTurn.Status.Complete, tools = tools.map { it.endedWithTurn() }).withoutOpenRequests()
+                TypedChatUpdate.Complete ->
+                    copy(status = TypedChatTurn.Status.Complete, tools = tools.map { it.endedWithTurn() }, waiting = null).withoutOpenRequests()
+                is TypedChatUpdate.Failed ->
+                    copy(status = TypedChatTurn.Status.Failed, failure = update.reason, tools = tools.map { it.endedWithTurn() }, waiting = null).withoutOpenRequests()
+                // Hermes' own line about waiting on its provider, live in place of "Thinking"; empty means the wait is over
+                is TypedChatUpdate.Waiting -> copy(waiting = update.text.ifBlank { null })
                 // what Hermes asks for came after the text that introduced it: that text is closed here, so the screen
                 // draws it above the card (found on the S9: a card sat above its own sentence, live and in the demo)
                 is TypedChatUpdate.ApprovalAsked -> textClosed().copy(approval = update.approval)
@@ -737,7 +769,7 @@ internal data class TypedChatState(
                     copy(tools = tools.map { if (it.id == update.id) it.settled(update.output) else it })
             }
         }
-        return if (update == TypedChatUpdate.Complete) next.copy(runningTurnId = null) else next
+        return if (update == TypedChatUpdate.Complete || update is TypedChatUpdate.Failed) next.copy(runningTurnId = null) else next
     }
 
     /**
@@ -901,6 +933,9 @@ internal open class TypedChatController(
         val last = current.turns.lastOrNull()
         val missed = server.size > current.turns.size ||
             (last?.status == TypedChatTurn.Status.Interrupted && server.endsWith(last.prompt) && server.last().reply.isNotEmpty()) ||
+            // the screen says interrupted (the socket cut before the end) but the server's rows say the turn failed:
+            // its word is the truth (karga-dev #13)
+            (last?.status == TypedChatTurn.Status.Interrupted && server.endsWith(last.prompt) && server.last().status == TypedChatTurn.Status.Failed) ||
             // a turn another device started: the server's rows are the truth about its text (a gap the stream left)
             (last?.turnId != null && server.endsWith(last.prompt) && server.last().reply != last.reply) ||
             // one whose prompt the phone never learned (the server was slow to say whose turn it was): its row is empty here

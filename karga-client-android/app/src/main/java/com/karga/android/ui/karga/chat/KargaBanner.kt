@@ -24,9 +24,11 @@ import com.karga.android.theme.KargaTokenColors
 import com.karga.android.theme.KargaTokenType
 
 /**
- * Inline warning banner (Figma `Banner`, 27:248): soft amber surface, alert glyph, one line of text and an
- * optional action. The same banner serves the speech notice (F09.04) and the interrupted reply (F06.07).
- * With no [actionLabel] the banner only reports.
+ * Inline warning banner (Figma `Banner`, 27:248): soft surface, alert glyph, one line of text and an
+ * optional action. The same banner serves the speech notice (F09.04) and the interrupted reply (F06.07), in
+ * [Tone.Warning]; a turn that failed uses [Tone.Danger] so a failure never reads as the user's own Stop
+ * (karga-dev #13, same frame in the danger tone: an assumption recorded in DESIGN.md §6). With no [actionLabel]
+ * the banner only reports.
  */
 @Composable
 fun KargaWarningBanner(
@@ -34,12 +36,17 @@ fun KargaWarningBanner(
     modifier: Modifier = Modifier,
     actionLabel: String? = null,
     onAction: () -> Unit = {},
+    tone: Tone = Tone.Warning,
 ) {
+    val surface = when (tone) {
+        Tone.Warning -> KargaTokenColors.bgWarningSoft
+        Tone.Danger -> KargaTokenColors.bgDangerSoft
+    }
     Row(
         modifier
             .fillMaxWidth()
             .clip(KargaShapes.md)
-            .background(KargaTokenColors.bgWarningSoft, KargaShapes.md)
+            .background(surface, KargaShapes.md)
             .padding(start = 14.dp, end = 8.dp, top = 10.dp, bottom = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -57,3 +64,6 @@ fun KargaWarningBanner(
         }
     }
 }
+
+/** A banner's tone: amber for a warning or an interruption the user asked for, red for a failure. */
+enum class Tone { Warning, Danger }
