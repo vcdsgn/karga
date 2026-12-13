@@ -680,16 +680,15 @@ where
     (reason, stats)
 }
 
-/// What the phone's text frame becomes on its way to Hermes (K68, `profile_guard`): the same frame, the frame
-/// aimed at the server's profile, or nothing, with an answer for the phone instead.
-fn aim_at_profile(m: Message, profile: &str) -> Result<Message, TM> {
+/// What the phone's text frame becomes on its way to Hermes (K68, `profile_guard`): the same frame, or nothing,
+/// with an answer for the phone instead. A frame is never rewritten: it names a bot of this server, or none.
+fn aim_at_profile(m: Message, bots: &crate::bots::Bots) -> Result<Message, TM> {
     let Message::Text(text) = m else {
         // Hermes reads text frames only (`receive_text`); anything else never reaches a handler.
         return Ok(m);
     };
-    match crate::profile_guard::check(&text, profile) {
+    match crate::profile_guard::check(&text, bots) {
         crate::profile_guard::Verdict::Forward => Ok(Message::Text(text)),
-        crate::profile_guard::Verdict::Rewrite(aimed) => Ok(Message::Text(aimed)),
         crate::profile_guard::Verdict::Answer(answer) => Err(TM::Text(answer)),
     }
 }
@@ -708,7 +707,7 @@ fn from_upstream(wire: &std::sync::Mutex<crate::wire::Wire>, m: TM) -> TM {
 /// Why a phone's frame is not forwarded.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Why {
-    /// It names a Hermes profile other than this server's (K68).
+    /// It names a Hermes profile that is no bot of this server, or writes profiles (K68, karga-dev #14).
     Profile,
     /// The wire step answered it on this side of the wire.
     AnsweredHere,
@@ -728,9 +727,9 @@ fn to_upstream(
     }
 }
 
-/// Client → upstream pump. Mirror of [`pump_up`], except that every frame is aimed at the server's profile
-/// first (K68), then passes the wire step, and one that is answered on this side goes to `answers` instead of
-/// upstream.
+/// Client → upstream pump. Mirror of [`pump_up`], except that every frame is checked against the server's bots
+/// first (K68, `profile_guard`), then passes the wire step, and one that is answered on this side goes to
+/// `answers` instead of upstream.
 #[allow(clippy::too_many_arguments)]
 async fn pump_down<S, K, E, KE>(
     mut src: S,
@@ -739,7 +738,7 @@ async fn pump_down<S, K, E, KE>(
     mut shutdown: watch::Receiver<bool>,
     idle: Duration,
     leg: Leg,
-    profile: &str,
+    roster: &crate::bots::Roster,
     answers: mpsc::Sender<TM>,
     wire: Arc<std::sync::Mutex<crate::wire::Wire>>,
 ) -> (EndReason, DirStats)
@@ -761,7 +760,7 @@ where
             Ok(Some(Err(_))) => break EndReason::ClientGone,
             Ok(Some(Ok(m))) => {
                 let is_close = matches!(m, Message::Close(_));
-                let stepped = aim_at_profile(expand_from_client(m, leg), profile)
+                let stepped = aim_at_profile(expand_from_client(m, leg), &roster.get())
                     .map_err(|answer| (Why::Profile, answer))
                     .and_then(|m| to_upstream(&wire, m));
                 let m = match stepped {
@@ -769,7 +768,7 @@ where
                     Err((why, answer)) => {
                         match why {
                             Why::Profile => tracing::warn!(
-                                "frame refused: it names a Hermes profile other than this server's"
+                                "frame refused: it names a Hermes profile that is no bot of this server, or writes profiles"
                             ),
                             Why::AnsweredHere => {
                                 tracing::debug!("request answered on this side of the wire")
@@ -867,9 +866,12 @@ pub struct AppState {
     pub live: LiveDevices,
     /// Live per-connection counters (BRIEF "Link stability"): what `/health` lists while sessions run.
     pub live_conns: LiveConns,
-    /// The chats Karga opened through this server and the profile's model, as the wire step keeps them
+    /// The chats Karga opened through this server and the default bot's model, as the wire step keeps them
     /// (`wire.rs`): every phone socket's step and the observer share them.
     pub wire: crate::wire::Shared,
+    /// The bots this server offers a paired phone (karga-dev #14): what the guard admits, `/health` names and
+    /// the wake watcher follows, one observer per bot.
+    pub bots: Arc<crate::bots::Roster>,
 }
 
 pub struct Limiters {
@@ -905,10 +907,24 @@ pub fn router_with(
     // config with a broken service account (contract §7).
     let push = crate::fcm::PushHub::production(&cfg.push, metrics.clone())
         .expect("push hub (config validation covers the service account)");
+    // The bots from the config alone; nothing here asks Hermes' gateway (the daemon does, `bots::watch`).
+    let bots = crate::bots::Roster::new(&cfg.profile, &cfg.bots);
     let wire = crate::wire::Shared::load(
         config_file.parent().unwrap_or(std::path::Path::new(".")),
+        bots.clone(),
     );
-    router_with_push(cfg, devices, shutdown, pairing, config_file, push, LiveDevices::default(), metrics, wire)
+    router_with_push(
+        cfg,
+        devices,
+        shutdown,
+        pairing,
+        config_file,
+        push,
+        LiveDevices::default(),
+        metrics,
+        wire,
+        bots,
+    )
 }
 
 /// [`router_with`] with injected push hub + live-device tracking — the N12
@@ -926,6 +942,7 @@ pub fn router_with_push(
     live: LiveDevices,
     metrics: std::sync::Arc<Metrics>,
     wire: crate::wire::Shared,
+    bots: Arc<crate::bots::Roster>,
 ) -> Router {
     // the retained Branch fences live beside the config file; take the dir before it is moved below
     let branch_retries = crate::branch_retries::RetainedFences::load(
@@ -987,6 +1004,7 @@ pub fn router_with_push(
         live,
         live_conns: LiveConns::default(),
         wire,
+        bots,
     });
     Router::new()
         .route("/health", get(health))
@@ -1057,17 +1075,20 @@ pub fn router_with_push(
         .with_state(state)
 }
 
-/// Liveness, the Hermes profile this server serves (K68) so a phone can name it: the pairing
-/// contract carries none. `connections` lists the live sessions' counters while they run (BRIEF
-/// "Link stability"): the `metrics` frame counters move only when a session ends. `hermes` is what
-/// the last socket of this server's own learned of the gateway (`wire.rs`): its wire, whether it
-/// still answers as this Karga was written against, and the profile's model. `ok` stays true when it
+/// Liveness, the bots this server offers a phone, and what it learned of Hermes. `profile` is the default bot:
+/// the Hermes profile the server serves (K68), which a phone names because the pairing contract carries none.
+/// `profiles` (karga-dev #14) is every bot, the default one first, each with whether the gateway serves it: a
+/// bot Hermes lists but does not serve is "not running" to the phone. `connections` lists the live sessions'
+/// counters while they run (BRIEF "Link stability"): the `metrics` frame counters move only when a session
+/// ends. `hermes` is what the last socket of this server's own learned of the gateway (`wire.rs`): its wire,
+/// whether it still answers as this Karga was written against, and the profile's model. `ok` stays true when it
 /// does not: this server is alive either way, and what cannot talk to Hermes is said there.
 async fn health(State(state): State<Arc<AppState>>) -> impl IntoResponse {
     Json(serde_json::json!({
         "ok": true,
         "service": "karga-core",
         "profile": state.cfg.profile,
+        "profiles": state.bots.get().health(),
         "hermes": state.wire.report(),
         "metrics": state.metrics.snapshot(),
         "connections": state.live_conns.json(),
@@ -1544,7 +1565,6 @@ async fn proxy(
             let shut_up = shutdown_rx.clone();
             let shut_down = shutdown_rx;
             let (answer_tx, answer_rx) = mpsc::channel(ANSWERS_IN_FLIGHT);
-            let profile = state.cfg.profile.as_str();
             // What this socket learned of Hermes lives with this socket (`wire.rs`).
             let wire = Arc::new(std::sync::Mutex::new(crate::wire::Wire::new(state.wire.clone())));
             let wire_up = wire.clone();
@@ -1557,7 +1577,20 @@ async fn proxy(
                 r
             };
             let down = async {
-                let r = pump_down(cr, us, td_down, shut_down, idle, leg, profile, answer_tx, wire).await;
+                // The bots are read per frame: a frame that names a bot the server has just stopped offering
+                // is refused from that moment (karga-dev #14).
+                let r = pump_down(
+                    cr,
+                    us,
+                    td_down,
+                    shut_down,
+                    idle,
+                    leg,
+                    &state.bots,
+                    answer_tx,
+                    wire,
+                )
+                .await;
                 let _ = td_tx.send(true);
                 r
             };
@@ -2069,6 +2102,11 @@ mod tests {
         }
     }
 
+    /// One bot, `default` (tests).
+    fn roster(default: &str) -> Arc<crate::bots::Roster> {
+        crate::bots::Roster::new(default, &[])
+    }
+
     #[tokio::test]
     async fn pump_down_relays_close_and_drops_ping() {
         let ((_, td), (_, sd)) = watches();
@@ -2078,8 +2116,18 @@ mod tests {
             Ok(Message::Ping(vec![])),
             Ok(axum_frame(1000, "bye")),
         ]);
-        let (reason, stats) =
-            pump_down(src, ChannelSink(tx), td, sd, Duration::from_secs(60), Leg::Off, "default", answer_sink(), fresh_wire()).await;
+        let (reason, stats) = pump_down(
+            src,
+            ChannelSink(tx),
+            td,
+            sd,
+            Duration::from_secs(60),
+            Leg::Off,
+            &roster("default"),
+            answer_sink(),
+            fresh_wire(),
+        )
+        .await;
         assert_eq!(reason, EndReason::ForwardedClose);
         assert_eq!(stats.frames, 2); // ping dropped
         let got = drain(&mut rx);
@@ -2093,22 +2141,142 @@ mod tests {
         }
     }
 
-    // ── K68: every frame reaches the server's profile ───────────────────
+    // ── K68: every frame reaches a bot of this server ───────────────────
 
     #[tokio::test]
-    async fn pump_down_aims_a_phones_default_at_the_servers_profile() {
+    async fn a_frame_naming_a_bot_goes_up_as_it_came_and_one_naming_another_profile_is_refused() {
+        // karga-dev #14: nothing is redirected. This server's one bot is `karga-test`, so `default` is a
+        // profile it does not offer (V, 2026-12-13: refuse, as Hermes does).
         let ((_, td), (_, sd)) = watches();
         let (tx, mut rx) = mpsc::unbounded_channel::<TM>();
-        let src = stream::iter(vec![Ok::<Message, io::Error>(Message::Text(
-            r#"{"id":3,"method":"session.create","params":{"profile":"default","source":"karga"}}"#.to_string(),
-        ))]);
-        let (reason, _) =
-            pump_down(src, ChannelSink(tx), td, sd, Duration::from_secs(60), Leg::Off, "karga-test", answer_sink(), fresh_wire()).await;
+        let (answer_tx, mut answer_rx) = mpsc::channel(ANSWERS_IN_FLIGHT);
+        let frames = [
+            r#"{"id":3,"method":"session.create","params":{"profile":"karga-test","source":"karga"}}"#,
+            r#"{"id":4,"method":"session.create","params":{"profile":"default","source":"karga"}}"#,
+            r#"{"id":5,"method":"session.list","params":{}}"#,
+        ];
+        let src = stream::iter(
+            frames
+                .iter()
+                .map(|f| Ok::<Message, io::Error>(Message::Text(f.to_string())))
+                .collect::<Vec<_>>(),
+        );
+        let (reason, stats) = pump_down(
+            src,
+            ChannelSink(tx),
+            td,
+            sd,
+            Duration::from_secs(60),
+            Leg::Off,
+            &roster("karga-test"),
+            answer_tx,
+            fresh_wire(),
+        )
+        .await;
         assert_eq!(reason, EndReason::ClientGone);
+        assert_eq!(stats.frames, 2, "the refused frame never went upstream");
         let got = drain(&mut rx);
-        let sent: serde_json::Value = serde_json::from_str(&text_of(&got[0])).expect("json");
-        assert_eq!(sent["params"]["profile"], "karga-test");
-        assert_eq!(sent["params"]["source"], "karga");
+        assert_eq!(
+            text_of(&got[0]),
+            frames[0],
+            "a frame naming a bot is forwarded byte for byte"
+        );
+        assert_eq!(
+            text_of(&got[1]),
+            frames[2],
+            "and one naming none, which the default bot answers"
+        );
+        let refused = json_of(
+            &answer_rx
+                .try_recv()
+                .expect("the refusal went to the phone's leg"),
+        );
+        assert_eq!(refused["id"], 4, "it answers the request it refuses");
+        assert_eq!(refused["error"]["code"], 4001);
+        assert_eq!(refused["error"]["message"], "profile_mismatch");
+    }
+
+    #[tokio::test]
+    async fn a_profiles_list_answer_reaches_the_phone_with_the_servers_bots_only() {
+        // karga-dev #14: Hermes lists every profile on the machine; the phone gets this server's bots, without
+        // their home paths, on either wire (no `gateway.ready` was seen on this socket).
+        let ((_, td), (_, sd)) = watches();
+        let (up_tx, mut up_rx) = mpsc::unbounded_channel::<TM>();
+        let (answer_tx, answer_rx) = mpsc::channel(ANSWERS_IN_FLIGHT);
+        let roster = crate::bots::Roster::new("karga", &["ops".to_owned()]);
+        roster.learn(&[
+            ("default".to_owned(), true),
+            ("karga".to_owned(), true),
+            ("ops".to_owned(), true),
+        ]);
+        let wire = Arc::new(std::sync::Mutex::new(crate::wire::Wire::new(
+            crate::wire::Shared::in_memory_with(roster.clone()),
+        )));
+        let ask = r#"{"jsonrpc":"2.0","id":9,"method":"profiles.list","params":{"include_sessions":true}}"#;
+        let src = stream::iter(vec![Ok::<Message, io::Error>(Message::Text(
+            ask.to_string(),
+        ))]);
+        pump_down(
+            src,
+            ChannelSink(up_tx),
+            td,
+            sd,
+            Duration::from_secs(60),
+            Leg::Off,
+            &roster,
+            answer_tx,
+            wire.clone(),
+        )
+        .await;
+        let asked = drain(&mut up_rx);
+        assert_eq!(text_of(&asked[0]), ask, "the request goes up as it came");
+
+        let ((_, td), (_, sd)) = watches();
+        let (client_tx, mut client_rx) = mpsc::unbounded_channel::<Message>();
+        let row = |name: &str| {
+            format!(
+                r#"{{"name":"{name}","path":"/home/user/.hermes/profiles/{name}","display_name":"{name}"}}"#
+            )
+        };
+        let answer = format!(
+            r#"{{"jsonrpc":"2.0","id":9,"result":{{"profiles":[{},{}],"bot_mode_protocol":true}}}}"#,
+            row("maintainer"),
+            row("ops")
+        );
+        let hermes = stream::iter(vec![Ok::<TM, io::Error>(TM::Text(answer))]);
+        let (_, _) = pump_up(
+            hermes,
+            ChannelSink(client_tx),
+            td,
+            sd,
+            Duration::from_secs(60),
+            Leg::Off,
+            answer_rx,
+            wire,
+        )
+        .await;
+        let delivered = drain(&mut client_rx);
+        let texts: Vec<String> = delivered
+            .iter()
+            .filter_map(|m| match m {
+                Message::Text(t) => Some(t.as_str().to_owned()),
+                _ => None,
+            })
+            .collect();
+        let narrowed: serde_json::Value = serde_json::from_str(&texts[0]).unwrap();
+        let names: Vec<&str> = narrowed["result"]["profiles"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| r["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(names, ["ops"], "maintainer is no bot of this server, and the default bot was not in Hermes' answer to begin with");
+        assert!(
+            narrowed["result"]["profiles"][0].get("path").is_none(),
+            "no home path reaches the phone"
+        );
+        assert_eq!(narrowed["result"]["profiles"][0]["display_name"], "ops");
+        assert_eq!(narrowed["id"], 9);
     }
 
     #[tokio::test]
@@ -2120,8 +2288,18 @@ mod tests {
             Ok::<Message, io::Error>(Message::Text(r#"{"id":4,"method":"profiles.create","params":{"name":"x"}}"#.to_string())),
             Ok(Message::Text(r#"{"id":5,"method":"gateway.ping"}"#.to_string())),
         ]);
-        let (reason, stats) =
-            pump_down(src, ChannelSink(up_tx), td, sd, Duration::from_secs(60), Leg::Off, "work", answer_tx, fresh_wire()).await;
+        let (reason, stats) = pump_down(
+            src,
+            ChannelSink(up_tx),
+            td,
+            sd,
+            Duration::from_secs(60),
+            Leg::Off,
+            &roster("work"),
+            answer_tx,
+            fresh_wire(),
+        )
+        .await;
         assert_eq!(reason, EndReason::ClientGone);
         assert_eq!(stats.frames, 1, "only the ping went upstream");
         let upstream: Vec<TM> = drain(&mut up_rx).into_iter().filter(|m| matches!(m, TM::Text(_))).collect();
@@ -2191,7 +2369,7 @@ mod tests {
             sd,
             Duration::from_secs(60),
             Leg::Off,
-            "default",
+            &roster("default"),
             answer_tx,
             wire.clone(),
         )
@@ -2501,6 +2679,7 @@ mod tests {
             dictation: None,
             locale_file: std::path::PathBuf::from("/nonexistent-locale-en.yaml"),
             profile: "default".to_string(),
+            bots: vec![],
             hermes_root: std::path::PathBuf::from("/nonexistent-hermes"),
             media: Default::default(),
             push: Default::default(),

@@ -25,6 +25,7 @@ fn paired_cfg() -> crate::config::Config {
         dictation: None,
         locale_file: std::path::PathBuf::from("/nonexistent-locale-en.yaml"),
         profile: "default".to_string(),
+        bots: vec![],
         hermes_root: std::path::PathBuf::from(
             std::env::var("KARGA_PIN_PROBE_HERMES_ROOT").unwrap_or_else(|_| "/nonexistent".into()),
         ),

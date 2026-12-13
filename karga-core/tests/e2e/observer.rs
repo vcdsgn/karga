@@ -413,6 +413,7 @@ async fn spawn_obs_sidecar_known(
         dictation: None,
         locale_file: "/nonexistent-locale-en.yaml".into(),
         profile: "default".to_string(),
+        bots: vec![],
         hermes_root: "/nonexistent-hermes".into(),
         media: Default::default(),
         push,
@@ -425,12 +426,19 @@ async fn spawn_obs_sidecar_known(
     // push.rs; here we test the observer).
     hub.state().register(&fp_of(sk), &fcm_token("obs"), 0);
     let live = crate::proxy::LiveDevices::default();
-    // The wire step's shared part: one for the observer and the router, as in the daemon.
-    let wire = crate::wire::Shared::load(&dir);
+    // The wire step's shared part and the bots: one each for the observer and the router, as in the daemon.
+    let bots = crate::bots::Roster::new(&cfg.profile, &cfg.bots);
+    let wire = crate::wire::Shared::load(&dir, bots.clone());
     wire.chats.remember(known.iter().copied());
-    let _observer =
-        crate::observer::spawn(cfg.clone(), hub.clone(), live.clone(), metrics.clone(), wire.clone())
-            .expect("observer spawned (push enabled)");
+    let _observer = crate::observer::spawn(
+        cfg.clone(),
+        hub.clone(),
+        live.clone(),
+        metrics.clone(),
+        wire.clone(),
+        bots.clone(),
+    )
+    .expect("observer spawned (push enabled)");
     let (tx, _rx) = tokio::sync::watch::channel(false);
     let shutdown = Arc::new(tx);
     let app = crate::proxy::router_with_push(
@@ -443,6 +451,7 @@ async fn spawn_obs_sidecar_known(
         live,
         metrics.clone(),
         wire,
+        bots,
     );
     let listener = TcpListener::bind("127.0.0.1:0")
         .await

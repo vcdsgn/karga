@@ -436,16 +436,17 @@ async fn shutdown_watch_closes_live_client_and_503s_new_ones() {
     );
 }
 
-/// K68 end to end: whatever profile the phone names, the dashboard is asked for the server's; a frame naming
-/// another profile in any other way never reaches it, and the phone gets Hermes' own refusal.
+/// K68 and karga-dev #14 end to end: a frame naming a bot of this server reaches the dashboard as it came;
+/// one naming any other profile never does, and the phone gets Hermes' own refusal for it. Nothing is
+/// redirected: this server's one bot is `karga-test`, so `default` is a profile it does not offer.
 #[tokio::test]
-async fn every_frame_reaches_the_servers_profile_and_no_other() {
+async fn every_frame_reaches_a_bot_of_the_server_and_no_other_profile() {
     let up = FakeUpstream::bind().await;
     let side = spawn_sidecar_in(up.addr.port(), IDLE, &[&test_key(1)], "karga-test").await;
     let mut cli = signed_connect(side.addr, &test_key(1)).await.expect("upgrade");
     let mut upstream = up.accept().await;
 
-    cli.send(TM::Text(r#"{"jsonrpc":"2.0","id":1,"method":"session.create","params":{"profile":"default","source":"karga"}}"#.into()))
+    cli.send(TM::Text(r#"{"jsonrpc":"2.0","id":1,"method":"session.create","params":{"profile":"karga-test","source":"karga"}}"#.into()))
         .await
         .unwrap();
     let sent: serde_json::Value = match recv_msg(&mut upstream, RECV_SLACK).await {
@@ -456,8 +457,18 @@ async fn every_frame_reaches_the_servers_profile_and_no_other() {
     assert_eq!(sent["method"], "session.create");
 
     for (id, refused) in [
-        (2, r#"{"jsonrpc":"2.0","id":2,"method":"profiles.create","params":{"name":"x"}}"#),
-        (3, r#"{"jsonrpc":"2.0","id":3,"method":"cron.manage","params":{"action":"add","deliver":"bot-chat:default"}}"#),
+        (
+            2,
+            r#"{"jsonrpc":"2.0","id":2,"method":"session.create","params":{"profile":"default","source":"karga"}}"#,
+        ),
+        (
+            3,
+            r#"{"jsonrpc":"2.0","id":3,"method":"profiles.create","params":{"name":"x"}}"#,
+        ),
+        (
+            4,
+            r#"{"jsonrpc":"2.0","id":4,"method":"cron.manage","params":{"action":"add","deliver":"bot-chat:default"}}"#,
+        ),
     ] {
         cli.send(TM::Text(refused.into())).await.unwrap();
         let answer: serde_json::Value = match recv_msg(&mut cli, RECV_SLACK).await {

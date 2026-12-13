@@ -86,13 +86,15 @@ fn check_unit_path(path: &Path) -> Result<()> {
     Ok(())
 }
 
-/// The server's config. `profile` is the Hermes profile the wizard saved, the one every paired phone reaches (K68);
-/// a name `settings::profile_name` accepts, so it needs no quoting beyond TOML's.
+/// The server's config. `profile` is the default bot, the Hermes profile the wizard saved (K68): the one a
+/// paired phone reaches without naming one. Other bots are opt-in (karga-dev #14): a `bots` line names each.
+/// The wizard writes none, so a new install offers the default bot alone, as before bots existed. The names
+/// are ones `settings::profile_name` accepts, so they need no quoting beyond TOML's.
 pub fn render_config(bind: Ipv4Addr, profile: &str) -> String {
     let server = server_port();
     let dashboard = dashboard_port();
     format!(
-        "bind = \"{bind}:{server}\"\nupstream = \"ws://127.0.0.1:{dashboard}/api/ws\"\nprofile = \"{profile}\"\nidle_timeout_secs = 300\n"
+        "bind = \"{bind}:{server}\"\nupstream = \"ws://127.0.0.1:{dashboard}/api/ws\"\nprofile = \"{profile}\"\nidle_timeout_secs = 300\n# Other bots this server offers a paired phone: Hermes profiles its gateway serves, named one per line.\n# bots = [\"work\"]\n"
     )
 }
 
@@ -1737,6 +1739,12 @@ mod tests {
         // K68: the profile the wizard saved, the one every paired phone reaches.
         let cfg: crate::config::Config = toml::from_str(&text).unwrap();
         assert_eq!(cfg.profile, "karga");
+        // karga-dev #14: other bots are opt-in. The template shows how, commented out, and names none.
+        assert!(text.contains("# bots = [\"work\"]\n"), "{text}");
+        assert!(
+            cfg.bots.is_empty(),
+            "a new install offers the default bot alone"
+        );
     }
 
     #[test]

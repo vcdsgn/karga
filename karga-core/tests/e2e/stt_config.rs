@@ -34,6 +34,7 @@ fn base_cfg(dictation: Option<crate::config::DictationConfig>) -> crate::config:
         dictation,
         locale_file: PathBuf::from("/nonexistent-locale-en.yaml"),
         profile: "default".to_string(),
+        bots: vec![],
         hermes_root: PathBuf::from("/nonexistent-hermes"),
         media: Default::default(),
         push: Default::default(),

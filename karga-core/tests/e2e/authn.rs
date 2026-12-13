@@ -244,6 +244,12 @@ async fn health_is_unauthenticated_and_complete() {
     assert_eq!(v["service"].as_str(), Some("karga-core"));
     // K68: the server names the Hermes profile it serves, so a phone can show it (the pairing contract carries none)
     assert_eq!(v["profile"].as_str(), Some("default"));
+    // karga-dev #14: every bot the server offers, the default one first, each with whether the gateway serves
+    // it. This server names no other, and nothing here has asked a gateway.
+    assert_eq!(
+        v["profiles"],
+        serde_json::json!([{"name": "default", "served": true}])
+    );
     for key in [
         "handshakes_accepted",
         "handshakes_rejected",

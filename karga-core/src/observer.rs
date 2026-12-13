@@ -90,14 +90,16 @@ const FAR_FUTURE: Duration = Duration::from_secs(86_400 * 365 * 50);
 
 type Ws = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
-/// Spawn the observer task. `None` (nothing spawned) when push is disabled —
-/// the daemon then runs exactly as before N12.
+/// Spawn the wake watchers: one observer per bot this server offers (karga-dev #14), each on a socket of
+/// karga-core's own, started and stopped as the roster changes. `None` (nothing spawned) when push is
+/// disabled — the daemon then runs exactly as before N12.
 pub fn spawn(
     cfg: Config,
     hub: PushHub,
     live: LiveDevices,
     metrics: Arc<Metrics>,
     wire: crate::wire::Shared,
+    roster: Arc<crate::bots::Roster>,
 ) -> Option<tokio::task::JoinHandle<()>> {
     if !cfg.push.enabled {
         tracing::info!("push disabled: observer not started");
@@ -108,24 +110,62 @@ pub fn spawn(
     // by the dashboard. The string carries the dashboard token: it is
     // never logged (AUDIT F7.4).
     let upstream = cfg.upstream_url();
-    // K68: the Bot Chat held is the one of the profile the server's phones reach, never `[push] profile`.
-    let pcfg = PushConfig { profile: cfg.profile.clone(), ..cfg.push.clone() };
+    let push = cfg.push;
+    let chats = wire.chats;
     Some(tokio::spawn(async move {
-        let mut obs = Observer {
-            hub,
-            live,
-            metrics,
-            chats: wire.chats,
-            held: HashSet::new(),
-            settling: HashMap::new(),
-            baselined: false,
-            next_id: 1,
-        };
-        obs.run(upstream, pcfg).await;
+        // K68, karga-dev #14: a bot's Bot Chat is held under that bot's own profile, never `[push] profile`.
+        let mut changes = roster.subscribe();
+        let mut watching: Vec<(String, tokio::sync::watch::Sender<bool>)> = Vec::new();
+        loop {
+            let bots = roster.get();
+            watching.retain(|(bot, stop)| {
+                if bots.offers(bot) {
+                    true
+                } else {
+                    tracing::info!(bot = %bot, "observer stopped: the server no longer offers this bot");
+                    let _ = stop.send(true);
+                    false
+                }
+            });
+            for bot in bots.all() {
+                if watching.iter().any(|(watched, _)| watched == &bot.name) {
+                    continue;
+                }
+                let (stop, stopped) = tokio::sync::watch::channel(false);
+                let mut observer = Observer {
+                    bot: bot.name.clone(),
+                    hub: hub.clone(),
+                    live: live.clone(),
+                    metrics: metrics.clone(),
+                    chats: chats.clone(),
+                    held: HashSet::new(),
+                    settling: HashMap::new(),
+                    baselined: false,
+                    next_id: 1,
+                };
+                let pcfg = push.clone();
+                let dial = upstream.clone();
+                // The observer is owned by its task: it ends when `run` returns.
+                tokio::spawn(async move {
+                    observer.run(dial, pcfg, stopped).await;
+                });
+                tracing::info!(bot = %bot.name, served = bot.served, "observer started");
+                watching.push((bot.name.clone(), stop));
+            }
+            // The next roster change; the roster is gone only when the server is.
+            if changes.changed().await.is_err() {
+                break;
+            }
+        }
+        for (_, stop) in watching {
+            let _ = stop.send(true);
+        }
     }))
 }
 
 struct Observer {
+    /// The bot whose Bot Chat this observer holds, named on every request it sends.
+    bot: String,
     hub: PushHub,
     live: LiveDevices,
     metrics: Arc<Metrics>,
@@ -210,28 +250,44 @@ fn reply_row_present(history: &serde_json::Value) -> bool {
 }
 
 impl Observer {
-    async fn run(&mut self, upstream: String, pcfg: PushConfig) {
+    /// Until `stop` says so (the server no longer offers this bot), whatever the dashboard does.
+    async fn run(
+        &mut self,
+        upstream: String,
+        pcfg: PushConfig,
+        mut stop: tokio::sync::watch::Receiver<bool>,
+    ) {
         let mut backoff = BACKOFF_START;
         let mut auth_warned = false; // 401/403 WARN said once per refusal streak
         loop {
             // N12.3: same dial as the proxy's upstream leg (proxy.rs) —
             // tokened URL, 16 MiB buffered-message cap (tungstenite defaults
             // to 64 MiB), TCP_NODELAY on the loopback leg.
-            match tokio_tungstenite::connect_async_with_config(
-                upstream.as_str(),
-                Some(TsWsConfig {
-                    max_message_size: Some(MAX_MESSAGE_BYTES),
-                    ..Default::default()
-                }),
-                true,
-            )
-            .await
-            {
+            match tokio::select! {
+                dialed = tokio_tungstenite::connect_async_with_config(
+                    upstream.as_str(),
+                    Some(TsWsConfig {
+                        max_message_size: Some(MAX_MESSAGE_BYTES),
+                        ..Default::default()
+                    }),
+                    true,
+                ) => dialed,
+                _ = stop.changed() => {
+                    tracing::info!(bot = %self.bot, "observer stopped");
+                    return;
+                }
+            } {
                 Ok((ws, _)) => {
                     self.metrics.observer_reconnect();
-                    tracing::info!("observer (re)connected");
+                    tracing::info!(bot = %self.bot, "observer (re)connected");
                     auth_warned = false;
-                    let ready = self.session(ws, &pcfg).await;
+                    let ready = tokio::select! {
+                        ready = self.session(ws, &pcfg) => ready,
+                        _ = stop.changed() => {
+                            tracing::info!(bot = %self.bot, "observer stopped");
+                            return;
+                        }
+                    };
                     // A session that reached gateway.ready resets the
                     // backoff; a failed handshake does not.
                     if ready {
@@ -257,12 +313,19 @@ impl Observer {
                     } else {
                         // `%e` renders as e.g. "HTTP error: 403 Forbidden" —
                         // tungstenite errors never carry the URL.
-                        tracing::warn!(error = %e, "observer connect failed");
+                        tracing::warn!(bot = %self.bot, error = %e, "observer connect failed");
                     }
                 }
             }
             tracing::info!(?backoff, "observer reconnecting");
-            tokio::time::sleep(backoff).await;
+            // karga-dev #14: the wait for the next dial ends when the server stops offering this bot.
+            tokio::select! {
+                _ = tokio::time::sleep(backoff) => {}
+                _ = stop.changed() => {
+                    tracing::info!(bot = %self.bot, "observer stopped");
+                    return;
+                }
+            }
             backoff = (backoff * 2).min(BACKOFF_CAP);
         }
     }
@@ -519,7 +582,7 @@ impl Observer {
                             flow.bot_chat.clear();
                             flow.last_rows = rows.clone();
                             let (marks, growth) =
-                                self.process_list(ws, &rows, pcfg, &mut flow.bot_chat).await;
+                                self.process_list(ws, &rows, &mut flow.bot_chat).await;
                             if growth.is_empty() {
                                 // No growth: finalize now (the rows may still tell a waited-for
                                 // Bot Chat row where it stands).
@@ -776,7 +839,6 @@ impl Observer {
         &mut self,
         ws: &mut Ws,
         rows: &[serde_json::Value],
-        pcfg: &PushConfig,
         bot_chat: &mut HashSet<String>,
     ) -> (HashMap<String, SweepMark>, Vec<(String, i64)>) {
         let old = self.hub.state().sweep_marks();
@@ -854,21 +916,13 @@ impl Observer {
 
         for sid in &to_resume {
             // Stored-id resume (the dashboard stamps the live-consumer lease
-            // itself); source/profile per R4c §2.3. The profile is the
-            // server's own (K68), which is also the dashboard's launch
-            // profile; empty → null → that launch profile.
-            let profile = if pcfg.profile.is_empty() {
-                serde_json::Value::Null
-            } else {
-                serde_json::json!(pcfg.profile)
-            };
+            // itself); source per R4c §2.3. `send` names the bot (K68, karga-dev #14).
             self.send(
                 ws,
                 "session.resume",
                 serde_json::json!({
                     "session_id": sid,
                     "source": "karga",
-                    "profile": profile,
                 }),
             )
             .await;
@@ -977,10 +1031,19 @@ impl Observer {
     }
 
     /// Send one JSON-RPC request; returns its id (0 on send failure, which
-    /// the caller treats as a dead connection).
-    async fn send(&mut self, ws: &mut Ws, method: &str, params: serde_json::Value) -> u64 {
+    /// the caller treats as a dead connection). Every `session.*` request names
+    /// the bot this observer watches (K68, karga-dev #14): each of those takes a
+    /// `profile` in Hermes' contracts (`SessionParams`, `ProfileParams`) and is
+    /// answered from that bot's own store. `client.capabilities` takes none, and
+    /// Hermes refuses a parameter it does not know (4000).
+    async fn send(&mut self, ws: &mut Ws, method: &str, mut params: serde_json::Value) -> u64 {
         let id = self.next_id;
         self.next_id += 1;
+        if method.starts_with("session.") {
+            if let Some(params) = params.as_object_mut() {
+                params.insert("profile".to_owned(), serde_json::json!(self.bot));
+            }
+        }
         let frame = serde_json::json!({
             "jsonrpc": "2.0",
             "id": id,
@@ -990,7 +1053,7 @@ impl Observer {
         match ws.send(Message::Text(frame.to_string())).await {
             Ok(()) => id,
             Err(e) => {
-                tracing::warn!(method, error = %e, "observer: send failed");
+                tracing::warn!(bot = %self.bot, method, error = %e, "observer: send failed");
                 0
             }
         }

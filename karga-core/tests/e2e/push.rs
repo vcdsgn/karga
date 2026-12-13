@@ -418,6 +418,7 @@ fn push_cfg(
         dictation: None,
         locale_file: "/nonexistent-locale-en.yaml".into(),
         profile: "default".to_string(),
+        bots: vec![],
         hermes_root: "/nonexistent-hermes".into(),
         media: Default::default(),
         push,
@@ -472,6 +473,7 @@ async fn spawn_push_sidecar_tweaked(
     let state_path = cfg.push.state_file.clone();
     let (tx, _rx) = tokio::sync::watch::channel(false);
     let shutdown = Arc::new(tx);
+    let bots = crate::bots::Roster::new(&cfg.profile, &cfg.bots);
     let app = crate::proxy::router_with_push(
         cfg,
         crate::config::DeviceStore::new(parsed),
@@ -481,7 +483,8 @@ async fn spawn_push_sidecar_tweaked(
         hub.clone(),
         crate::proxy::LiveDevices::default(),
         metrics.clone(),
-        crate::wire::Shared::load(&dir),
+        crate::wire::Shared::load(&dir, bots.clone()),
+        bots,
     );
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await

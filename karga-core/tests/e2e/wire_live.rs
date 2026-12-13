@@ -126,13 +126,15 @@ async fn live_a_paired_phone_talks_to_a_hermes_behind_a_session_authority() {
         dictation: None,
         locale_file: std::path::PathBuf::from("/nonexistent-locale-en.yaml"),
         profile: "default".to_string(),
+        bots: vec![],
         hermes_root: std::path::PathBuf::from("/nonexistent-hermes"),
         media: Default::default(),
         push: Default::default(),
         notifications: Default::default(),
     };
     let keys = cfg.device_keys().expect("device keys parse");
-    let wire = crate::wire::Shared::load(&dir);
+    let bots = crate::bots::Roster::new(&cfg.profile, &cfg.bots);
+    let wire = crate::wire::Shared::load(&dir, bots.clone());
     let _watch = wire.clone().watch(cfg.upstream_url());
     let metrics = Arc::new(crate::metrics::Metrics::default());
     let hub = crate::fcm::PushHub::production(&cfg.push, metrics.clone()).expect("push hub");
@@ -148,6 +150,7 @@ async fn live_a_paired_phone_talks_to_a_hermes_behind_a_session_authority() {
         LiveDevices::default(),
         metrics,
         wire.clone(),
+        bots,
     );
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await

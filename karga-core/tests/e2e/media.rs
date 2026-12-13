@@ -414,6 +414,7 @@ async fn spawn_media_sidecar(
         dictation: None,
         locale_file: std::path::PathBuf::from("/nonexistent-locale-en.yaml"),
         profile: "default".to_string(),
+        bots: vec![],
         hermes_root: std::path::PathBuf::from("/nonexistent-hermes"),
         media,
         push: Default::default(),

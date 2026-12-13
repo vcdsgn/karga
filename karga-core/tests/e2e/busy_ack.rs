@@ -23,6 +23,7 @@ fn paired_cfg(locale_file: &str) -> crate::config::Config {
         dictation: None,
         locale_file: std::path::PathBuf::from(locale_file),
         profile: "default".to_string(),
+        bots: vec![],
         hermes_root: std::path::PathBuf::from("/nonexistent-hermes"),
         media: Default::default(),
         push: Default::default(),

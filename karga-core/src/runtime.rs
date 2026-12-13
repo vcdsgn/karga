@@ -1,11 +1,11 @@
 //! Shared legacy bridge runtime. Moving it must not alter wire or lifecycle behavior.
 
 use crate::config::DeviceStore;
-use crate::{cli, config, fcm, metrics, observer, pairing, proxy};
+use crate::{cli, config, fcm, hermes, metrics, observer, pairing, proxy};
 use anyhow::{Context, Result};
 use std::future::IntoFuture;
 use std::net::SocketAddr;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::watch;
@@ -16,6 +16,69 @@ const DRAIN_TIMEOUT: Duration = Duration::from_secs(10);
 /// How often the config file is checked for allowlist changes (AUDIT F11:
 /// `pair`/`unpair` take effect without bouncing live connections).
 const RELOAD_POLL: Duration = Duration::from_secs(5);
+/// How often the gateway is asked which bots it serves (karga-dev #14): one identify on its control socket
+/// and one list, a few kilobytes. A profile added on the machine, or a gateway that started after karga-core,
+/// is offered without a restart of karga-core.
+const ASK_BOTS_EVERY: Duration = Duration::from_secs(30);
+
+/// Ask the gateway which bots it serves and teach the roster (`bots.rs`), the way `karga setup` asks it
+/// (`Gateway::profiles`). `Err` when the gateway could not be asked (not running, or not this machine's):
+/// the roster then keeps what it last knew.
+async fn ask_bots(home: &Path, roster: &crate::bots::Roster) -> hermes::Result<()> {
+    let listed = hermes::Gateway::discover(home).await?.profiles().await?;
+    let flags: Vec<(String, bool)> = listed
+        .iter()
+        .map(|profile| (profile.name.clone(), profile.served))
+        .collect();
+    roster.learn(&flags);
+    Ok(())
+}
+
+/// Hermes' home, read as `karga setup` reads it (`setup::backend::from_environment`): `$HOME`, and
+/// `HERMES_HOME` when it is set.
+fn hermes_home() -> hermes::Result<PathBuf> {
+    let user = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .ok_or(hermes::Error::UnsafeControl)?;
+    let explicit = std::env::var_os("HERMES_HOME").map(PathBuf::from);
+    hermes::default_home(&user, explicit.as_deref())
+}
+
+/// [`ask_bots`] now and every [`ASK_BOTS_EVERY`]. A change of the bots gets a line, and a gateway that stops
+/// answering one warning per streak: nothing is retried faster for being logged more. The task ends with
+/// the process.
+fn watch_bots(home: PathBuf, roster: Arc<crate::bots::Roster>) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        let mut last = roster.get();
+        let mut warned = false;
+        loop {
+            match ask_bots(&home, &roster).await {
+                Ok(()) => {
+                    if warned {
+                        tracing::info!("the gateway answers again: its bots are asked as before");
+                        warned = false;
+                    }
+                    let now = roster.get();
+                    if now != last {
+                        tracing::info!(bots = ?now.health(), "the bots this server offers changed");
+                        last = now;
+                    }
+                }
+                Err(e) if !warned => {
+                    tracing::warn!(
+                        error = %e,
+                        secs = ASK_BOTS_EVERY.as_secs(),
+                        "the gateway could not be asked which bots it serves; they stay as last known and are asked again"
+                    );
+                    warned = true;
+                }
+                Err(_) => {}
+            }
+            tokio::time::sleep(ASK_BOTS_EVERY).await;
+        }
+    })
+}
 
 pub async fn run_legacy(args: Vec<String>) -> Result<()> {
     crate::identity::check()?;
@@ -67,11 +130,33 @@ async fn serve() -> Result<()> {
     let push_hub = fcm::PushHub::production(&cfg.push, metrics.clone())
         .expect("push hub (config validation covers the service account)");
     let live = proxy::LiveDevices::default();
+    // The bots this server offers a paired phone (karga-dev #14): from the config now, and from the gateway's
+    // own answer as it changes. A config change to them is a restart, like every key but `devices`.
+    let roster = crate::bots::Roster::new(&cfg.profile, &cfg.bots);
     // The wire step's shared part (`wire.rs`): every phone socket's step, the observer and the model
-    // probe see the same chats Karga opened and the same profile model.
-    let wire = crate::wire::Shared::load(config_file.parent().unwrap_or(std::path::Path::new(".")));
-    let _observer = observer::spawn(cfg.clone(), push_hub.clone(), live.clone(), metrics.clone(), wire.clone());
+    // probe see the same chats Karga opened, the same default bot's model and the same bots.
+    let wire = crate::wire::Shared::load(
+        config_file.parent().unwrap_or(std::path::Path::new(".")),
+        roster.clone(),
+    );
+    let _observer = observer::spawn(
+        cfg.clone(),
+        push_hub.clone(),
+        live.clone(),
+        metrics.clone(),
+        wire.clone(),
+        roster.clone(),
+    );
     let _watch = wire.clone().watch(cfg.upstream_url());
+    // Which of them the gateway serves, asked now and every 30 s (`watch_bots`). A Hermes home that cannot
+    // be read leaves the bots as the config names them: offered, and shown as not served.
+    let _bots = match hermes_home() {
+        Ok(home) => Some(watch_bots(home, roster.clone())),
+        Err(e) => {
+            tracing::warn!(error = %e, "Hermes' home could not be read: the bots stay as the config names them");
+            None
+        }
+    };
 
     let app = proxy::router_with_push(
         cfg.clone(),
@@ -83,6 +168,7 @@ async fn serve() -> Result<()> {
         live,
         metrics.clone(),
         wire,
+        roster,
     );
     let listener = tokio::net::TcpListener::bind(&cfg.bind).await?;
     tracing::info!("listening on {}", cfg.bind);

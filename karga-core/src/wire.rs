@@ -24,6 +24,11 @@
 //! the word `karga` is put back where the app and the observer read it ([`Chats`]). Everything else passes as it
 //! came: `session.resume`, `prompt.submit`, the events, attachments, `clarify.lock`.
 //!
+//! Two things here are Karga's own and not Hermes' wire, on either dialect (karga-dev #14). The answer to a
+//! `profiles.list` a phone asked is narrowed to this server's bots (`Bots`), in the server's order and without
+//! their home paths: Hermes lists every profile on the machine. And the one model kept here is the default
+//! bot's, so a `config.get {key: "provider"}` that names another bot is left to Hermes.
+//!
 //! Back to the phone, one difference is in no declared model. A chat's live information (`info`, in the answers
 //! to `session.create` and `session.resume`) carries `title: null` until Hermes has written a title, where the
 //! apps' generated models say a title is a string that is never null. The Android app then fails to read the
@@ -59,7 +64,7 @@ pub enum Dialect {
     Canonical,
 }
 
-/// What becomes of one text frame from the phone (the profile guard's three outcomes, `profile_guard.rs`).
+/// What becomes of one text frame from the phone (the profile guard's outcomes, `profile_guard.rs`).
 #[derive(Debug, PartialEq, Eq)]
 pub enum Verdict {
     /// Forward the frame exactly as it came.
@@ -70,35 +75,45 @@ pub enum Verdict {
     Answer(String),
 }
 
-/// What every part that speaks of Hermes shares: the chats Karga opened, the profile's model, and what the last
-/// socket of karga-core's own learned of the gateway.
+/// What every part that speaks of Hermes shares: the chats Karga opened, the default bot's model, the bots this
+/// server offers, and what the last socket of karga-core's own learned of the gateway.
 #[derive(Clone)]
 pub struct Shared {
     pub chats: Arc<Chats>,
     pub models: Arc<Models>,
+    /// The bots this server offers a phone (`bots.rs`).
+    pub roster: Arc<crate::bots::Roster>,
     /// What the last socket of karga-core's own learned of Hermes.
     report: Arc<RwLock<Option<Report>>>,
 }
 
 impl Shared {
-    /// Both kept beside the config file.
-    pub fn load(config_dir: &Path) -> Self {
+    /// Chats kept beside the config file; the roster read as it changes.
+    pub fn load(config_dir: &Path, roster: Arc<crate::bots::Roster>) -> Self {
         Self {
             chats: Chats::load(config_dir),
             models: Models::new(),
+            roster,
             report: Arc::new(RwLock::new(None)),
         }
     }
 
-    /// Nothing on disk (tests).
+    /// Nothing on disk (tests): one bot, `default`.
     #[allow(dead_code)]
     pub(crate) fn in_memory() -> Self {
+        Self::in_memory_with(crate::bots::Roster::new("default", &[]))
+    }
+
+    /// Nothing on disk (tests), and these bots.
+    #[allow(dead_code)]
+    pub(crate) fn in_memory_with(roster: Arc<crate::bots::Roster>) -> Self {
         Self {
             chats: Arc::new(Chats {
                 path: PathBuf::new(),
                 chats: Mutex::new(VecDeque::new()),
             }),
             models: Models::new(),
+            roster,
             report: Arc::new(RwLock::new(None)),
         }
     }
@@ -649,6 +664,14 @@ struct Asked {
     session: Option<String>,
 }
 
+/// Whether a `config.get {key: "provider"}` names a bot other than the default one, whose model is the one
+/// kept here. Absent, `null` and `""` name none: the default bot.
+fn names_another_bot(value: Option<&Value>, bots: &crate::bots::Bots) -> bool {
+    value
+        .and_then(Value::as_str)
+        .is_some_and(|named| !named.is_empty() && named != bots.default_bot())
+}
+
 /// A bounded map that forgets what was inserted first.
 struct Bounded<V> {
     cap: usize,
@@ -701,6 +724,8 @@ pub struct Wire {
     /// A question the backend asked (an approval, a clarify): its id → the chat, and the chat's generation
     /// when it was asked.
     prompts: Bounded<(String, i64)>,
+    /// The `profiles.list` requests of this socket, whose answers are narrowed (`profile_guard::Lists`).
+    lists: crate::profile_guard::Lists,
 }
 
 impl Wire {
@@ -712,6 +737,7 @@ impl Wire {
             generations: Bounded::new(MAX_SESSIONS),
             running: Bounded::new(MAX_SESSIONS),
             prompts: Bounded::new(MAX_PROMPTS),
+            lists: crate::profile_guard::Lists::default(),
         }
     }
 
@@ -735,6 +761,8 @@ impl Wire {
         };
         let method = method.to_owned();
         let id = request.get("id").cloned();
+        // The one answer this side rewrites (karga-dev #14): a `profiles.list` is remembered by its id.
+        self.note_list(&method, id.as_ref());
         let session = request
             .get("params")
             .and_then(|params| params.get("session_id"))
@@ -791,6 +819,11 @@ impl Wire {
                 None => return Verdict::Answer(not_found(id)),
             },
             "config.get" if params.get("key").and_then(Value::as_str) == Some("provider") => {
+                // karga-dev #14: the one model kept here is the default bot's. A frame that names another bot
+                // gets Hermes' own answer for it.
+                if names_another_bot(params.get("profile"), &self.shared.roster.get()) {
+                    return Verdict::Forward;
+                }
                 return match self.shared.models.get() {
                     Some(report) => Verdict::Answer(answer(id, report)),
                     // Nothing known yet: let Hermes refuse it, as it would without this step.
@@ -803,6 +836,14 @@ impl Wire {
             Verdict::Rewrite(frame.to_string())
         } else {
             Verdict::Forward
+        }
+    }
+
+    /// A `profiles.list` the phone asked is remembered by its id, for the answer that is narrowed
+    /// (`profile_guard::Lists`).
+    fn note_list(&mut self, method: &str, id: Option<&Value>) {
+        if method == "profiles.list" {
+            self.lists.note(id.unwrap_or(&Value::Null));
         }
     }
 
@@ -833,6 +874,11 @@ impl Wire {
     /// with nothing to learn or translate comes back as the same string, unread beyond a key's name: this
     /// direction carries a reply's deltas.
     pub fn on_hermes_frame(&mut self, text: String) -> String {
+        // Karga's own, on either wire and before anything is read for context (karga-dev #14): the answer to a
+        // `profiles.list` this socket asked, with this server's bots only.
+        if let Some(narrowed) = self.lists.narrow(&text, &self.shared.roster.get()) {
+            return narrowed;
+        }
         // Before `gateway.ready` is seen nothing is translated; until then, only look for it.
         if self.dialect.is_none() {
             if !text.contains("\"gateway.ready\"") {
@@ -1430,7 +1476,7 @@ mod tests {
     #[test]
     fn a_chat_opened_here_is_remembered_from_the_answer_and_called_karga_afterwards() {
         let dir = TempDir::new("chats");
-        let shared = Shared::load(dir.path());
+        let shared = Shared::load(dir.path(), crate::bots::Roster::new("default", &[]));
         let mut wire = Wire::new(shared.clone());
         wire.on_hermes_frame(READY_CANONICAL.to_owned());
         wire.on_phone_frame(
@@ -1663,6 +1709,97 @@ mod tests {
         assert_eq!(
             fresh.shared.models.get(),
             Some(json!({"model":"m4","provider":"p4","providers":["p3"]}))
+        );
+    }
+
+    #[test]
+    fn a_profiles_list_answer_is_narrowed_to_the_servers_bots_on_either_wire() {
+        // karga-dev #14: Hermes lists every profile on the machine, with home paths. The phone gets this
+        // server's bots, in the config's order and without the paths.
+        let roster = crate::bots::Roster::new("karga", &["ops".to_owned()]);
+        roster.learn(&[("default".to_owned(), true), ("ops".to_owned(), true)]);
+        let row = |name: &str| json!({"name": name, "path": format!("/home/user/.hermes/profiles/{name}"), "display_name": name});
+        let answer = |id: u64| {
+            json!({"jsonrpc":"2.0","id":id,"result":{"profiles":[row("default"),row("maintainer"),row("ops")],"bot_mode_protocol":true}}).to_string()
+        };
+        let ask = json!({"jsonrpc":"2.0","id":9,"method":"profiles.list","params":{"include_sessions":true}}).to_string();
+        let names = |text: &str| -> Vec<String> {
+            let narrowed: serde_json::Value = serde_json::from_str(text).unwrap();
+            narrowed["result"]["profiles"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|row| row["name"].as_str().unwrap().to_owned())
+                .collect()
+        };
+        // Before `gateway.ready` nothing else is translated; this is.
+        let mut wire = Wire::new(Shared::in_memory_with(roster.clone()));
+        assert_eq!(wire.on_phone_frame(ask.clone()), Verdict::Forward);
+        let narrowed = wire.on_hermes_frame(answer(9));
+        assert_eq!(
+            names(&narrowed),
+            ["ops"],
+            "default and maintainer are no bots of this server"
+        );
+        let narrowed: serde_json::Value = serde_json::from_str(&narrowed).unwrap();
+        assert!(
+            narrowed["result"]["profiles"][0].get("path").is_none(),
+            "no home path reaches the phone"
+        );
+        assert_eq!(narrowed["result"]["profiles"][0]["display_name"], "ops");
+        assert_eq!(
+            narrowed["result"]["bot_mode_protocol"], true,
+            "the rest of the answer passes as it came"
+        );
+        // An answer to a list this socket never asked is Hermes' own, word for word.
+        let unasked = json!({"jsonrpc":"2.0","id":10,"result":{"profiles":[row("maintainer")]}});
+        assert_eq!(
+            wire.on_hermes_frame(unasked.to_string()),
+            unasked.to_string()
+        );
+        // On the legacy wire, and on the canonical one.
+        for ready in [READY_LEGACY, READY_CANONICAL] {
+            let mut wire = Wire::new(Shared::in_memory_with(roster.clone()));
+            wire.on_hermes_frame(ready.to_owned());
+            assert_eq!(wire.on_phone_frame(ask.clone()), Verdict::Forward);
+            assert_eq!(
+                names(&wire.on_hermes_frame(answer(9))),
+                ["ops"],
+                "{ready:.40}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_model_of_another_bot_is_hermes_own_answer() {
+        // karga-dev #14: the one model kept here is the default bot's. A question that names another bot is
+        // left to Hermes, whatever this side learned of the default bot's model.
+        let roster = crate::bots::Roster::new("karga", &["ops".to_owned()]);
+        let mut wire = Wire::new(Shared::in_memory_with(roster));
+        wire.on_hermes_frame(READY_CANONICAL.to_owned());
+        let options = json!({"jsonrpc":"2.0","id":6,"result":{"model":"example-model","provider":"example-provider","providers":["example-provider"]}});
+        assert_eq!(
+            wire.on_hermes_frame(options.to_string()),
+            options.to_string()
+        );
+        for naming in [None, Some(""), Some("karga")] {
+            let mut params = json!({"key":"provider"});
+            if let Some(named) = naming {
+                params["profile"] = json!(named);
+            }
+            let ask =
+                json!({"jsonrpc":"2.0","id":5,"method":"config.get","params":params}).to_string();
+            assert_eq!(
+                answered(&wire.on_phone_frame(ask))["result"]["model"],
+                "example-model",
+                "{naming:?}"
+            );
+        }
+        let ops = json!({"jsonrpc":"2.0","id":5,"method":"config.get","params":{"key":"provider","profile":"ops"}}).to_string();
+        assert_eq!(
+            wire.on_phone_frame(ops),
+            Verdict::Forward,
+            "ops' model is Hermes' to say"
         );
     }
 

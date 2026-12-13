@@ -2,6 +2,7 @@
 //! Legacy wire names and executable behavior deliberately remain compatible.
 mod api;
 mod auth;
+mod bots;
 mod branch_retries;
 mod chat_pins;
 mod cli;
