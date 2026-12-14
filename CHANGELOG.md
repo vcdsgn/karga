@@ -3,6 +3,17 @@
 What changed in each release of the Android app and the server, newest first. The version is the app's
 `versionName`, with its Play `versionCode`. Decisions are numbered as in [docs/BRIEF.md](docs/BRIEF.md).
 
+## 0.1.12 (versionCode 14), 2026-12-14
+
+### Fixed
+
+- **Chats made outside the phone open with their messages.** Some chats, such as ones started from
+  Hermes on the server, opened empty on the phone: the server sent their messages in a shape the app
+  did not read. The app now reads both shapes, as Hermes Desktop does. Notifications for such a reply
+  read it the same way.
+
+The fix is in the phone app only: install the update on the phone.
+
 ## 0.1.11 (versionCode 13), 2026-12-14
 
 ### Added
