@@ -866,6 +866,8 @@ pub struct AppState {
     pub live: LiveDevices,
     /// Live per-connection counters (BRIEF "Link stability"): what `/health` lists while sessions run.
     pub live_conns: LiveConns,
+    /// The socket each phone has now (karga #23): a socket that authenticates ends the one the phone had.
+    pub sockets: DeviceSockets,
     /// The chats Karga opened through this server and the default bot's model, as the wire step keeps them
     /// (`wire.rs`): every phone socket's step and the observer share them.
     pub wire: crate::wire::Shared,
@@ -1004,6 +1006,7 @@ pub fn router_with_push(
         ),
         live,
         live_conns: LiveConns::default(),
+        sockets: DeviceSockets::default(),
         wire,
         bots,
     });
@@ -1462,6 +1465,70 @@ impl Drop for LiveGuard {
     }
 }
 
+// ── karga #23: one socket per phone ────────────────────────────────────────
+
+/// The socket each phone has now. A phone closes its old socket before it opens a new one (the app's
+/// ConnectionOwner), but the old session can outlive that moment here: a close handshake is bounded, not
+/// instant, and a phone whose network died without a close leaves a session behind until the idle timeout.
+/// So the server settles it itself: a socket that authenticates ends the socket the phone had, and dials
+/// Hermes only once that one has ended. Hermes never has two sockets of one phone, and a session left behind
+/// is gone the moment the phone returns.
+#[derive(Clone, Default)]
+pub struct DeviceSockets {
+    inner: std::sync::Arc<std::sync::Mutex<std::collections::HashMap<String, Arc<DeviceSocket>>>>,
+}
+
+/// One phone socket's handles: the id `/health` and the logs name, what tears its pumps down, and what says
+/// it has ended.
+struct DeviceSocket {
+    conn: u64,
+    teardown: watch::Sender<bool>,
+    ended: watch::Receiver<bool>,
+}
+
+impl DeviceSockets {
+    /// Makes `socket` the phone's socket. The one it replaces, if any, is returned, to be ended.
+    fn set(&self, fp: &str, socket: Arc<DeviceSocket>) -> Option<Arc<DeviceSocket>> {
+        self.inner
+            .lock()
+            .expect("device sockets lock")
+            .insert(fp.to_owned(), socket)
+    }
+
+    /// Forgets the phone's socket, when it is still this one.
+    fn clear(&self, fp: &str, conn: u64) {
+        let mut sockets = self.inner.lock().expect("device sockets lock");
+        if sockets.get(fp).is_some_and(|socket| socket.conn == conn) {
+            sockets.remove(fp);
+        }
+    }
+
+    /// Ends the phone's previous socket and waits, bounded, for it to have ended. False when it did not in
+    /// time: the phone's new socket goes on either way, for a session wedged in its close never holds it.
+    async fn settle(&self, previous: &DeviceSocket) -> bool {
+        let _ = previous.teardown.send(true);
+        let mut ended = previous.ended.clone();
+        let waited = tokio::time::timeout(SEND_GRACE, ended.wait_for(|ended| *ended)).await;
+        waited.is_ok()
+    }
+}
+
+/// Set down when a session's task ends: the phone's socket is forgotten when it is still this one, and a
+/// session waiting for this one to end goes on.
+struct SocketReg {
+    sockets: DeviceSockets,
+    fp: String,
+    conn: u64,
+    ended: watch::Sender<bool>,
+}
+
+impl Drop for SocketReg {
+    fn drop(&mut self) {
+        self.sockets.clear(&self.fp, self.conn);
+        let _ = self.ended.send(true);
+    }
+}
+
 // ── Connection lifecycle ────────────────────────────────────────────────────
 
 /// RAII gauge: one active connection while this guard lives. It owns its
@@ -1519,6 +1586,36 @@ async fn proxy(
         conn,
     };
 
+    // karga #23: one socket per phone. This socket's first act is to end the one the phone had, made before
+    // the dial because the teardown channel is what ends it; Hermes is dialled only once it has ended.
+    let (td_tx, td_up) = watch::channel(false);
+    let td_down = td_tx.subscribe();
+    let (ended_tx, ended_rx) = watch::channel(false);
+    let previous = state.sockets.set(
+        &device,
+        Arc::new(DeviceSocket {
+            conn,
+            teardown: td_tx.clone(),
+            ended: ended_rx,
+        }),
+    );
+    let _socket_reg = SocketReg {
+        sockets: state.sockets.clone(),
+        fp: device.clone(),
+        conn,
+        ended: ended_tx,
+    };
+    if let Some(old) = previous {
+        let settled = state.sockets.settle(&old).await;
+        tracing::info!(
+            conn,
+            device = %device,
+            old_conn = old.conn,
+            settled,
+            "a new socket of this phone ended the previous one"
+        );
+    }
+
     // Raced with SIGTERM during the upgrade handshake — don't even dial.
     if *shutdown_rx.borrow_and_update() {
         close_client_with(client, CLOSE_SHUTDOWN, "sidecar shutting down").await;
@@ -1561,8 +1658,6 @@ async fn proxy(
                     live_down.note_tm(Dir::Down, m);
                 }
             });
-            let (td_tx, td_up) = watch::channel(false);
-            let td_down = td_tx.subscribe();
             let shut_up = shutdown_rx.clone();
             let shut_down = shutdown_rx;
             let (answer_tx, answer_rx) = mpsc::channel(ANSWERS_IN_FLIGHT);
@@ -2834,5 +2929,190 @@ mod tests {
             ended["metrics"]["frames_up"].as_u64().unwrap() >= flood as u64,
             "{ended}"
         );
+    }
+
+    // ── karga #23: one socket per phone ───────────────────────────────────
+
+    /// A phone socket's handles as the session makes them: what the registry holds, what says it was torn down,
+    /// and what says it ended.
+    fn socket(
+        conn: u64,
+    ) -> (
+        Arc<DeviceSocket>,
+        watch::Receiver<bool>,
+        watch::Sender<bool>,
+    ) {
+        let (teardown, torn) = watch::channel(false);
+        let (ended, ended_rx) = watch::channel(false);
+        (
+            Arc::new(DeviceSocket {
+                conn,
+                teardown,
+                ended: ended_rx,
+            }),
+            torn,
+            ended,
+        )
+    }
+
+    #[tokio::test]
+    async fn a_phones_new_socket_takes_the_place_of_the_old_and_waits_bounded_for_its_end() {
+        let sockets = DeviceSockets::default();
+        let (first, mut first_torn, first_ended) = socket(1);
+        assert!(
+            sockets.set("phone", first.clone()).is_none(),
+            "the phone's first socket replaces none"
+        );
+        // (its end is never declared below: the second is the session wedged in its close)
+        let (second, _second_torn, _second_ended) = socket(2);
+        let replaced = sockets.set("phone", second.clone()).unwrap();
+        assert!(
+            Arc::ptr_eq(&replaced, &first),
+            "the second takes the place of the first"
+        );
+
+        // settling the first tears it down at once, and goes on only once it has ended
+        let wait = tokio::spawn({
+            let sockets = sockets.clone();
+            async move { sockets.settle(&first).await }
+        });
+        tokio::time::timeout(Duration::from_secs(5), first_torn.changed())
+            .await
+            .expect("torn down at once")
+            .expect("the receiver is alive");
+        assert!(*first_torn.borrow_and_update());
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(!wait.is_finished(), "it waits for the first to end");
+        first_ended.send(true).unwrap();
+        assert!(
+            tokio::time::timeout(Duration::from_secs(5), wait)
+                .await
+                .expect("it goes on once the first ended")
+                .unwrap(),
+            "ended in time"
+        );
+
+        // a session wedged in its close never holds the phone's new one
+        let (third, _third_torn, _third_ended) = socket(3);
+        sockets.set("phone", third.clone());
+        let wedged = tokio::spawn({
+            let sockets = sockets.clone();
+            async move { sockets.settle(&second).await }
+        });
+        let began = std::time::Instant::now();
+        let settled = tokio::time::timeout(SEND_GRACE + Duration::from_secs(5), wedged)
+            .await
+            .expect("bounded")
+            .unwrap();
+        assert!(
+            !settled,
+            "the second never ended: the new one goes on anyway"
+        );
+        assert!(
+            began.elapsed() >= SEND_GRACE,
+            "it waited as long as it is bounded to"
+        );
+
+        // a session that ends late forgets only itself
+        let (fourth, _fourth_torn, fourth_ended) = socket(4);
+        sockets.set("phone", fourth.clone());
+        sockets.clear("phone", 3);
+        let late = sockets.set("phone", fourth.clone()).unwrap();
+        assert!(
+            Arc::ptr_eq(&late, &fourth),
+            "the third ended after the fourth took its place: the fourth is still the phone's socket"
+        );
+        sockets.clear("phone", 4);
+        assert!(
+            sockets.set("phone", fourth).is_none(),
+            "the fourth ended: the phone has no socket now"
+        );
+        drop(fourth_ended);
+    }
+
+    /// The next event the gateway reports, in order.
+    async fn gateway_event(seen: &mut mpsc::UnboundedReceiver<&'static str>) -> &'static str {
+        tokio::time::timeout(Duration::from_secs(10), seen.recv())
+            .await
+            .expect("the gateway reports in time")
+            .expect("the gateway is still reporting")
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_phones_second_socket_ends_the_first_and_the_phone_has_one_socket() {
+        // a fake gateway that says, for each socket it gets, when it got it and when it closed
+        let gateway = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let gateway_port = gateway.local_addr().unwrap().port();
+        let (seen_tx, mut seen) = mpsc::unbounded_channel::<&'static str>();
+        tokio::spawn(async move {
+            while let Ok((stream, _)) = gateway.accept().await {
+                let _ = seen_tx.send("accepted");
+                let seen_tx = seen_tx.clone();
+                tokio::spawn(async move {
+                    let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
+                    let _ = ws
+                        .send(TM::Text(
+                            r#"{"jsonrpc":"2.0","method":"event","params":{"type":"gateway.ready"}}"#.into(),
+                        ))
+                        .await;
+                    while let Some(Ok(_)) = ws.next().await {}
+                    let _ = seen_tx.send("closed");
+                });
+            }
+        });
+        let (addr, sk) = serve_router(gateway_port, 23).await;
+        let mut first = signed_connect(addr, &sk).await;
+        assert_eq!(
+            gateway_event(&mut seen).await,
+            "accepted",
+            "the first socket reached Hermes"
+        );
+
+        // the phone opens a second socket while the first is still open on this side (V, 2026-12-14, 16:39:05)
+        let _second = signed_connect(addr, &sk).await;
+
+        // the first is closed by the server, and the second took its place at Hermes. Which of the two the gateway
+        // reports first is its own scheduling (two tasks of its own): the first's leg is dropped before the second
+        // dials (`DeviceSockets::settle`), and the registry test above is where that order is proven.
+        tokio::time::timeout(SEND_GRACE + Duration::from_secs(5), async {
+            while let Some(item) = first.next().await {
+                if matches!(item, Ok(TM::Close(_)) | Err(_)) {
+                    break;
+                }
+            }
+        })
+        .await
+        .expect("the first socket is closed by the server");
+        let mut reported = [
+            gateway_event(&mut seen).await,
+            gateway_event(&mut seen).await,
+        ];
+        reported.sort_unstable();
+        assert_eq!(
+            reported,
+            ["accepted", "closed"],
+            "the second reached Hermes, and the first's leg closed"
+        );
+        assert!(
+            tokio::time::timeout(Duration::from_millis(300), seen.recv())
+                .await
+                .is_err(),
+            "the phone's one socket stays open: nothing more to report"
+        );
+        let device = device_fingerprint(&pubkey_b64(&sk));
+        let mut left = None;
+        for _ in 0..100 {
+            let rows = health(addr).await["connections"]
+                .as_array()
+                .unwrap()
+                .clone();
+            if rows.len() == 1 && rows[0]["conn"] == 2 {
+                left = Some(rows);
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let rows = left.expect("the phone's first session left /health");
+        assert_eq!(rows[0]["device"], device);
     }
 }
