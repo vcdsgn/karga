@@ -3,6 +3,26 @@
 What changed in each release of the Android app and the server, newest first. The version is the app's
 `versionName`, with its Play `versionCode`. Decisions are numbered as in [docs/BRIEF.md](docs/BRIEF.md).
 
+## 0.1.11 (versionCode 13), 2026-12-14
+
+### Added
+
+- **Choose a bot on the phone (K79, karga-dev #15).** The drawer has a rail at its left edge with
+  each bot the server offers: one tap switches, and each bot keeps its own chats, Tasks, Automations
+  and Capabilities. A bot's picture shows when it waits for you, has an unread reply, or is working,
+  and the menu button shows when another bot waits for you. A draft stays in the bot where you typed
+  it. A long-press opens the bot's menu: pin it to the top, hide it from the rail, or mute its
+  notifications; Settings › Bots lists them all. These choices stay on this phone.
+- **Notifications name their bot.** Approvals, questions and replies from a bot say which bot, have a
+  channel of their own in the system settings, and show only "New activity — open Karga" on the lock
+  screen. Tapping one opens that bot.
+- **A bot that isn't running says so**, with Try again and a way back to the default bot. A bot that
+  leaves the server returns the app to the default bot.
+- **The demo has two bots**, karga and ops.
+
+With one bot, the drawer shows the rail with that bot alone, and nothing else changes. Install the
+update on the phone; a server offers more bots once they are named in its `karga.toml` (0.1.10).
+
 ## 0.1.10 (versionCode 12), 2026-12-14
 
 ### Fixed
