@@ -94,6 +94,27 @@ internal fun failedTurnReason(message: TranscriptMessage): String? {
  * turn shows what was typed, and [pictures] gives the pills for the row's pictures by its row id. None when the phone
  * kept none and the row says nothing.
  */
+/**
+ * A row's words: its projected `text`, else its raw `content` — a string, or text parts (`text`, `input_text`,
+ * `output_text`). Some rows reach the phone without the projection (seen on chats made outside the
+ * phone); Hermes Desktop falls back the same way (`hydration.ts`).
+ */
+internal fun rowText(message: TranscriptMessage): String? {
+    message.text?.let { return it }
+    return when (val content = message.content) {
+        is JsonPrimitive -> content.takeIf { it.isString }?.content
+        is kotlinx.serialization.json.JsonArray -> content.mapNotNull { part ->
+            val obj = part as? JsonObject ?: return@mapNotNull (part as? JsonPrimitive)?.takeIf { it.isString }?.content
+            val kind = (obj["type"] as? JsonPrimitive)?.content
+            if (kind != null && kind !in TEXT_PARTS) return@mapNotNull null
+            (obj["text"] as? JsonPrimitive)?.takeIf { it.isString }?.content
+        }.joinToString("\n").ifEmpty { null }
+        else -> null
+    }
+}
+
+private val TEXT_PARTS = setOf("text", "input_text", "output_text")
+
 internal fun transcriptTurns(
     messages: List<TranscriptMessage>,
     pictures: (rowId: Long?, refs: List<PictureRef>) -> List<KargaAttachment> = { _, _ -> emptyList() },
@@ -101,7 +122,7 @@ internal fun transcriptTurns(
     val turns = mutableListOf<TypedChatTurn>()
     val early = mutableListOf<String>()
     for (message in messages) {
-        val text = message.text?.takeIf { it.isNotBlank() } ?: continue
+        val text = rowText(message)?.takeIf { it.isNotBlank() } ?: continue
         when (message.role) {
             "user" -> {
                 val notice = noticeText(text, message.displayKind)

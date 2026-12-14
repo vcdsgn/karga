@@ -111,7 +111,9 @@ object WakeDigest {
      * placeholder like "Message".
      */
     fun replyOf(messages: List<TranscriptMessage>): String? =
-        messages.lastOrNull { it.role == "assistant" && !it.text.isNullOrBlank() }?.text
+        messages.asReversed().firstNotNullOfOrNull { row ->
+            com.karga.android.ui.chat.rowText(row)?.takeIf { row.role == "assistant" && it.isNotBlank() }
+        }
 }
 
 /** N14.2: the per-session high-water marks (`message_count` per stored id). */

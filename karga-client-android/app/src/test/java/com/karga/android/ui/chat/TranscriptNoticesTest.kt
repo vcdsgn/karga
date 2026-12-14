@@ -221,4 +221,27 @@ class TranscriptNoticesTest {
         transcriptTurns(listOf(TranscriptMessage(role = "user", rowId = 7L, text = "hello"))) { rowId, _ -> asked += rowId; emptyList<KargaAttachment>() }
         assertEquals(emptyList<Long?>(), asked)
     }
+
+    @Test
+    fun `a row without its projected text is read from its content`() {
+        // the shape a chat made outside the phone arrived in on a live server: `content` only, no `text`
+        val rows = listOf(
+            TranscriptMessage(role = "user", content = JsonPrimitive("Reply with the single word pong")),
+            TranscriptMessage(role = "assistant", content = JsonPrimitive("pong")),
+        )
+        val turns = transcriptTurns(rows)
+        assertEquals(1, turns.size)
+        assertEquals("Reply with the single word pong", turns[0].prompt)
+        assertEquals("pong", turns[0].reply)
+    }
+
+    @Test
+    fun `content parts give their text, the projected text wins, and other parts are left out`() {
+        val parts = kotlinx.serialization.json.Json.parseToJsonElement(
+            """[{"type":"text","text":"look"},{"type":"image_url","image_url":{"url":"x"}},{"type":"output_text","text":"here"}]""",
+        )
+        assertEquals("look\nhere", rowText(TranscriptMessage(role = "user", content = parts)))
+        assertEquals("shown", rowText(TranscriptMessage(role = "user", text = "shown", content = JsonPrimitive("raw"))))
+        assertNull(rowText(TranscriptMessage(role = "user")))
+    }
 }
