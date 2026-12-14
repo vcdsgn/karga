@@ -341,7 +341,8 @@ internal fun KargaChatScreen(
                                 // a turn from history: no record of when things happened
                                 turn.tools.forEach { toolRow(it) }
                                 turn.notices.forEach { KargaReviewNotice(text = it) }
-                                turn.steers.forEach { KargaUserMessage(it) }
+                                // karga-dev #24: one typed while the bot waits on the person says it is not sent yet
+                                turn.steers.forEach { KargaUserMessage(it, waits = turn.waitingOnPerson) }
                             } else {
                                 // in the order they happened: the reply up to each tool or steer, then that tool or steer
                                 var shown = 0
@@ -354,7 +355,7 @@ internal fun KargaChatScreen(
                                     }
                                     shown = at
                                     mark.toolId?.let { id -> turn.tools.firstOrNull { it.id == id }?.let { toolRow(it) } }
-                                    mark.steer?.let { i -> turn.steers.getOrNull(i)?.let { KargaUserMessage(it) } }
+                                    mark.steer?.let { i -> turn.steers.getOrNull(i)?.let { KargaUserMessage(it, waits = turn.waitingOnPerson) } }
                                 }
                                 turn.notices.forEach { KargaReviewNotice(text = it) }
                             }
@@ -439,8 +440,7 @@ internal fun KargaChatScreen(
                                 }
                                 val toolRunning = turn.tools.any { it.running && !it.stopped }
                                 // a secret the bot waits for counts too (karga #22): the line does not read "Thinking" while it waits on the person
-                                val waitingOnPerson = (turn.approval != null && turn.approval.answered == null) ||
-                                    (turn.question != null && turn.question.answer == null) || turn.secret != null
+                                val waitingOnPerson = turn.waitingOnPerson
                                 // Hermes' own line about waiting on its provider (karga-dev #13): a rate-limit retry, a reconnect, a
                                 // fallback model. In place of "Thinking", so a minute of retries is never an anonymous shimmer.
                                 val waiting = turn.waiting

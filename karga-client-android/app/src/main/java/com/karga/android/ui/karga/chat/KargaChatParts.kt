@@ -73,6 +73,8 @@ data class KargaSuggestion(val title: String, val detail: String)
 internal object KargaChatCopy {
     const val EMPTY_HEADLINE = "What should Hermes do?"
     const val ASK = "Ask anything"
+    /** karga-dev #24: under a message typed while the bot waits on the person. It is not sent until the bot can take it again. */
+    const val STEER_WAITING = "Sends when the bot can take it"
     const val MENU = "Menu"
     const val NEW_CHAT = "New chat"
     const val COPY = "Copy"
@@ -439,9 +441,11 @@ fun KargaComposer(
 /**
  * A user turn: right-aligned bubble, at most 300 dp wide (Figma `Message / User`). A dictated turn
  * shows its [provenance] under the bubble, e.g. "Dictated · refined", so cleanup is never invisible.
+ * A message steered while the bot waits on the person [waits] (karga-dev #24): it is drawn paler, with a line
+ * that says it is not sent yet, until the bot can take it again.
  */
 @Composable
-fun KargaUserMessage(text: String, modifier: Modifier = Modifier, provenance: String? = null) {
+fun KargaUserMessage(text: String, modifier: Modifier = Modifier, provenance: String? = null, waits: Boolean = false) {
     Column(modifier.fillMaxWidth(), horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(6.dp)) {
         // the message as typed, its addresses tappable, and selectable like a reply
         androidx.compose.foundation.text.selection.SelectionContainer {
@@ -450,10 +454,16 @@ fun KargaUserMessage(text: String, modifier: Modifier = Modifier, provenance: St
                 modifier = Modifier
                     .widthIn(max = 300.dp)
                     .clip(KargaShapes.lg)
-                    .background(KargaTokenColors.bgBubbleUser, KargaShapes.lg)
+                    .background(
+                        if (waits) KargaTokenColors.bgBubbleUser.copy(alpha = 0.45f) else KargaTokenColors.bgBubbleUser,
+                        KargaShapes.lg,
+                    )
                     .padding(horizontal = 16.dp, vertical = 10.dp),
                 style = KargaTokenType.body.copy(color = KargaTokenColors.textPrimary),
             )
+        }
+        if (waits) {
+            BasicText(KargaChatCopy.STEER_WAITING, style = KargaTokenType.caption.copy(color = KargaTokenColors.textSecondary))
         }
         provenance?.let { label ->
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {

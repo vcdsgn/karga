@@ -572,6 +572,9 @@ internal data class TypedChatTurn(
      */
     val waiting: String? = null,
 ) {
+    /** karga-dev #24: the bot waits on the person (an approval, a question or a value), so it cannot take a message steered meanwhile. */
+    val waitingOnPerson: Boolean get() = (approval != null && approval.answered == null) ||
+        (question != null && question.answer == null) || secret != null
     /**
      * [Failed] is a turn Hermes ended with `status: "error"` (the provider stayed rate-limited, a fallback ran out,
      * a tool it needed was refused). It is not [Interrupted], which is the user's Stop: the two read differently on
@@ -1017,6 +1020,33 @@ internal open class TypedChatController(
         }
     }
 
+    /**
+     * karga-dev #24: the draft answers the card the bot waits on (a question, or a value it asks for), as a tap on
+     * the card would. It may be the answer the card asks for, or something else the person has to say instead: the
+     * bot gets it now, either way, and never waits for the card's timeout. False, and nothing changed, when no card
+     * takes an answer or it could not be delivered (the text then takes the steer's road, as before).
+     */
+    private fun answerWithDraft(before: TypedChatState): Boolean {
+        val text = before.draft.trim()
+        if (text.isEmpty()) return false
+        val turn = before.cardTurn() ?: return false
+        val question = turn.question ?: return answerSecretWithDraft(before, turn, text)
+        if (question.answer != null) return false
+        if (!port.answerQuestion(question.requestId, text)) return false
+        mutableState.value = before.withTurn(turn) { copy(question = question.copy(answer = text)) }
+            .copy(draft = "", draftSource = PromptSource.Typed)
+        return true
+    }
+
+    /** [answerWithDraft] for a value the bot asks for. */
+    private fun answerSecretWithDraft(before: TypedChatState, turn: TypedChatTurn, text: String): Boolean {
+        val secret = turn.secret ?: return false
+        if (!port.answerSecret(secret.requestId, text)) return false
+        mutableState.value = before.withTurn(turn) { copy(secret = null) }
+            .copy(draft = "", draftSource = PromptSource.Typed)
+        return true
+    }
+
     fun useOriginal() {
         mutableState.value = mutableState.value.useOriginal()
     }
@@ -1058,6 +1088,10 @@ internal open class TypedChatController(
 
     open fun send() {
         val before = mutableState.value
+        // karga-dev #24: a message typed while the bot waits on a question or a value is that card's answer, and
+        // reaches the bot at once. A steer would wait for the card: Hermes delivers steers once the current tool
+        // batch ends, and joins those typed meanwhile into one row.
+        if (before.busy && before.staged.isEmpty() && answerWithDraft(before)) return
         // a message sent during a reply steers it (F14); it leaves the draft only once the server queued it
         if (before.busy) return steerDraft(before)
         if (!before.canSend) return
