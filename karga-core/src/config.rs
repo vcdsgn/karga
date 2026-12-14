@@ -19,9 +19,9 @@ pub struct Config {
     /// before K68: `default`, which is where those servers' phone chats already went.
     #[serde(default = "default_profile")]
     pub profile: String,
-    /// The other bots a paired phone may reach (karga-dev #9, #14): Hermes profiles by name, in the order the
-    /// phone lists them. Opt-in per bot: with no list a phone reaches `profile` only. Each must be a profile the
-    /// machine has; whether the gateway serves it is Hermes' own word (`bots.rs`).
+    /// Kept so that a config written under K79 loads: it named the other bots to offer, opt-in per bot. It changes
+    /// nothing now (karga-dev #20, D1, K80): the server offers every Hermes profile of the machine, as its gateway
+    /// lists them (`bots.rs`). `karga setup` writes no such line.
     #[serde(default)]
     pub bots: Vec<String>,
     #[serde(default)]
@@ -581,7 +581,6 @@ impl Config {
         if !crate::settings::profile_name(&self.profile) {
             anyhow::bail!("profile {:?} is not a Hermes profile name; run karga setup again", self.profile);
         }
-        validate_bots(&self.bots, &self.profile)?;
         if !NOTIFICATION_INTERVALS.contains(&self.notifications.interval_minutes) {
             anyhow::bail!(
                 "notifications.interval_minutes must be 15, 30 or 60 (found {})",
@@ -672,26 +671,6 @@ pub fn parse_key(s: &str) -> Result<VerifyingKey> {
     .context("invalid ed25519 device key")
 }
 
-/// The `bots` list (karga-dev #14): each a profile name, none the default profile (that one is always the first
-/// bot), none twice. Whether the machine has each profile is Hermes' word at run time, not the config's.
-fn validate_bots(bots: &[String], default: &str) -> Result<()> {
-    let mut seen = std::collections::HashSet::new();
-    for bot in bots {
-        if !crate::settings::profile_name(bot) {
-            anyhow::bail!("bots: {bot:?} is not a Hermes profile name");
-        }
-        if bot == default {
-            anyhow::bail!(
-                "bots must not name the default profile {bot:?}: it is always the first bot"
-            );
-        }
-        if !seen.insert(bot) {
-            anyhow::bail!("bots names {bot:?} twice");
-        }
-    }
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -718,35 +697,29 @@ mod tests {
         valid_cfg().validate().unwrap();
     }
 
+    /// D1 (karga-dev #9, #20, V's decision A of 2026-12-14): a server offers every Hermes profile of its machine,
+    /// as its gateway lists them, the default bot first. Nothing in the config says which.
     #[test]
-    fn bots_are_opt_in_and_each_must_be_a_profile_named_once() {
-        // A config from before bots existed names none: the default bot only (K68 as it was).
+    fn a_bots_line_written_under_k79_still_loads_and_changes_nothing() {
+        // A config from before K79, and one `karga setup` writes, names none.
         assert!(valid_cfg().bots.is_empty());
-        let cfg: Config = toml::from_str(
-            "bind = \"127.0.0.1:8904\"\nupstream = \"ws://127.0.0.1:9119/api/ws\"\ndashboard_token = \"t\"\nprofile = \"karga\"\nbots = [\"ops\", \"lab\"]\n",
-        )
-        .unwrap();
-        assert_eq!(
-            cfg.bots,
-            ["ops", "lab"],
-            "the config's order is the phone's"
-        );
+        let base = "bind = \"127.0.0.1:8904\"\nupstream = \"ws://127.0.0.1:9119\"\ndashboard_token = \"t\"\nprofile = \"karga\"\n";
+        // One written by hand under K79 (a line that named the bots to offer) still loads, in any shape it was valid
+        // in then: the roster never reads it (`bots::Roster::new` takes the default bot alone).
+        let cfg: Config = toml::from_str(&format!("{base}bots = [\"ops\", \"lab\"]\n")).unwrap();
+        assert_eq!(cfg.bots, ["ops", "lab"]);
         cfg.validate().unwrap();
-
-        let with_bots = |bots: &str| {
-            toml::from_str::<Config>(&format!(
-                "bind = \"127.0.0.1:8904\"\nupstream = \"ws://127.0.0.1:9119/api/ws\"\ndashboard_token = \"t\"\nprofile = \"karga\"\nbots = {bots}\n"
-            ))
-            .unwrap()
-        };
-        for (bots, said) in [
-            ("[\"a b\"]", "is not a Hermes profile name"),
-            ("[\"../x\"]", "is not a Hermes profile name"),
-            ("[\"karga\"]", "must not name the default profile"),
-            ("[\"ops\", \"ops\"]", "twice"),
+        for line in [
+            "bots = []\n",
+            // and in a shape K79 refused: the line is not read, so it is not judged either
+            "bots = [\"karga\"]\n",
+            "bots = [\"ops\", \"ops\"]\n",
+            "bots = [\"a b\"]\n",
         ] {
-            let err = with_bots(bots).validate().unwrap_err().to_string();
-            assert!(err.contains(said), "{bots}: {err}");
+            toml::from_str::<Config>(&format!("{base}{line}"))
+                .unwrap()
+                .validate()
+                .unwrap_or_else(|err| panic!("{line:?}: {err}"));
         }
     }
 

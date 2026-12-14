@@ -907,8 +907,9 @@ pub fn router_with(
     // config with a broken service account (contract §7).
     let push = crate::fcm::PushHub::production(&cfg.push, metrics.clone())
         .expect("push hub (config validation covers the service account)");
-    // The bots from the config alone; nothing here asks Hermes' gateway (the daemon does, `bots::watch`).
-    let bots = crate::bots::Roster::new(&cfg.profile, &cfg.bots);
+    // The default bot from the config alone; nothing here asks Hermes' gateway (the daemon does,
+    // `runtime::ask_bots`), so the machine's other profiles are not known on this path.
+    let bots = crate::bots::Roster::new(&cfg.profile);
     let wire = crate::wire::Shared::load(
         config_file.parent().unwrap_or(std::path::Path::new(".")),
         bots.clone(),
@@ -2104,7 +2105,7 @@ mod tests {
 
     /// One bot, `default` (tests).
     fn roster(default: &str) -> Arc<crate::bots::Roster> {
-        crate::bots::Roster::new(default, &[])
+        crate::bots::Roster::new(default)
     }
 
     #[tokio::test]
@@ -2203,7 +2204,7 @@ mod tests {
         let ((_, td), (_, sd)) = watches();
         let (up_tx, mut up_rx) = mpsc::unbounded_channel::<TM>();
         let (answer_tx, answer_rx) = mpsc::channel(ANSWERS_IN_FLIGHT);
-        let roster = crate::bots::Roster::new("karga", &["ops".to_owned()]);
+        let roster = crate::bots::Roster::new("karga");
         roster.learn(&[
             ("default".to_owned(), true),
             ("karga".to_owned(), true),

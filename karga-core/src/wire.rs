@@ -101,7 +101,7 @@ impl Shared {
     /// Nothing on disk (tests): one bot, `default`.
     #[allow(dead_code)]
     pub(crate) fn in_memory() -> Self {
-        Self::in_memory_with(crate::bots::Roster::new("default", &[]))
+        Self::in_memory_with(crate::bots::Roster::new("default"))
     }
 
     /// Nothing on disk (tests), and these bots.
@@ -1476,7 +1476,7 @@ mod tests {
     #[test]
     fn a_chat_opened_here_is_remembered_from_the_answer_and_called_karga_afterwards() {
         let dir = TempDir::new("chats");
-        let shared = Shared::load(dir.path(), crate::bots::Roster::new("default", &[]));
+        let shared = Shared::load(dir.path(), crate::bots::Roster::new("default"));
         let mut wire = Wire::new(shared.clone());
         wire.on_hermes_frame(READY_CANONICAL.to_owned());
         wire.on_phone_frame(
@@ -1715,8 +1715,8 @@ mod tests {
     #[test]
     fn a_profiles_list_answer_is_narrowed_to_the_servers_bots_on_either_wire() {
         // karga-dev #14: Hermes lists every profile on the machine, with home paths. The phone gets this
-        // server's bots, in the config's order and without the paths.
-        let roster = crate::bots::Roster::new("karga", &["ops".to_owned()]);
+        // server's bots, in the server's order and without the paths.
+        let roster = crate::bots::Roster::new("karga");
         roster.learn(&[("default".to_owned(), true), ("ops".to_owned(), true)]);
         let row = |name: &str| json!({"name": name, "path": format!("/home/user/.hermes/profiles/{name}"), "display_name": name});
         let answer = |id: u64| {
@@ -1738,15 +1738,23 @@ mod tests {
         let narrowed = wire.on_hermes_frame(answer(9));
         assert_eq!(
             names(&narrowed),
-            ["ops"],
-            "default and maintainer are no bots of this server"
+            ["default", "ops"],
+            "this server's bots, in its order: the gateway lists default and ops (karga-dev #20), not maintainer"
         );
         let narrowed: serde_json::Value = serde_json::from_str(&narrowed).unwrap();
         assert!(
             narrowed["result"]["profiles"][0].get("path").is_none(),
             "no home path reaches the phone"
         );
-        assert_eq!(narrowed["result"]["profiles"][0]["display_name"], "ops");
+        assert!(
+            narrowed["result"]["profiles"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|row| row.get("path").is_none()),
+            "no home path reaches the phone, of any bot"
+        );
+        assert_eq!(narrowed["result"]["profiles"][1]["display_name"], "ops");
         assert_eq!(
             narrowed["result"]["bot_mode_protocol"], true,
             "the rest of the answer passes as it came"
@@ -1764,7 +1772,7 @@ mod tests {
             assert_eq!(wire.on_phone_frame(ask.clone()), Verdict::Forward);
             assert_eq!(
                 names(&wire.on_hermes_frame(answer(9))),
-                ["ops"],
+                ["default", "ops"],
                 "{ready:.40}"
             );
         }
@@ -1774,7 +1782,7 @@ mod tests {
     fn the_model_of_another_bot_is_hermes_own_answer() {
         // karga-dev #14: the one model kept here is the default bot's. A question that names another bot is
         // left to Hermes, whatever this side learned of the default bot's model.
-        let roster = crate::bots::Roster::new("karga", &["ops".to_owned()]);
+        let roster = crate::bots::Roster::new("karga");
         let mut wire = Wire::new(Shared::in_memory_with(roster));
         wire.on_hermes_frame(READY_CANONICAL.to_owned());
         let options = json!({"jsonrpc":"2.0","id":6,"result":{"model":"example-model","provider":"example-provider","providers":["example-provider"]}});

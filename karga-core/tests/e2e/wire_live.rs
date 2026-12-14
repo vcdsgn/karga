@@ -133,7 +133,7 @@ async fn live_a_paired_phone_talks_to_a_hermes_behind_a_session_authority() {
         notifications: Default::default(),
     };
     let keys = cfg.device_keys().expect("device keys parse");
-    let bots = crate::bots::Roster::new(&cfg.profile, &cfg.bots);
+    let bots = crate::bots::Roster::new(&cfg.profile);
     let wire = crate::wire::Shared::load(&dir, bots.clone());
     let _watch = wire.clone().watch(cfg.upstream_url());
     let metrics = Arc::new(crate::metrics::Metrics::default());

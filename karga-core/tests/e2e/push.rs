@@ -473,7 +473,7 @@ async fn spawn_push_sidecar_tweaked(
     let state_path = cfg.push.state_file.clone();
     let (tx, _rx) = tokio::sync::watch::channel(false);
     let shutdown = Arc::new(tx);
-    let bots = crate::bots::Roster::new(&cfg.profile, &cfg.bots);
+    let bots = crate::bots::Roster::new(&cfg.profile);
     let app = crate::proxy::router_with_push(
         cfg,
         crate::config::DeviceStore::new(parsed),

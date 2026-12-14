@@ -427,7 +427,7 @@ async fn spawn_obs_sidecar_known(
     hub.state().register(&fp_of(sk), &fcm_token("obs"), 0);
     let live = crate::proxy::LiveDevices::default();
     // The wire step's shared part and the bots: one each for the observer and the router, as in the daemon.
-    let bots = crate::bots::Roster::new(&cfg.profile, &cfg.bots);
+    let bots = crate::bots::Roster::new(&cfg.profile);
     let wire = crate::wire::Shared::load(&dir, bots.clone());
     wire.chats.remember(known.iter().copied());
     let _observer = crate::observer::spawn(

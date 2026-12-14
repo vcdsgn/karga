@@ -87,14 +87,14 @@ fn check_unit_path(path: &Path) -> Result<()> {
 }
 
 /// The server's config. `profile` is the default bot, the Hermes profile the wizard saved (K68): the one a
-/// paired phone reaches without naming one. Other bots are opt-in (karga-dev #14): a `bots` line names each.
-/// The wizard writes none, so a new install offers the default bot alone, as before bots existed. The names
-/// are ones `settings::profile_name` accepts, so they need no quoting beyond TOML's.
+/// paired phone reaches without naming one. Every other profile of the machine is a bot too, as its gateway
+/// lists them (D1, karga-dev #20): nothing in the config names them, and the wizard writes no `bots` line. The
+/// name is one `settings::profile_name` accepts, so it needs no quoting beyond TOML's.
 pub fn render_config(bind: Ipv4Addr, profile: &str) -> String {
     let server = server_port();
     let dashboard = dashboard_port();
     format!(
-        "bind = \"{bind}:{server}\"\nupstream = \"ws://127.0.0.1:{dashboard}/api/ws\"\nprofile = \"{profile}\"\nidle_timeout_secs = 300\n# Other bots this server offers a paired phone: Hermes profiles its gateway serves, named one per line.\n# bots = [\"work\"]\n"
+        "bind = \"{bind}:{server}\"\nupstream = \"ws://127.0.0.1:{dashboard}/api/ws\"\nprofile = \"{profile}\"\nidle_timeout_secs = 300\n# Every Hermes profile of this machine is a bot a paired phone can reach, the one named above first: nothing to add here.\n"
     )
 }
 
@@ -1737,11 +1737,49 @@ mod tests {
         // K68: the profile the wizard saved, the one every paired phone reaches.
         let cfg: crate::config::Config = toml::from_str(&text).unwrap();
         assert_eq!(cfg.profile, "karga");
-        // karga-dev #14: other bots are opt-in. The template shows how, commented out, and names none.
-        assert!(text.contains("# bots = [\"work\"]\n"), "{text}");
+        // karga-dev #20 (D1): nothing to name. The template points at no `bots` line, and writes none.
+        assert!(!text.contains("bots = "), "{text}");
         assert!(
             cfg.bots.is_empty(),
-            "a new install offers the default bot alone"
+            "every profile of the machine is a bot without a line"
+        );
+    }
+
+    /// karga-dev #20 (D1, V's decision A of 2026-12-14): on a machine with several Hermes profiles, the config the
+    /// wizard writes needs no line edited by hand for the phone's rail to list them all. The roster takes the default
+    /// bot from the config and every other profile from the gateway's answer (`bots.rs`).
+    #[test]
+    fn the_wizards_config_offers_every_profile_of_a_machine_with_several() {
+        let text = render_config(Ipv4Addr::new(100, 64, 0, 25), "karga");
+        // (the dashboard token comes from the environment overlay when the server runs: not in the template)
+        let cfg: crate::config::Config = toml::from_str(&text).unwrap();
+        assert!(cfg.bots.is_empty(), "the wizard writes no bots line");
+        let roster = crate::bots::Roster::new(&cfg.profile);
+        assert_eq!(
+            serde_json::to_value(roster.get().health()).unwrap(),
+            serde_json::json!([{"name": "karga", "served": true}]),
+            "before the gateway answers: the default bot alone"
+        );
+        // what the gateway answers on a machine with four profiles, one of which it does not serve
+        let listed: Vec<(String, bool)> = [
+            ("default", true),
+            ("karga", true),
+            ("lab", false),
+            ("ops", true),
+        ]
+        .iter()
+        .map(|(name, served)| (name.to_string(), *served))
+        .collect();
+        assert!(roster.learn(&listed), "the gateway's answer");
+        assert_eq!(
+            serde_json::to_value(roster.get().health()).unwrap(),
+            serde_json::json!([
+                {"name": "karga", "served": true},
+                {"name": "default", "served": true},
+                {"name": "lab", "served": false},
+                {"name": "ops", "served": true},
+            ]),
+            "the default bot first, then every profile of the machine, the one not served shown as such"
         );
     }
 

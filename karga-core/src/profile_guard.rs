@@ -209,7 +209,6 @@ mod tests {
     fn bots() -> Bots {
         Bots::learned(
             "default",
-            &["ops".to_owned(), "lab".to_owned()],
             &[
                 ("default".to_owned(), true),
                 ("ops".to_owned(), true),
@@ -256,7 +255,10 @@ mod tests {
 
     #[test]
     fn a_frame_that_names_no_bot_goes_to_the_default_bot() {
-        let bots = Bots::named("karga", &["ops".to_owned()]);
+        let bots = Bots::learned(
+            "karga",
+            &[("default".to_owned(), true), ("ops".to_owned(), true)],
+        );
         for params in [
             r#"{}"#,
             r#"{"profile":null}"#,
@@ -295,12 +297,22 @@ mod tests {
             );
         }
         // A phone from before K68 sends `default` on every frame. On a server whose default bot is another
-        // profile, and that does not list `default`, that is a profile it does not offer (V, 2026-12-13).
-        let karga = Bots::named("karga", &["ops".to_owned()]);
+        // profile, `default` is a bot of its own now that the gateway lists it (karga-dev #20): the frame is
+        // forwarded, and Hermes answers for that profile.
+        let listed = Bots::learned(
+            "karga",
+            &[("default".to_owned(), true), ("ops".to_owned(), true)],
+        );
+        assert!(forwarded(
+            r#"{"id":1,"method":"session.list","params":{"profile":"default"}}"#,
+            &listed
+        ));
+        // A server that does not list `default` refuses it as any profile it does not offer (V, 2026-12-13).
+        let unlisted = Bots::learned("karga", &[("ops".to_owned(), true)]);
         assert_eq!(
             refusal(
                 r#"{"id":1,"method":"session.list","params":{"profile":"default"}}"#,
-                &karga
+                &unlisted
             )["error"]["code"],
             4001
         );

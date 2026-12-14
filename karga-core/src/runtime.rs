@@ -130,9 +130,10 @@ async fn serve() -> Result<()> {
     let push_hub = fcm::PushHub::production(&cfg.push, metrics.clone())
         .expect("push hub (config validation covers the service account)");
     let live = proxy::LiveDevices::default();
-    // The bots this server offers a paired phone (karga-dev #14): from the config now, and from the gateway's
-    // own answer as it changes. A config change to them is a restart, like every key but `devices`.
-    let roster = crate::bots::Roster::new(&cfg.profile, &cfg.bots);
+    // The bots this server offers a paired phone (karga-dev #14, #20): the default bot from the config, and every
+    // profile of the machine from the gateway's own answer as it changes (`ask_bots`). A config change to the
+    // default bot is a restart, like every key but `devices`.
+    let roster = crate::bots::Roster::new(&cfg.profile);
     // The wire step's shared part (`wire.rs`): every phone socket's step, the observer and the model
     // probe see the same chats Karga opened, the same default bot's model and the same bots.
     let wire = crate::wire::Shared::load(

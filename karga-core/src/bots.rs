@@ -1,13 +1,15 @@
-//! The bots this server offers a paired phone (karga-dev #9 and #14): the default bot and the ones the config
-//! names, as Hermes' gateway lists them.
+//! The bots this server offers a paired phone (karga-dev #9, #14, #20): every Hermes profile of the machine, as
+//! Hermes' gateway lists them, the default bot first.
 //!
 //! A bot is a Hermes profile. The default bot is the profile `karga setup` saved (K68), and a phone reaches it
-//! as it always did. Every other bot is opt-in: the server's config names it (`bots`), and an install that names
-//! none offers the default bot only, exactly as before bots existed.
+//! as it always did. Every other profile on the machine is a bot too, with nothing to set up and no config line to
+//! find: D1 (2026-12-10, karga-dev #9), restated by V on 2026-12-14 (karga-dev #20, decision A; BRIEF K80) after
+//! K79 had made every bot but the default opt-in, by a line in the config. A config that still carries that line
+//! (`bots`) loads as before; the line changes nothing.
 //!
-//! Which of the named bots Hermes still lists, and whether its gateway serves each, is Hermes' own word, asked
-//! over the gateway's control socket the way `karga setup` asks it ([`crate::hermes::Gateway::profiles`]).
-//! Karga probes nothing of its own:
+//! Which profiles Hermes lists, and whether its gateway serves each, is Hermes' own word, asked over the gateway's
+//! control socket the way `karga setup` asks it ([`crate::hermes::Gateway::profiles`]). Karga probes nothing of
+//! its own:
 //!
 //! - listed and served: the bot answers.
 //! - listed, not served: "not running" to the phone (DESIGN.md §3, F41). Its frames still reach Hermes, which
@@ -16,8 +18,8 @@
 //! - no longer listed: the bot has left the server. It leaves `/health` and the roster the phone reads, and
 //!   the guard refuses its frames.
 //!
-//! A gateway that does not answer changes nothing: the bots stay as last learned, and a named bot is offered
-//! from the start (as not served) until the gateway says otherwise.
+//! A gateway that does not answer changes nothing: the bots stay as last learned. Before it has answered for the
+//! first time only the default bot is offered, since the others are known by its answer alone.
 
 use serde_json::{json, Value};
 use std::sync::Arc;
@@ -30,15 +32,16 @@ pub struct Bot {
     pub served: bool,
 }
 
-/// The bots a server offers, in the order the phone lists them: the default bot first, then the named bots as
-/// the config names them. Never empty.
+/// The bots a server offers, in the order the phone lists them: the default bot first, then every other profile
+/// as Hermes lists it. Never empty.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Bots {
     bots: Vec<Bot>,
 }
 
 impl Bots {
-    /// The default bot alone: a server that names no other (K68, as before bots).
+    /// The default bot alone: before the gateway has answered (`Roster::new`), and on a machine that has no
+    /// other profile.
     pub fn one(default: &str) -> Self {
         Self {
             bots: vec![Bot {
@@ -48,32 +51,24 @@ impl Bots {
         }
     }
 
-    /// From what Hermes answered: the default bot, then each named bot that Hermes lists, with whether the
-    /// gateway serves it. A named bot Hermes does not list has left the server and is left out.
-    pub fn learned(default: &str, named: &[String], listed: &[(String, bool)]) -> Self {
+    /// From what Hermes answered: the default bot, then every profile it lists, in its order, with whether the
+    /// gateway serves each. A profile that left Hermes' list is left out.
+    pub fn learned(default: &str, listed: &[(String, bool)]) -> Self {
         let mut bots = vec![Bot {
             name: default.to_owned(),
             served: true,
         }];
-        for name in named {
-            // The default bot is named once, first; config validation refuses it in the list.
+        for (name, served) in listed {
+            // The default bot is named once, first, and is always served: the dashboard runs in it.
             if name == default {
                 continue;
             }
-            if let Some((_, served)) = listed.iter().find(|(listed, _)| listed == name) {
-                bots.push(Bot {
-                    name: name.clone(),
-                    served: *served,
-                });
-            }
+            bots.push(Bot {
+                name: name.clone(),
+                served: *served,
+            });
         }
         Self { bots }
-    }
-
-    /// From the config before Hermes has answered: the named bots, as not served until the gateway says.
-    pub fn named(default: &str, named: &[String]) -> Self {
-        let unknown: Vec<(String, bool)> = named.iter().map(|name| (name.clone(), false)).collect();
-        Self::learned(default, named, &unknown)
     }
 
     /// The profile `karga setup` saved: the bot a frame that names none goes to.
@@ -104,21 +99,17 @@ impl Bots {
 /// watcher. Swapped whole when Hermes answers; read per frame.
 #[derive(Debug)]
 pub struct Roster {
-    /// What the config says for this process (a change to either is a restart): the default bot and the bots
-    /// named.
+    /// The default bot, the first of the list: what the config says for this process (a change to it is a restart).
     default: String,
-    named: Vec<String>,
     bots: watch::Sender<Arc<Bots>>,
 }
 
 impl Roster {
-    /// From the config. The named bots are offered from the start, as not served, until the gateway answers.
-    pub fn new(default: &str, named: &[String]) -> Arc<Self> {
-        let bots = Bots::named(default, named);
+    /// From the config. The default bot alone is offered until the gateway answers (`learn`).
+    pub fn new(default: &str) -> Arc<Self> {
         Arc::new(Self {
             default: default.to_owned(),
-            named: named.to_vec(),
-            bots: watch::channel(Arc::new(bots)).0,
+            bots: watch::channel(Arc::new(Bots::one(default))).0,
         })
     }
 
@@ -136,7 +127,7 @@ impl Roster {
     /// Takes what Hermes answered: each listed profile's name and whether the gateway serves it
     /// (`Bots::learned`). True when the bots changed.
     pub fn learn(&self, listed: &[(String, bool)]) -> bool {
-        let learned = Bots::learned(&self.default, &self.named, listed);
+        let learned = Bots::learned(&self.default, listed);
         self.bots.send_if_modified(|current| {
             if **current != learned {
                 *current = Arc::new(learned);
@@ -156,70 +147,6 @@ mod tests {
         bots.all().iter().map(|bot| bot.name.as_str()).collect()
     }
 
-    #[test]
-    fn a_server_that_names_no_bot_offers_the_default_bot_alone() {
-        let bots = Bots::named("karga", &[]);
-        assert_eq!(names(&bots), ["karga"]);
-        assert_eq!(bots.default_bot(), "karga");
-        assert!(bots.offers("karga"));
-        assert!(!bots.offers("default"));
-        assert_eq!(bots.health(), [json!({"name": "karga", "served": true})]);
-    }
-
-    #[test]
-    fn before_hermes_answers_the_named_bots_are_offered_and_not_served() {
-        let named = vec!["ops".to_owned(), "lab".to_owned()];
-        let bots = Bots::named("karga", &named);
-        assert_eq!(
-            bots.health(),
-            [
-                json!({"name": "karga", "served": true}),
-                json!({"name": "ops", "served": false}),
-                json!({"name": "lab", "served": false}),
-            ]
-        );
-        assert!(
-            bots.offers("ops") && bots.offers("lab"),
-            "offered from the start: Hermes answers for them"
-        );
-    }
-
-    #[test]
-    fn hermes_answer_decides_which_named_bots_exist_and_which_are_served() {
-        let named = vec!["ops".to_owned(), "lab".to_owned(), "gone".to_owned()];
-        let listed = vec![
-            ("default".to_owned(), true),
-            ("karga".to_owned(), true),
-            ("lab".to_owned(), false),
-            ("maintainer".to_owned(), true),
-            ("ops".to_owned(), true),
-        ];
-        let bots = Bots::learned("karga", &named, &listed);
-        // the config's order, not Hermes'; a profile the config does not name is no bot, however served
-        assert_eq!(names(&bots), ["karga", "ops", "lab"]);
-        assert_eq!(
-            bots.health(),
-            [
-                json!({"name": "karga", "served": true}),
-                json!({"name": "ops", "served": true}),
-                json!({"name": "lab", "served": false}),
-            ]
-        );
-        assert!(!bots.offers("gone"), "no longer listed: it left the server");
-        assert!(!bots.offers("maintainer") && !bots.offers("default"));
-    }
-
-    #[test]
-    fn the_default_bot_in_the_list_is_named_once() {
-        let listed = vec![("karga".to_owned(), true), ("ops".to_owned(), true)];
-        let bots = Bots::learned("karga", &["karga".to_owned(), "ops".to_owned()], &listed);
-        assert_eq!(names(&bots), ["karga", "ops"]);
-        assert!(
-            bots.all()[0].served,
-            "the default bot is always served: the dashboard runs in it"
-        );
-    }
-
     /// What the gateway answered: a profile's name, and whether it serves it.
     fn learned(listed: &[(&str, bool)]) -> Vec<(String, bool)> {
         listed
@@ -229,40 +156,117 @@ mod tests {
     }
 
     #[test]
-    fn the_roster_changes_only_when_the_bots_do() {
-        let roster = Roster::new("karga", &["ops".to_owned()]);
-        assert_eq!(names(&roster.get()), ["karga", "ops"]);
-        let served = learned(&[("default", true), ("ops", true)]);
-        assert!(roster.learn(&served), "the gateway's first answer");
-        assert_eq!(roster.get().health()[1]["served"], true);
-        assert!(!roster.learn(&served), "the same answer again");
-        let rx = roster.subscribe();
-        assert!(
-            !rx.has_changed().unwrap(),
-            "an unchanged answer wakes nobody"
-        );
-        assert!(roster.learn(&learned(&[("default", true)])));
+    fn before_the_gateway_answers_only_the_default_bot_is_offered() {
+        let bots = Bots::one("karga");
+        assert_eq!(names(&bots), ["karga"]);
+        assert_eq!(bots.default_bot(), "karga");
+        assert!(bots.offers("karga"));
+        assert!(!bots.offers("default"));
+        assert_eq!(bots.health(), [json!({"name": "karga", "served": true})]);
+    }
+
+    /// D1 (karga-dev #9, #20, V's decision A of 2026-12-14): every profile the machine has is a bot, with no config
+    /// line to find.
+    #[test]
+    fn every_profile_hermes_lists_is_a_bot_the_default_bot_first() {
+        let listed = learned(&[
+            ("default", true),
+            ("karga", true),
+            ("lab", false),
+            ("maintainer", true),
+            ("ops", true),
+        ]);
+        let bots = Bots::learned("karga", &listed);
+        // Hermes' order, not the alphabet's; a profile the gateway does not serve is listed and not served (F41)
         assert_eq!(
-            names(&roster.get()),
-            ["karga"],
-            "the bot that left Hermes' list left the server"
+            names(&bots),
+            ["karga", "default", "lab", "maintainer", "ops"]
         );
-        assert!(rx.has_changed().unwrap());
+        assert_eq!(
+            bots.health(),
+            [
+                json!({"name": "karga", "served": true}),
+                json!({"name": "default", "served": true}),
+                json!({"name": "lab", "served": false}),
+                json!({"name": "maintainer", "served": true}),
+                json!({"name": "ops", "served": true}),
+            ]
+        );
+        assert!(
+            bots.offers("lab") && bots.offers("maintainer") && bots.offers("default"),
+            "nothing on the machine is left out"
+        );
+        assert!(!bots.offers("gone"), "not listed: not on the machine");
     }
 
     #[test]
-    fn a_roster_keeps_the_config_it_was_built_from() {
-        // A named bot that left Hermes' list comes back when Hermes lists it again: the config still names it.
-        let roster = Roster::new("karga", &["ops".to_owned()]);
-        assert!(roster.learn(&learned(&[("default", true)])));
-        assert_eq!(names(&roster.get()), ["karga"]);
-        assert!(roster.learn(&learned(&[("default", true), ("ops", false)])));
+    fn the_default_bot_in_the_list_is_named_once_and_is_always_served() {
+        // The gateway does not serve the default bot's profile for its own reasons: the dashboard runs in it anyway.
+        let listed = learned(&[("karga", false), ("ops", true)]);
+        let bots = Bots::learned("karga", &listed);
+        assert_eq!(names(&bots), ["karga", "ops"]);
+        assert!(bots.all()[0].served);
+    }
+
+    #[test]
+    fn a_machine_with_one_profile_offers_one_bot() {
+        let bots = Bots::learned("default", &learned(&[("default", true)]));
+        assert_eq!(names(&bots), ["default"]);
+        let other = Bots::learned("karga", &learned(&[("default", true)]));
+        assert_eq!(names(&other), ["karga", "default"]);
+    }
+
+    #[test]
+    fn the_roster_changes_only_when_the_bots_do() {
+        let roster = Roster::new("karga");
+        assert_eq!(
+            names(&roster.get()),
+            ["karga"],
+            "the gateway has not answered yet"
+        );
+        assert!(
+            roster.learn(&learned(&[("default", true), ("ops", true)])),
+            "the gateway's first answer"
+        );
         assert_eq!(
             roster.get().health(),
             [
                 json!({"name": "karga", "served": true}),
-                json!({"name": "ops", "served": false})
+                json!({"name": "default", "served": true}),
+                json!({"name": "ops", "served": true}),
             ]
         );
+        let rx = roster.subscribe();
+        assert!(
+            !roster.learn(&learned(&[("default", true), ("ops", true)])),
+            "the same answer again"
+        );
+        assert!(
+            !rx.has_changed().unwrap(),
+            "an unchanged answer wakes nobody"
+        );
+        // a profile added on the machine is offered without a restart of karga-core (in the gateway's order)
+        assert!(roster.learn(&learned(&[
+            ("default", true),
+            ("lab", false),
+            ("ops", true)
+        ])));
+        assert_eq!(
+            roster.get().health()[2],
+            json!({"name": "lab", "served": false})
+        );
+        assert!(rx.has_changed().unwrap());
+        // and one removed on the machine leaves the server
+        assert!(roster.learn(&learned(&[("default", true)])));
+        assert_eq!(names(&roster.get()), ["karga", "default"]);
+    }
+
+    /// A gateway that does not answer changes nothing: the bots stay as last learned.
+    #[test]
+    fn what_was_learned_stays_while_the_gateway_is_silent() {
+        let roster = Roster::new("karga");
+        roster.learn(&learned(&[("default", true), ("ops", true)]));
+        // (`runtime::ask_bots` returns Err here and calls nothing: the roster is not touched)
+        assert_eq!(names(&roster.get()), ["karga", "default", "ops"]);
     }
 }
