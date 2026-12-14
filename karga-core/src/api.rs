@@ -966,7 +966,12 @@ title:
             .collect();
         assert!(!names.is_empty() && names.len() <= 100, "Bot API cap");
         // The entries V reported missing from the app menu (C1 brief).
-        for want in ["model", "restart", "update", "approve", "deny", "commands"] {
+        // `/commands` is not among them any more: Hermes 1.0.0 folded the name
+        // into `/help` (the retired-name table in hermes_cli/commands.py) and the
+        // menu offers only what runs, so `/help` stands in its place. The menu is
+        // Hermes' own: a name upstream retires is drift to record here, not a
+        // defect to work around in the builder.
+        for want in ["help", "model", "restart", "update", "approve", "deny"] {
             assert!(names.contains(&want), "menu must contain /{want}");
         }
         // Telegram's priority order: help, new, stop, status, … model (#8),
