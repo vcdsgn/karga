@@ -194,6 +194,8 @@ internal class GatewayChatPort(
                     askedAt = askedAt,
                     runningPrompt = resumed.inflight?.user?.let(::promptOf).takeIf { running },
                     queuedPrompt = resumed.queued?.user?.let(::promptOf),
+                    // the card the bot waits on is not in the transcript: it goes with the rows, or the turn comes back without it
+                    waiting = waitingCards(resumed)?.takeIf { running },
                 ),
             )
             android.util.Log.i(TAG, "reconnect: chat re-attached running=$running messages=${resumed.messages.size}")
@@ -705,6 +707,7 @@ internal class GatewayChatPort(
                 askedAt = askedAt,
                 runningPrompt = resumed.inflight?.user?.let(::promptOf).takeIf { running },
                 queuedPrompt = resumed.queued?.user?.let(::promptOf),
+                waiting = waitingCards(resumed)?.takeIf { running },
             ),
         )
     }
@@ -990,55 +993,62 @@ internal class GatewayChatPort(
 
     /** What Hermes asks for during the open chat's running turn (F11–F13), on the screen of that turn. */
     private suspend fun routePrompt(prompt: AgentPrompt) {
-        when (prompt) {
-            is AgentPrompt.Approval -> {
-                // said once while it is open, by whatever lists it (the event, the replay, the rows): twice would
-                // show a card that is answered already
-                if (approvals.putIfAbsent(prompt.srqId, prompt) != null) return
-                target()?.send(
-                    TypedChatUpdate.ApprovalAsked(
-                        TurnApproval(
-                            requestId = prompt.srqId,
-                            command = prompt.params.command,
-                            reason = prompt.params.description,
-                            allowSession = prompt.params.allowSession == true,
-                            allowAlways = prompt.params.allowPermanent == true,
-                        ),
-                    ),
-                )
-            }
-            is AgentPrompt.Clarify -> {
-                // a set of questions stays open across its answers: said again, it would start over at the first
-                if (questions.putIfAbsent(prompt.srqId, prompt) != null) return
-                val only = prompt.params.questions.singleOrNull()
-                if (only == null) {
-                    // a set (Hermes asks 1-5): the first question opens the card; each answer locks it and the
-                    // next takes its place. This used to answer with nothing, which Hermes reads as decline-all.
-                    val set = ClarifySequence(prompt.srqId, prompt.params.questions)
-                    clarifySets[prompt.srqId] = set
-                    target()?.send(TypedChatUpdate.QuestionAsked(turnQuestion(set.requestId, set.current, set.position, set.questions.size)))
-                } else {
-                    target()?.send(
-                        TypedChatUpdate.QuestionAsked(
-                            TurnQuestion(
-                                requestId = prompt.srqId,
-                                question = only.question,
-                                options = only.choices.orEmpty(),
-                            ),
-                        ),
-                    )
-                }
-            }
-            is AgentPrompt.Secret -> {
-                if (secrets.putIfAbsent(prompt.srqId, prompt) != null) return
-                target()?.send(TypedChatUpdate.SecretAsked(TurnSecret(prompt.srqId, TurnSecretKind.Secret, prompt.params.prompt)))
-            }
-            is AgentPrompt.Sudo -> {
-                if (secrets.putIfAbsent(prompt.srqId, prompt) != null) return
-                target()?.send(TypedChatUpdate.SecretAsked(TurnSecret(prompt.srqId, TurnSecretKind.Sudo, prompt.params.command)))
-            }
-            else -> Unit
+        // said once while it is open, by whatever lists it (the event, the replay, the rows): twice would
+        // show a card that is answered already. A set of questions stays open across its answers: said again, it
+        // would start over at the first
+        val saidAlready = when (prompt) {
+            is AgentPrompt.Approval -> approvals.putIfAbsent(prompt.srqId, prompt) != null
+            is AgentPrompt.Clarify -> questions.putIfAbsent(prompt.srqId, prompt) != null
+            is AgentPrompt.Secret, is AgentPrompt.Sudo -> secrets.putIfAbsent(prompt.srqId, prompt) != null
+            else -> false
         }
+        if (saidAlready) return
+        cardOf(prompt)?.let { target()?.send(it) }
+    }
+
+    /**
+     * The card of what Hermes asks for (F11–F13), as the screen of the running turn takes it; null for a request
+     * that is none of these. A set of questions (Hermes asks 1-5) keeps its place: the first question opens the card,
+     * each answer locks it and the next takes its place, so the card is of the question the set is at. (Before the
+     * set was answered with nothing, which Hermes reads as decline-all.)
+     */
+    private fun cardOf(prompt: AgentPrompt): TypedChatUpdate? = when (prompt) {
+        is AgentPrompt.Approval ->
+            TypedChatUpdate.ApprovalAsked(
+                TurnApproval(
+                    requestId = prompt.srqId,
+                    command = prompt.params.command,
+                    reason = prompt.params.description,
+                    allowSession = prompt.params.allowSession == true,
+                    allowAlways = prompt.params.allowPermanent == true,
+                ),
+            )
+        is AgentPrompt.Clarify -> {
+            val only = prompt.params.questions.singleOrNull()
+            if (only == null) {
+                val set = clarifySets.getOrPut(prompt.srqId) { ClarifySequence(prompt.srqId, prompt.params.questions) }
+                TypedChatUpdate.QuestionAsked(turnQuestion(set.requestId, set.current, set.position, set.questions.size))
+            } else {
+                TypedChatUpdate.QuestionAsked(TurnQuestion(requestId = prompt.srqId, question = only.question, options = only.choices.orEmpty()))
+            }
+        }
+        is AgentPrompt.Secret -> TypedChatUpdate.SecretAsked(TurnSecret(prompt.srqId, TurnSecretKind.Secret, prompt.params.prompt))
+        is AgentPrompt.Sudo -> TypedChatUpdate.SecretAsked(TurnSecret(prompt.srqId, TurnSecretKind.Sudo, prompt.params.command))
+        else -> null
+    }
+
+    /**
+     * What the server still waits for in the running turn, as the answer about the chat lists it (`open_requests`:
+     * karga #22). A question is in no transcript, so rows alone showed the turn without the card to answer (V,
+     * 2026-12-14: back on the chat, "only Thinking, nothing to answer"). The client learns the listed requests from
+     * the answer, so each is known here by its id; one it cannot read is skipped, as the replay skips it. Sent with
+     * the rows, so the card is on the turn the moment the screen takes them, whatever order they arrive in.
+     */
+    private fun waitingCards(resumed: SessionResumeResult): List<TypedChatUpdate>? {
+        val open = resumed.openRequests ?: return emptyList()
+        val client = clients.value ?: return null
+        val known = client.openPrompts().associateBy { it.srqId }
+        return open.mapNotNull { entry -> known[entry.id]?.let(::cardOf) }
     }
 
     /** A request Hermes withdrew leaves the turn it was asked in; both screens drop it, and a card that is not there is nothing. */

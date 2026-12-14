@@ -108,4 +108,96 @@ class TypedChatResyncTest {
         runCurrent()
         assertEquals(server, controller.state.value.turns)
     }
+
+    private val approval = TurnApproval("srq-9", "rm -rf build", "Deletes the build folder", allowSession = true, allowAlways = false)
+
+    /** The phone's own turn (named by the port, M2.0), in which the bot asks for an approval. */
+    private fun asking(delivers: Boolean = false) = object : TypedChatPort {
+        override fun send(text: String): Flow<TypedChatUpdate> = flow {
+            emit(TypedChatUpdate.TurnStarted("t9", "", "", own = true))
+            emit(TypedChatUpdate.Delta("About to clean up."))
+            emit(TypedChatUpdate.ApprovalAsked(approval))
+            awaitCancellation()
+        }
+
+        override fun answer(requestId: String, answer: TurnApprovalAnswer): Boolean = delivers
+
+        override val resyncs: Flow<ChatResync> = this@TypedChatResyncTest.resyncs
+    }
+
+    private fun TestScope.ownTurnAsking(delivers: Boolean = false): TypedChatController {
+        val controller = TypedChatController(asking(delivers), backgroundScope)
+        controller.edit("Clean up")
+        controller.send()
+        runCurrent()
+        assertTrue(controller.state.value.busy)
+        assertEquals(approval, controller.state.value.turns.last().approval)
+        return controller
+    }
+
+    /**
+     * karga #22: a question is in no transcript. The reconnect re-attached the chat from the rows, and the turn came
+     * back without the card to answer (V, 2026-12-14: "only Thinking, nothing to answer"). The card travels with them.
+     */
+    @Test
+    fun `a question the server still waits for is on the running turn after the reconnect took its rows`() = runTest {
+        val controller = ownTurnAsking()
+        val running = TypedChatTurn("Clean up", "About to clean up.", TypedChatTurn.Status.Sending, turnId = "t9")
+        resyncs.emit(
+            ChatResync(
+                turns = listOf(done("Hi", "Hello"), running),
+                running = true,
+                askedAt = System.nanoTime(),
+                waiting = listOf(TypedChatUpdate.ApprovalAsked(approval)),
+            ),
+        )
+        runCurrent()
+        assertTrue(controller.state.value.busy)
+        assertEquals("the turn the rows name is the running one", "t9", controller.state.value.runningTurnId)
+        assertEquals("and the card is on it", approval, controller.state.value.turns.last().approval)
+    }
+
+    /** karga #22: a request the server no longer lists was answered elsewhere, timed out or withdrawn while the phone was away. */
+    @Test
+    fun `a question the server no longer waits for comes down with the reconnect`() = runTest {
+        val controller = ownTurnAsking()
+        resyncs.emit(ChatResync(turns = null, running = true, askedAt = System.nanoTime(), waiting = emptyList()))
+        runCurrent()
+        assertTrue("the reply is left to its stream", controller.state.value.busy)
+        assertEquals("About to clean up.", controller.state.value.turns.last().reply)
+        assertEquals(null, controller.state.value.turns.last().approval)
+    }
+
+    /** karga #22: a port that learned nothing about the server's requests leaves the cards the screen has. */
+    @Test
+    fun `what the port says nothing about leaves the cards as they are`() = runTest {
+        val controller = ownTurnAsking()
+        resyncs.emit(ChatResync(turns = null, running = true, askedAt = System.nanoTime()))
+        runCurrent()
+        assertEquals(approval, controller.state.value.turns.last().approval)
+    }
+
+    /** karga #22: answered a moment before the reconnect, its answer on the way: the card is not put up unanswered again. */
+    @Test
+    fun `a card answered just before keeps its answer`() = runTest {
+        val controller = ownTurnAsking(delivers = true)
+        controller.answerApproval(TurnApprovalAnswer.Once)
+        assertEquals(TurnApprovalAnswer.Once, controller.state.value.turns.last().approval?.answered)
+        resyncs.emit(ChatResync(turns = null, running = true, askedAt = System.nanoTime(), waiting = listOf(TypedChatUpdate.ApprovalAsked(approval))))
+        runCurrent()
+        assertEquals(TurnApprovalAnswer.Once, controller.state.value.turns.last().approval?.answered)
+    }
+
+    /** A turn that is ending, or a prompt waiting in the queue, takes no card. */
+    @Test
+    fun `a reconnect that ends the turn leaves no card to answer`() = runTest {
+        val controller = ownTurnAsking()
+        resyncs.emit(
+            ChatResync(turns = listOf(done("Clean up", "Cleaned.")), running = false, askedAt = System.nanoTime(), waiting = listOf(TypedChatUpdate.ApprovalAsked(approval))),
+        )
+        runCurrent()
+        assertFalse(controller.state.value.busy)
+        assertEquals(null, controller.state.value.turns.last().approval)
+    }
 }
+

@@ -380,6 +380,13 @@ internal data class ChatResync(
     val runningPrompt: String? = null,
     /** The prompt the server still holds in the queue, when it says so. */
     val queuedPrompt: String? = null,
+    /**
+     * What the server still waits for in the running turn (karga #22): the cards of the requests it lists as open,
+     * put on the running turn as the screen takes these rows. A question is in no transcript, so the rows of a chat
+     * re-attached after a reconnect showed its running turn with nothing to answer. Null says the port learned
+     * nothing about them, and the screen keeps the cards it has.
+     */
+    val waiting: List<TypedChatUpdate>? = null,
 )
 
 /** What the server did with a message sent during a reply (F14). */
@@ -512,6 +519,15 @@ private fun TypedChatTurn.withoutOpenRequests(): TypedChatTurn = copy(
     question = question?.takeIf { it.answer != null },
     secret = null,
 )
+
+/** The request a card is of, as the port names it; null for an update that is no card. */
+private val TypedChatUpdate.waitingRequestId: String?
+    get() = when (this) {
+        is TypedChatUpdate.ApprovalAsked -> approval.requestId
+        is TypedChatUpdate.QuestionAsked -> question.requestId
+        is TypedChatUpdate.SecretAsked -> secret.requestId
+        else -> null
+    }
 
 private fun TypedChatTurn.textClosed(): TypedChatTurn =
     if (reply.length > (timeline.lastOrNull()?.at ?: 0)) copy(timeline = timeline + TurnMark(reply.length)) else this
@@ -838,6 +854,25 @@ internal data class TypedChatState(
         return onTurn(if (named >= 0) named else turns.lastIndex, update)
     }
 
+    /**
+     * What the server still waits for in the running turn, as its answer about the chat lists it (karga #22). A card
+     * the running turn holds and the list does not comes down: it was answered elsewhere, timed out or withdrawn while
+     * the phone was away. The listed ones go up. A card answered a moment ago, its answer on the way, keeps its answer.
+     * A turn that is not the running one, or is ending, is left alone.
+     */
+    fun awaiting(cards: List<TypedChatUpdate>): TypedChatState {
+        if (!busy || runningTurnId == null) return this
+        // the running turn as [updateRunning] finds it
+        val turn = turns.lastOrNull { it.turnId == runningTurnId } ?: return this
+        val answered = setOfNotNull(
+            turn.approval?.takeIf { it.answered != null }?.requestId,
+            turn.question?.takeIf { it.answer != null }?.requestId,
+        )
+        return cards.asSequence().filterNot { it.waitingRequestId in answered }.fold(updateRunning { withoutOpenRequests() }) { state, card ->
+            state.apply(card)
+        }
+    }
+
     private fun onTurn(index: Int, update: TypedChatTurn.() -> TypedChatTurn): TypedChatState =
         if (index < 0 || index >= turns.size) this else copy(turns = turns.subList(0, index) + turns[index].update() + turns.subList(index + 1, turns.size))
 }
@@ -884,6 +919,13 @@ internal open class TypedChatController(
      * screen, turns the server has and the screen does not (a reply that ended while the stream was cut) are shown.
      */
     internal fun resync(update: ChatResync) {
+        resyncTurns(update)
+        // what the server still waits for goes on the running turn, whichever way the rows went (karga #22)
+        val waiting = update.waiting ?: return
+        mutableState.value = mutableState.value.awaiting(waiting)
+    }
+
+    private fun resyncTurns(update: ChatResync) {
         val current = mutableState.value
         if (current.loadingChat) return
         val server = update.turns

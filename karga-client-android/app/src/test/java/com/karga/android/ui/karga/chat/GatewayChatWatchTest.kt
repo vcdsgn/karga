@@ -731,6 +731,50 @@ class GatewayChatWatchTest {
     }
 
     /**
+     * karga #22: the bot waits on a question when the connection drops. The reconnect re-attached the chat from the
+     * transcript, and a question is in no transcript: the turn came back without its card, and the question the server
+     * re-listed was dropped as one already shown (V, 2026-12-14: "only Thinking, nothing to answer"). The card goes
+     * with the rows now.
+     */
+    @Test
+    fun `a question the bot waits on is on the turn the reconnect re-attaches`() = wired { h ->
+        h.sessions.save(SessionStore.OwnSession(storedSessionId = "stored-1", runtimeSessionId = "rt-1"))
+        val (_, resyncs) = following(h)
+        h.answerLatest("session.resume", resumed(running = false, "user" to "Hi", "assistant" to "Hello"))
+        runCurrent()
+
+        // the phone's own turn, and a question asked in it
+        backgroundScope.launch { h.port.send("Which one?").collect {} }
+        runCurrent()
+        h.answerLatest("prompt.submit", """{"status":"streaming","user_row_id":5}""")
+        runCurrent()
+        h.transport.frame(start("rt-1", 80, "t80"))
+        h.transport.frame(approvalAsked("srq-81", "apr-81"))
+        settle()
+        assertTrue("shown live", resyncs.isEmpty())
+
+        // the socket drops; the runtime builds a new client, whose catch-up lists the question as still open
+        h.watermarks.setSeq("rt-1", 80)
+        org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofSeconds(6))
+        val wire = h.replaced()
+        val params = approvalAsked("srq-81", "apr-81").substringAfter("\"params\":").removeSuffix("}")
+        wire.answerLatest(
+            "session.events.since",
+            TestFrames.eventsSinceResult("e2", latestSeq = 81, truncated = false, openRequestsJson = """[{"id":"srq-81","method":"approval","params":$params}]"""),
+        )
+        runCurrent()
+        // the re-attach reads the chat: its turn runs, and the request is listed as open
+        wire.answerLatest(
+            "session.resume",
+            withOpenRequests(resumed(running = true, "user" to "Hi", "assistant" to "Hello", "user" to "Which one?", inflightUser = "Which one?"), "srq-81", "apr-81"),
+        )
+        settle()
+        val after = resyncs.last()
+        assertTrue(after.running)
+        assertEquals("the card goes with the rows, on the running turn", listOf(approvalOf("srq-81")), after.waiting)
+    }
+
+    /**
      * S1 (the review of M2.0): an approval Hermes asked inside the resume's round trip at a turn's start was routed
      * at once, before TurnStarted: it landed on the turn before the foreign one. Requests wait with the events.
      */
