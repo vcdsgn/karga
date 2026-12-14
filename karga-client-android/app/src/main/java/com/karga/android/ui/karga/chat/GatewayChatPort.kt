@@ -92,6 +92,7 @@ import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.channelFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
@@ -457,27 +458,31 @@ internal class GatewayChatPort(
      * One chat, until it is replaced or the watcher goes away: its router ends with it. What a follower put up it
      * takes down only while it is still the follower of the moment: one that was replaced runs its end after its
      * successor began, and must not switch the successor's router off under it.
+     *
+     * karga #23: the router listens to the client the runtime serves, not to the one the chat was opened under. The
+     * runtime replaces its client — a new object on a new socket — after a park, on a wake, and whenever the current
+     * one is not live (ClientRuntime, ConnectionOwner). The listeners were started once, on the first client, for the
+     * life of the chat: after a return to the app they heard nothing of it again, and the router being on kept the
+     * turn's own listeners out of the way. No reply text and no card reached the screen (V, 2026-12-14: "stuck on
+     * Thinking, no reply ever").
      */
     private suspend fun followOne(scope: CoroutineScope, out: SendChannel<TypedChatUpdate>, stored: String) {
-        val client = awaitOnline() ?: return
+        // the client the runtime serves, once its connection is up (it may have changed while the phone waited)
+        val client = awaitOnline()?.let { clients.value ?: it } ?: return
         val me = Any()
         followerToken = me
         holding = true
         routerRunning = true
         try {
-            scope.launch(start = CoroutineStart.UNDISPATCHED) {
-                // while the chat is asked about, every event is held: the chat's runtime id is known only from its answer
-                client.events.collect { if (holding || isOpenChat(it.frame.params.sessionId)) route(scope, client, it, listening = true) }
+            coroutineScope {
+                // the listeners, on the client the runtime serves; a client published in its place restarts them
+                launch(start = CoroutineStart.UNDISPATCHED) {
+                    clients.collectLatest { live -> if (live != null) listen(scope, this, live) }
+                }
+                joinOpenChat(client, stored)
+                replayHeld(scope, client)
+                awaitCancellation()
             }
-            scope.launch(start = CoroutineStart.UNDISPATCHED) {
-                client.prompts.collect { if (isOpenChat(promptSession(it))) routeAsk(it) }
-            }
-            scope.launch(start = CoroutineStart.UNDISPATCHED) {
-                client.prompts.collect { if (it is AgentPrompt.Cancelled) routeWithdrawal(it.srqId) }
-            }
-            joinOpenChat(client, stored)
-            replayHeld(scope, client)
-            awaitCancellation()
         } finally {
             if (followerToken === me) {
                 followerToken = null
@@ -490,6 +495,24 @@ internal class GatewayChatPort(
 
     /** Which follower is the one of the moment; [followOne] compares it at its end, before it puts anything back. */
     private var followerToken: Any? = null
+
+    /**
+     * The router's listeners, on one client, for as long as that client is heard: the chat's events, its requests and
+     * their withdrawals. Work an event starts that outlives it is launched on the follower's [work] scope, so it
+     * survives a change of client.
+     */
+    private suspend fun listen(work: CoroutineScope, listeners: CoroutineScope, live: GatewayClient) = coroutineScope {
+        // while the chat is asked about, every event is held: the chat's runtime id is known only from its answer
+        launch(start = CoroutineStart.UNDISPATCHED) {
+            live.events.collect { if (holding || isOpenChat(it.frame.params.sessionId)) route(work, live, it, listening = true) }
+        }
+        launch(start = CoroutineStart.UNDISPATCHED) {
+            live.prompts.collect { if (isOpenChat(promptSession(it))) routeAsk(it) }
+        }
+        launch(start = CoroutineStart.UNDISPATCHED) {
+            live.prompts.collect { if (it is AgentPrompt.Cancelled) routeWithdrawal(it.srqId) }
+        }
+    }
 
     /**
      * A request Hermes asks in the open chat's turn. While the server is asked about a turn it waits with the
@@ -750,10 +773,14 @@ internal class GatewayChatPort(
         }
     }
 
-    /** Asks the server about the open chat; null when it did not answer in [JOIN_RESUME_MS] or the request failed. */
+    /**
+     * Asks the server about the open chat; null when it did not answer in [JOIN_RESUME_MS] or the request failed. Asked
+     * of the client the runtime serves now (karga #23): work started on a client that was replaced meanwhile goes on.
+     */
     private suspend fun askAboutChat(client: GatewayClient, stored: String?): SessionResumeResult? {
+        val live = clients.value ?: client
         val resumed = try {
-            stored?.let { withTimeoutOrNull(JOIN_RESUME_MS) { client.sessionResume(SessionResumeParams(sessionId = it, source = "karga")) } }
+            stored?.let { withTimeoutOrNull(JOIN_RESUME_MS) { live.sessionResume(SessionResumeParams(sessionId = it, source = "karga")) } }
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (failure: Exception) {
@@ -950,7 +977,8 @@ internal class GatewayChatPort(
         val stored = openChat.value ?: return
         val askedAt = System.nanoTime()
         try {
-            val resumed = client.sessionResume(SessionResumeParams(sessionId = stored, source = "karga"))
+            // of the client the runtime serves now, as at a turn's start (karga #23)
+            val resumed = (clients.value ?: client).sessionResume(SessionResumeParams(sessionId = stored, source = "karga"))
             rememberRuntime(resumed)
             sendRows(resumed, askedAt, running = resumed.running == true)
         } catch (cancelled: CancellationException) {

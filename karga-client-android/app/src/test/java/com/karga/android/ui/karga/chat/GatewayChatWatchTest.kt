@@ -37,6 +37,12 @@ import com.karga.android.ui.chat.TurnApprovalAnswer
 import java.io.IOException
 import kotlinx.serialization.json.jsonPrimitive
 
+/** Answers the newest frame of [method] on this socket, as the server would, once. */
+private fun ScriptedTransport.answerLatest(method: String, result: String) {
+    val request = sent.last { it.contains("\"$method\"") }
+    frame(TestFrames.respondTo(request, result))
+}
+
 /**
  * Turns of the open chat that this phone did not start, through the real client over a scripted socket (M2.0): a turn
  * the phone joins is shown from the server's rows and followed from there; one another device starts later is shown
@@ -52,15 +58,20 @@ class GatewayChatWatchTest {
     /** The chat port over a scripted socket: the test answers every request exactly once. */
     private class Harness(val scope: TestScope) {
         val transport = ScriptedTransport()
+        val watermarks = InMemoryWatermarks()
         val client = GatewayClient(
             transport = transport,
-            watermarks = InMemoryWatermarks(),
+            watermarks = watermarks,
             config = ConnectionConfig(host = "test", port = 1, heartbeatIntervalMs = 0),
             scope = scope,
             backoff = BackoffPolicy(jitterRatio = 0.0),
         )
+        /** What the runtime publishes: the client of the moment. */
+        val clients = MutableStateFlow<GatewayClient?>(client)
+        /** The socket of the client built in the first one's place, once there is one. */
+        var laterTransport: ScriptedTransport? = null
         val sessions = InMemorySessionStore()
-        val port = GatewayChatPort(MutableStateFlow(client), sessions, scope = scope.backgroundScope)
+        val port = GatewayChatPort(clients, sessions, scope = scope.backgroundScope)
 
         fun start() {
             client.start()
@@ -76,9 +87,33 @@ class GatewayChatWatchTest {
             transport.sent.filter { it.contains("\"$method\"") }.map { Json.parseToJsonElement(it).jsonObject }
 
         /** Answers the newest frame of [method], as the server would, once. */
-        fun answerLatest(method: String, result: String) {
-            val wire = transport.sent.last { it.contains("\"$method\"") }
-            transport.frame(TestFrames.respondTo(wire, result))
+        fun answerLatest(method: String, result: String) = transport.answerLatest(method, result)
+
+        /**
+         * What the runtime does on a return to the app (ClientRuntime, ConnectionOwner): the client is retired and
+         * stopped, a new one is built on a new socket with the same watermarks, started and published. Online here.
+         */
+        fun replaced(): ScriptedTransport {
+            client.stop()
+            scope.runCurrent()
+            val wire = ScriptedTransport()
+            val built = GatewayClient(
+                transport = wire,
+                watermarks = watermarks,
+                config = ConnectionConfig(host = "test", port = 1, heartbeatIntervalMs = 0),
+                scope = scope,
+                backoff = BackoffPolicy(jitterRatio = 0.0),
+            )
+            laterTransport = wire
+            built.start()
+            clients.value = built
+            scope.runCurrent()
+            wire.frame(TestFrames.gatewayReady("e2"))
+            scope.runCurrent()
+            // the replay request goes out beside the capabilities one: the capabilities are answered by name
+            wire.answerLatest("client.capabilities", """{"server_requests":[]}""")
+            scope.runCurrent()
+            return wire
         }
     }
 
@@ -89,6 +124,7 @@ class GatewayChatWatchTest {
             body(h)
         } finally {
             h.client.stop()
+            h.clients.value?.takeIf { it !== h.client }?.stop()
             runCurrent()
         }
     }
@@ -601,6 +637,97 @@ class GatewayChatWatchTest {
     private fun withOpenRequests(answer: String, srq: String, approvalId: String): String {
         val params = approvalAsked(srq, approvalId).substringAfter("\"params\":").removeSuffix("}")
         return answer.removeSuffix("}") + ""","open_requests":[{"id":"$srq","method":"approval","params":$params}]}"""
+    }
+
+    /**
+     * karga #23: the runtime replaces its client — a new object on a new socket — after a park, on a wake, and
+     * whenever the current one is not live. The follower of the open chat collected the client it started under for
+     * good, and its router being on kept the turn's own listeners out of the way. After a return to the app the screen
+     * heard nothing of the chat again: no reply text, no card (V, 2026-12-14: "stuck on Thinking, no reply ever").
+     */
+    @Test
+    fun `the follower of the open chat follows the client the runtime replaces it with`() = wired { h ->
+        h.sessions.save(SessionStore.OwnSession(storedSessionId = "stored-1", runtimeSessionId = "rt-1"))
+        val (watched, resyncs) = following(h)
+        h.answerLatest("session.resume", resumed(running = false, "user" to "Hi", "assistant" to "Hello"))
+        runCurrent()
+
+        // the phone saw the chat to its last event; the app went to the background, and its return built a new client
+        h.watermarks.setSeq("rt-1", 70)
+        // (past the port's re-attach throttle, REATTACH_ONCE_MS: a while in another app)
+        org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofSeconds(6))
+        val wire = h.replaced()
+        // the new client's catch-up: nothing was missed, and the reconnect re-attaches the open chat on the new socket
+        wire.answerLatest("session.events.since", TestFrames.eventsSinceResult("e2", latestSeq = 70, truncated = false))
+        runCurrent()
+        val live = h.clients.value?.status?.value
+        assertTrue(
+            "the new socket is up, not $live; sent: ${wire.sent.map { it.take(70) }}",
+            live is com.karga.android.net.TransportStatus.Online,
+        )
+        wire.answerLatest("session.resume", resumed(running = false, "user" to "Hi", "assistant" to "Hello"))
+        settle()
+        assertEquals("re-attached on the new socket", 1, wire.sent.count { it.contains("\"session.resume\"") })
+        assertFalse(resyncs.last().running)
+
+        // from here on, what the server says about the chat arrives on the new socket
+        wire.frame(start("rt-1", 80, "t70"))
+        settle()
+        assertEquals("whose turn it is, is asked of the server on the new socket", 2, wire.sent.count { it.contains("\"session.resume\"") })
+        wire.answerLatest(
+            "session.resume",
+            resumed(running = true, "user" to "Hi", "assistant" to "Hello", "user" to "From the Mac", inflightUser = "From the Mac"),
+        )
+        settle()
+        assertEquals(listOf(TypedChatUpdate.TurnStarted("t70", "From the Mac", "", own = false)), watched)
+        // and a question asked in that turn is on the screen
+        wire.frame(approvalAsked("srq-70", "apr-70"))
+        settle()
+        assertEquals(listOf(TypedChatUpdate.TurnStarted("t70", "From the Mac", "", own = false), approvalOf("srq-70")), watched)
+        assertTrue(resyncs.last().running)
+    }
+
+    /**
+     * karga #23, the phone's own turn: a message sent after the runtime replaced its client is answered on the new
+     * socket, and its reply and its question reach the screen ("his message shows as sent, nothing comes back").
+     */
+    @Test
+    fun `the phone's own turn after the client was replaced is routed once, on the new socket`() = wired { h ->
+        h.sessions.save(SessionStore.OwnSession(storedSessionId = "stored-1", runtimeSessionId = "rt-1"))
+        val (watched, _) = following(h)
+        h.answerLatest("session.resume", resumed(running = false, "user" to "Hi", "assistant" to "Hello"))
+        runCurrent()
+
+        // the app was in the background; its return built a new client, and nothing was missed
+        h.watermarks.setSeq("rt-1", 70)
+        org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofSeconds(6))
+        val wire = h.replaced()
+        wire.answerLatest("session.events.since", TestFrames.eventsSinceResult("e2", latestSeq = 70, truncated = false))
+        runCurrent()
+        wire.answerLatest("session.resume", resumed(running = false, "user" to "Hi", "assistant" to "Hello"))
+        settle()
+
+        val own = mutableListOf<TypedChatUpdate>()
+        backgroundScope.launch { h.port.send("Hello there").collect { own += it } }
+        runCurrent()
+        assertEquals("sent on the new socket", 1, wire.sent.count { it.contains("\"prompt.submit\"") })
+        assertEquals("and on the old one, none", 0, h.frames("prompt.submit").size)
+        wire.answerLatest("prompt.submit", """{"status":"streaming","user_row_id":5}""")
+        runCurrent()
+
+        wire.frame(start("rt-1", 80, "t80"))
+        settle()
+        assertEquals(listOf(TypedChatUpdate.TurnStarted("t80", "", "", own = true)), own)
+        wire.frame(plainDelta("rt-1", 81, "Hello"))
+        settle()
+        assertEquals(listOf(TypedChatUpdate.TurnStarted("t80", "", "", own = true), TypedChatUpdate.Delta("Hello")), own)
+        wire.frame(approvalAsked("srq-81", "apr-81"))
+        settle()
+        assertEquals(
+            listOf(TypedChatUpdate.TurnStarted("t80", "", "", own = true), TypedChatUpdate.Delta("Hello"), approvalOf("srq-81")),
+            own,
+        )
+        assertTrue("nothing of the phone's own turn goes to the chat's other turns", watched.isEmpty())
     }
 
     /**
