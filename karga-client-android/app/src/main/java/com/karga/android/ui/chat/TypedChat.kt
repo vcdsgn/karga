@@ -650,6 +650,8 @@ internal data class TypedChatState(
     val loadingChat: Boolean = false,
     /** The turn that is running right now, by its server id (M2.0): another device's, or this phone's once the port said it started. Null for the phone's own turn as it was before M2.0 (the last turn). */
     val runningTurnId: String? = null,
+    /** karga-dev #21: one sentence above the composer about the draft; it goes when the draft changes or a message leaves. */
+    val composerNote: String? = null,
 ) {
     val busy: Boolean get() = turns.lastOrNull()?.status == TypedChatTurn.Status.Sending
 
@@ -730,7 +732,7 @@ internal data class TypedChatState(
     }.copy(draft = "", draftSource = PromptSource.Typed)
 
     fun begin(): TypedChatState = if (canSend) {
-        copy(draft = "", draftSource = PromptSource.Typed, turns = turns + TypedChatTurn(draft, source = draftSource))
+        copy(draft = "", draftSource = PromptSource.Typed, composerNote = null, turns = turns + TypedChatTurn(draft, source = draftSource))
     } else this
 
     fun apply(update: TypedChatUpdate): TypedChatState {
@@ -1003,7 +1005,7 @@ internal open class TypedChatController(
     }
 
     fun edit(value: String) {
-        mutableState.value = mutableState.value.withDraft(value)
+        mutableState.value = mutableState.value.withDraft(value).copy(composerNote = null)
     }
 
     /**
@@ -1015,7 +1017,7 @@ internal open class TypedChatController(
         if (text.isEmpty()) return
         scope.launch {
             if (port.steer(text) == SteerResult.Queued) {
-                mutableState.value = mutableState.value.steered(text)
+                mutableState.value = mutableState.value.steered(text).copy(composerNote = null)
             }
         }
     }
@@ -1092,8 +1094,16 @@ internal open class TypedChatController(
         // reaches the bot at once. A steer would wait for the card: Hermes delivers steers once the current tool
         // batch ends, and joins those typed meanwhile into one row.
         if (before.busy && before.staged.isEmpty() && answerWithDraft(before)) return
-        // a message sent during a reply steers it (F14); it leaves the draft only once the server queued it
-        if (before.busy) return steerDraft(before)
+        if (before.busy) {
+            // karga-dev #21: never the text now and a picture that waits without a word. A picture goes only with its
+            // message, and no message starts while a reply runs: both stay in the composer, and one sentence says why.
+            if (before.staged.isNotEmpty()) {
+                mutableState.value = before.copy(composerNote = com.karga.android.ui.karga.chat.KargaChatCopy.PICTURES_WAIT)
+                return
+            }
+            // a message sent during a reply steers it (F14); it leaves the draft only once the server queued it
+            return steerDraft(before)
+        }
         if (!before.canSend) return
         val request = ++generation
         val begun = before.begin()

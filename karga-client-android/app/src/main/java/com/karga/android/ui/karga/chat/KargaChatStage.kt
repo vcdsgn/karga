@@ -406,7 +406,8 @@ internal fun KargaChatStage(
             }
         },
         // a command's own output stands above the composer; an effort change leaves nothing in the transcript (K74)
-        localNotice = commandNotice,
+        // karga-dev #21: why a message with pictures stayed in the composer, above it
+        localNotice = commandNotice ?: state.composerNote,
         onNewChat = {
             karga.chat.newChat()
             onOpenId(null)

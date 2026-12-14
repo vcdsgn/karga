@@ -75,6 +75,8 @@ internal object KargaChatCopy {
     const val ASK = "Ask anything"
     /** karga-dev #24: under a message typed while the bot waits on the person. It is not sent until the bot can take it again. */
     const val STEER_WAITING = "Sends when the bot can take it"
+    /** karga-dev #21: above the composer, when Send is pressed with pictures during a reply. Both wait, and this says why. */
+    const val PICTURES_WAIT = "A picture goes with its message, so it waits for this reply to end."
     const val MENU = "Menu"
     const val NEW_CHAT = "New chat"
     const val COPY = "Copy"
