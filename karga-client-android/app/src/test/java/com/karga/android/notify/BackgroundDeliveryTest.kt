@@ -12,7 +12,7 @@ import org.junit.Test
 class BackgroundDeliveryTest {
 
     private fun file(rel: String): String {
-        var dir: File? = File(System.getProperty("user.dir"))
+        var dir: File? = File(System.getProperty("user.dir")!!)
         while (dir != null) {
             File(dir, "app/src/$rel").takeIf { it.exists() }?.let { return it.readText() }
             File(dir, "src/$rel").takeIf { it.exists() }?.let { return it.readText() }
@@ -52,7 +52,7 @@ class BackgroundDeliveryTest {
     fun `no battery exemption is asked - Play refuses it, and the foreground service is the app's answer to doze`() {
         // K57: the permission and the one-time request are gone from every build, and nothing replaced them.
         val manifests = listOf("main", "github", "play").mapNotNull { rel ->
-            var dir: File? = File(System.getProperty("user.dir"))
+            var dir: File? = File(System.getProperty("user.dir")!!)
             var found: File? = null
             while (dir != null && found == null) {
                 found = listOf(File(dir, "app/src/$rel/AndroidManifest.xml"), File(dir, "src/$rel/AndroidManifest.xml")).firstOrNull { it.isFile }

@@ -3,6 +3,7 @@ package com.karga.android.stt
 import com.karga.android.audio.VoiceCapture
 import java.io.File
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
@@ -25,6 +26,7 @@ import org.junit.rules.Timeout
  * is text the server has committed, a tick is keepalive, a `limit` line is the
  * server's own cap — and none of them may disturb a take that is working.
  */
+@OptIn(ExperimentalCoroutinesApi::class)
 class SttLongTakeTest {
 
     @get:Rule

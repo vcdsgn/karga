@@ -6,6 +6,7 @@ import com.karga.android.ui.chat.TypedChatPort
 import com.karga.android.ui.chat.TypedChatUpdate
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.test.runCurrent
@@ -19,6 +20,7 @@ import org.junit.Test
  * goes out as Hermes' own `/reasoning` (scoped to the chat) and settles on the answer; a pick that got no answer is
  * never sent again, and a read that began before a pick cannot undo it.
  */
+@OptIn(ExperimentalCoroutinesApi::class)
 class KargaEffortStateTest {
 
     /** Hermes as the phone sees it: the chat's level, the picks it answers, and the reads (which may be slow). */

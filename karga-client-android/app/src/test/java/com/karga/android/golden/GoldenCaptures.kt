@@ -25,7 +25,7 @@ object GoldenCaptures {
 
     /** The repo root: the directory that holds AGENTS.md. */
     private fun repoRoot(): File {
-        var dir = File(System.getProperty("user.dir"))
+        var dir = File(System.getProperty("user.dir")!!)
         repeat(6) {
             if (File(dir, "AGENTS.md").exists()) return dir
             dir = dir.parentFile ?: return@repeat

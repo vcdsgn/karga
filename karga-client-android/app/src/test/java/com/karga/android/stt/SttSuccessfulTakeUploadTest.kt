@@ -6,6 +6,7 @@ import java.io.File
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
@@ -29,6 +30,7 @@ import org.junit.rules.Timeout
  * server that answers a partial and then a final, as the Karga speech endpoint does. The test fails while a second
  * whole-file request follows the first final.
  */
+@OptIn(ExperimentalCoroutinesApi::class)
 class SttSuccessfulTakeUploadTest {
 
     @get:Rule

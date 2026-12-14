@@ -1,6 +1,6 @@
 package com.karga.android.ui.karga.chat
 
-import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import com.karga.android.debug.FrameHostActivity
 import com.karga.android.ui.chat.KargaChatScreen

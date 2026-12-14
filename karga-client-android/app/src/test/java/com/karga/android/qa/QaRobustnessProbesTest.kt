@@ -12,6 +12,7 @@ import com.karga.android.net.TestFrames
 import com.karga.android.net.ConnectionConfig
 import kotlinx.coroutines.async
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
@@ -30,6 +31,7 @@ import org.junit.Test
  * or is contained. A failing probe here is a filed finding in
  * docs/QA-ANDROID.md.
  */
+@OptIn(ExperimentalCoroutinesApi::class)
 class QaRobustnessProbesTest {
 
     private val mainDispatcher = UnconfinedTestDispatcher()

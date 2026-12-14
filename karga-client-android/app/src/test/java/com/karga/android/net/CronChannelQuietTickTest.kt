@@ -1,6 +1,7 @@
 package com.karga.android.net
 
 import com.karga.android.contract.generated.SessionListRow
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceUntilIdle
@@ -23,6 +24,7 @@ import org.junit.Test
  * The stt-config half of the quiet tick is policy-tested in
  * [com.karga.android.notify.QuietTickTest].
  */
+@OptIn(ExperimentalCoroutinesApi::class)
 class CronChannelQuietTickTest {
 
     // ── harness (CronWatchWireTest's shape) ────────────────────────────

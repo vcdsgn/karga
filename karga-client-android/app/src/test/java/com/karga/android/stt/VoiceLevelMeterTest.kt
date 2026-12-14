@@ -49,7 +49,7 @@ class VoiceLevelMeterTest {
         repeat(VoiceLevelMeter.WINDOW * 3) { i ->
             meter = meter.push(if (i % 5 == 0) 0.25f else 0f)
             assertEquals(VoiceLevelMeter.WINDOW, meter.bars.size)
-            assertTrue(meter.bars.max()!! <= 1f)
+            assertTrue(meter.bars.max() <= 1f)
         }
     }
 
@@ -92,18 +92,18 @@ class VoiceLevelMeterTest {
         // 0.01 is speech from across the room; the old fixed x4 drew it at 4%. Before the capture
         // gain has ramped (K75), the bounded x64 draws it at 38% — and once it has, at 80%.
         val meter = take(floor = 0.002f, speech = 0.01f, seconds = 2)
-        assertTrue("quiet speech must be clearly visible: ${meter.bars}", meter.bars.max()!! > 0.3f)
+        assertTrue("quiet speech must be clearly visible: ${meter.bars}", meter.bars.max() > 0.3f)
         assertEquals(0.002f, meter.noiseFloor, 0.0005f)
         val gained = take(floor = 0.016f, speech = 0.08f, seconds = 2)
-        assertEquals("the same words after the gain: full", VoiceLevelMeter.TARGET, gained.bars.max()!!, 0.02f)
+        assertEquals("the same words after the gain: full", VoiceLevelMeter.TARGET, gained.bars.max(), 0.02f)
     }
 
     @Test
     fun theLoudestSyllableOfTheTakeIsAlwaysDrawnAtTheSameHeightLoudOrQuiet() {
         val quiet = take(floor = 0.002f, speech = 0.03f, seconds = 2)
         val loud = take(floor = 0.002f, speech = 0.3f, seconds = 2)
-        assertEquals(VoiceLevelMeter.TARGET, quiet.bars.max()!!, 0.02f)
-        assertEquals(VoiceLevelMeter.TARGET, loud.bars.max()!!, 0.02f)
+        assertEquals(VoiceLevelMeter.TARGET, quiet.bars.max(), 0.02f)
+        assertEquals(VoiceLevelMeter.TARGET, loud.bars.max(), 0.02f)
         assertTrue("a loud take is never pinned at the top", loud.bars.all { it <= VoiceLevelMeter.TARGET })
     }
 
@@ -131,9 +131,9 @@ class VoiceLevelMeterTest {
     @Test
     fun aQuieterTalkerAfterALoudOneIsStillSeenAsTheTakeGoesOn() {
         var meter = take(floor = 0.002f, speech = 0.3f, seconds = 2)
-        assertEquals(VoiceLevelMeter.TARGET, meter.bars.max()!!, 0.02f)
+        assertEquals(VoiceLevelMeter.TARGET, meter.bars.max(), 0.02f)
         meter = syllables(meter, floor = 0.002f, speech = 0.012f, seconds = 6)
-        assertTrue("the scale must come down to the quieter voice: ${meter.bars}", meter.bars.max()!! > 0.4f)
+        assertTrue("the scale must come down to the quieter voice: ${meter.bars}", meter.bars.max() > 0.4f)
     }
 
     @Test

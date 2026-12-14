@@ -1,5 +1,6 @@
 package com.karga.android.net
 
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
@@ -15,6 +16,7 @@ import org.junit.Test
  * kick-driven cadence (N14: every wake / foreground / Online), the
  * error-then-retry, and the offline pause.
  */
+@OptIn(ExperimentalCoroutinesApi::class)
 class CronWatchWireTest {
 
     /** One wired-up watch: the scripted transport plays registry + transcript. */

@@ -4,6 +4,7 @@ import com.karga.android.contract.GatewayFrame
 import com.karga.android.contract.RpcException
 import com.karga.android.contract.generated.ApprovalChoice
 import com.karga.android.contract.generated.PingResult
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
@@ -31,6 +32,7 @@ import org.junit.Test
  * deterministic under [advanceUntilIdle]; [GatewayClient.stop] in `finally`
  * keeps runTest's "no active coroutines" contract.
  */
+@OptIn(ExperimentalCoroutinesApi::class)
 class GatewayClientTest {
 
     private val config = ConnectionConfig(

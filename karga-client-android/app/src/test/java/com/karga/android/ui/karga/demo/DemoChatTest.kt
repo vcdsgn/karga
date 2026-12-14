@@ -28,6 +28,7 @@ import com.karga.android.ui.karga.chat.GoalRead
 import com.karga.android.ui.karga.chat.KargaAttachKind
 import com.karga.android.ui.karga.chat.KargaGoalStatus
 import com.karga.android.ui.karga.chat.goalFromText
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.first
@@ -52,6 +53,7 @@ import java.io.IOException
  * K58: the demo is the real chat over a ready-made conversation, with no server. Reads come from [DemoContent]; every
  * change raises the call-to-action sheet and answers that nothing happened; nothing reaches a network or the disk.
  */
+@OptIn(ExperimentalCoroutinesApi::class)
 class DemoChatTest {
     private val dispatcher = UnconfinedTestDispatcher()
     private val scope = TestScope(dispatcher)
@@ -116,7 +118,7 @@ class DemoChatTest {
         val approval = last("demo-disk")
         assertEquals(TypedChatTurn.Status.Sending, approval.status)
         assertNotNull(approval.approval)
-        assertTrue("Allow for the session, but not Always", approval.approval!!.allowSession && !approval.approval!!.allowAlways)
+        assertTrue("Allow for the session, but not Always", approval.approval!!.allowSession && !approval.approval.allowAlways)
         val question = last("demo-release")
         assertEquals(TypedChatTurn.Status.Sending, question.status)
         assertEquals(listOf("0.1.1", "0.2.0"), question.question!!.options)

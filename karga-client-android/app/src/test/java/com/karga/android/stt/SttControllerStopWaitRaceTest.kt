@@ -3,6 +3,7 @@ package com.karga.android.stt
 import com.karga.android.audio.VoiceCapture
 import com.karga.android.audio.VoiceStorage
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
@@ -33,6 +34,7 @@ import java.util.concurrent.TimeUnit
  * act after that take settled — not even when the NEXT take has already
  * begun inside the old budget.
  */
+@OptIn(ExperimentalCoroutinesApi::class)
 class SttControllerStopWaitRaceTest {
 
     @get:Rule
@@ -84,7 +86,7 @@ class SttControllerStopWaitRaceTest {
     }
 
     private fun pcmOf(takeId: String): File =
-        File(capture.storage!!.audioDir, "$takeId.pcm")
+        File(capture.storage.audioDir, "$takeId.pcm")
 
     /**
      * 1. Back-to-back lines at stop: with segments live the stop tail sends

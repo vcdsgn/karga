@@ -17,7 +17,7 @@ import org.junit.Test
 class NeonGlitchCompositorTest {
 
     private fun moduleFile(path: String): File {
-        var dir = File(System.getProperty("user.dir"))
+        var dir = File(System.getProperty("user.dir")!!)
         repeat(4) {
             val f = File(dir, path)
             if (f.exists()) return f

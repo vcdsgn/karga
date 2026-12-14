@@ -1,5 +1,6 @@
 package com.karga.android.net
 
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
@@ -14,6 +15,7 @@ import org.junit.Test
  * Link stability (BRIEF "Link stability", 2026-12-02): the outbound guard is pure and clock-driven. These tests drive
  * its clock by hand; the waiting path runs on the test scheduler's virtual time.
  */
+@OptIn(ExperimentalCoroutinesApi::class)
 class OutboundRateGuardTest {
 
     private class Clock(var t: Long = 10_000L) {

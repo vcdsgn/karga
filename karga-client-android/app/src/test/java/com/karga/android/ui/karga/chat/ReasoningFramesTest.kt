@@ -8,6 +8,7 @@ import com.karga.android.net.InMemorySessionStore
 import com.karga.android.net.InMemoryWatermarks
 import com.karga.android.net.ScriptedTransport
 import com.karga.android.net.TestFrames
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.TestScope
@@ -32,6 +33,7 @@ import org.robolectric.annotation.Config
  * its config for every chat when that frame names no live session); the level is read from the same session; a model
  * pick carries the chat's level with it; the default sheet's `--global` write is untouched.
  */
+@OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], application = Application::class)
 class ReasoningFramesTest {

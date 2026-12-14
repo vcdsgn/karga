@@ -1,5 +1,6 @@
 package com.karga.android.net
 
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
@@ -24,6 +25,7 @@ import java.util.concurrent.atomic.AtomicInteger
  *  4. Documentation — HALT is terminal and kick-blind; only an explicit
  *     rebuild (N16 P4 Retry) revives it.
  */
+@OptIn(ExperimentalCoroutinesApi::class)
 class R4eGapTest {
     private val config =
         ConnectionConfig(

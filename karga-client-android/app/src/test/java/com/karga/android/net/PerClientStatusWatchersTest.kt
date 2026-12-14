@@ -1,5 +1,6 @@
 package com.karga.android.net
 
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
@@ -13,6 +14,7 @@ import org.junit.Test
  * OkHttpTransport + OkHttpClient connection pool reachable (~50–70 retained
  * graphs/day at current tick rates).
  */
+@OptIn(ExperimentalCoroutinesApi::class)
 class PerClientStatusWatchersTest {
 
     private fun newClient(scope: kotlinx.coroutines.test.TestScope) = GatewayClient(

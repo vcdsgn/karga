@@ -8,7 +8,7 @@ import org.junit.Test
 class LaunchBehaviourTest {
 
     private fun file(path: String): File {
-        var dir: File? = File(System.getProperty("user.dir"))
+        var dir: File? = File(System.getProperty("user.dir")!!)
         while (dir != null) {
             File(dir, path).takeIf { it.exists() }?.let { return it }
             dir = dir.parentFile

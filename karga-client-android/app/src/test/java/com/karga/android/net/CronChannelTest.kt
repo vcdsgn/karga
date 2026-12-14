@@ -5,6 +5,7 @@ import com.karga.android.contract.generated.SessionListRow
 import com.karga.android.contract.generated.TranscriptMessage
 import com.karga.android.domain.ChatMessage
 import com.karga.android.domain.MessageRole
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
@@ -25,6 +26,7 @@ import org.junit.Test
  * Controller tests run against a fake [CronGateway]; the wire shapes are
  * proven in [CronChannelWireTest] through the real client.
  */
+@OptIn(ExperimentalCoroutinesApi::class)
 class CronChannelTest {
 
     // ── fakes ───────────────────────────────────────────────────────────

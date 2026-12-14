@@ -1,6 +1,5 @@
 package com.karga.android.notify
 
-import com.karga.android.contract.generated.ApprovalRequestParams
 import com.karga.android.contract.generated.ClarifyRequestParams
 import com.karga.android.contract.generated.SecretRequestParams
 import com.karga.android.net.AgentPrompt
@@ -233,9 +232,10 @@ class NotificationPolicyTest {
     @Test
     fun `prompt fixtures decode to the expected types`() {
         assertTrue(approvalPrompt() is AgentPrompt.Approval)
-        assertTrue(approvalPrompt().let { (it as AgentPrompt.Approval).params is ApprovalRequestParams })
         assertTrue(clarifyPrompt() is AgentPrompt.Clarify)
         assertTrue(secretPrompt() is AgentPrompt.Secret)
+        // `params` is typed, so an `is` on it cannot fail; a decode that dropped a defaulted field could.
+        assertEquals("rm -rf /tmp/x", (approvalPrompt() as AgentPrompt.Approval).params.command)
     }
 
     @Test

@@ -23,7 +23,7 @@ import java.util.concurrent.TimeUnit
 class ChatBranchHttpTest {
 
     private class RecordingChallenge(private val nonce: String) : ChallengeFetcher {
-        override fun fetch(url: String, callback: (Result<String>) -> Unit) = callback(Result.success(nonce))
+        override fun fetch(url: String, onResult: (Result<String>) -> Unit) = onResult(Result.success(nonce))
     }
 
     private fun testKey(): DeviceKeySigner =

@@ -140,7 +140,7 @@ class HttpSttLongTakeTest {
         )
 
         val result = kotlinx.coroutines.runBlocking {
-            engine().wholeFile()!!.transcribe(ByteArray(64), "longtake1", 8_000)
+            engine().wholeFile().transcribe(ByteArray(64), "longtake1", 8_000)
         }
 
         assertEquals(SttResult.Final("a kept take"), result)

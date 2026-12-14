@@ -1,6 +1,7 @@
 package com.karga.android
 
 import com.karga.android.net.ConnectionConfig
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runCurrent
@@ -14,6 +15,7 @@ import org.junit.Test
  * KargaApplication.onCreate collects; a sticky-restarted FGS process (and
  * an N14 push-woken one) gets a live client from it alone.
  */
+@OptIn(ExperimentalCoroutinesApi::class)
 class LaunchClientWhenConfiguredTest {
     @Test
     fun `config emission starts the client - no composition`() =

@@ -25,7 +25,7 @@ import java.util.concurrent.TimeUnit
 class ChatExportTest {
 
     private class RecordingChallenge(private val nonce: String) : ChallengeFetcher {
-        override fun fetch(url: String, callback: (Result<String>) -> Unit) = callback(Result.success(nonce))
+        override fun fetch(url: String, onResult: (Result<String>) -> Unit) = onResult(Result.success(nonce))
     }
 
     @Test
@@ -106,7 +106,7 @@ class ChatExportTest {
     @Test
     fun `a transport failure is unconfirmed not a crash`() = runTest {
         val throwing = object : ChallengeFetcher {
-            override fun fetch(url: String, callback: (Result<String>) -> Unit) = callback(Result.failure(IOException("down")))
+            override fun fetch(url: String, onResult: (Result<String>) -> Unit) = onResult(Result.failure(IOException("down")))
         }
         val http = ChatPinsHttp(config = { ConnectionConfig(host = "127.0.0.1", port = 1) }, key = testKey(), challenge = throwing)
         try {

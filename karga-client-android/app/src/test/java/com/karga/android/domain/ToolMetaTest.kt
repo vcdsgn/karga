@@ -125,7 +125,7 @@ class ToolMetaTest {
         val o = ToolMeta.outcome("patch", argsOf(p), p["result"], payloadInlineDiff = (p["inline_diff"] as kotlinx.serialization.json.JsonPrimitive).content)
         assertEquals(ToolStatus.SUCCESS, o.status)
         assertTrue("diff keeps its +/- lines", o.inlineDiff!!.contains("+status: landed 0a1b2c3"))
-        assertTrue("the diff's own path line stays as data", o.inlineDiff!!.contains("docs/RELEASES.md"))
+        assertTrue("the diff's own path line stays as data", o.inlineDiff.contains("docs/RELEASES.md"))
     }
 
     // ── D15: one diff parser, both shapes (live inline_diff / stored result.diff) ──

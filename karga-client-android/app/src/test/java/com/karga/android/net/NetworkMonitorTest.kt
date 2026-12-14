@@ -1,5 +1,6 @@
 package com.karga.android.net
 
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
@@ -12,6 +13,7 @@ import org.junit.Test
  * N8 P3: which hosts may only be dialed with the Tailscale VPN up, and
  * N8.1: the monitor's pure state machine + the loop's use of refresh().
  */
+@OptIn(ExperimentalCoroutinesApi::class)
 class NetworkMonitorTest {
 
     // ── requiresTailnetVpn (N8 P3) ────────────────────────────────────

@@ -11,7 +11,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.assertIsDisplayed
-import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.unit.dp
@@ -64,7 +64,7 @@ class AttachPreviewTest {
     fun `a drawing with transparency keeps it`() {
         val copy = copyOf(picture(64, 64, 0x00000000, Bitmap.CompressFormat.PNG))
         // a photo would be written as a JPEG (ff d8); a drawing stays a PNG (89 50 4e 47)
-        assertEquals("89504e47", copy!!.take(4).joinToString("") { "%02x".format(it) })
+        assertEquals("89504e47", copy.take(4).joinToString("") { "%02x".format(it) })
     }
 
     @Test

@@ -14,7 +14,7 @@ import java.io.File
  */
 class AutomationToastWiringTest {
     private fun source(path: String): String {
-        var dir = File(System.getProperty("user.dir"))
+        var dir = File(System.getProperty("user.dir")!!)
         repeat(6) {
             val candidate = File(dir, path)
             if (candidate.isFile) return candidate.readText()

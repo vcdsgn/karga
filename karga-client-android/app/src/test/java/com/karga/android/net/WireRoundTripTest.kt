@@ -67,7 +67,7 @@ class WireRoundTripTest {
         val wire = GatewayWire.srqError("srq-c", -32601, "Karga has no desktop surface")
         val frame = roundTrip(wire) as GatewayFrame.Response
         assertEquals(-32601, frame.frame.error!!.code)
-        assertTrue(frame.frame.error!!.message.contains("desktop"))
+        assertTrue(frame.frame.error.message.contains("desktop"))
         assertNull(frame.frame.result)
     }
 

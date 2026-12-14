@@ -2,6 +2,7 @@ package com.karga.android.stt
 
 import com.karga.android.audio.VoiceCapture
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.test.TestScope
@@ -25,6 +26,7 @@ import java.util.concurrent.CopyOnWriteArrayList
  * the phase order, the meter window, the elapsed clock, the audio-cap warning
  * and the failure vocabulary. The no-loss behaviour itself is ST4-2.
  */
+@OptIn(ExperimentalCoroutinesApi::class)
 class SttVoiceContractTest {
 
     @get:Rule

@@ -2,6 +2,7 @@ package com.karga.android.stt
 
 import java.io.File
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
@@ -166,6 +167,7 @@ private class LoggingEngine : SttEngine {
  * ST4-5 at the machine: every take is accounted for in logcat and in the ring,
  * with counts and reason tokens — and no words, ever.
  */
+@OptIn(ExperimentalCoroutinesApi::class)
 class DictationLogMachineTest {
 
     @get:Rule

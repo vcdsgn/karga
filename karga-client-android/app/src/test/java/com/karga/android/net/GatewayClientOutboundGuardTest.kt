@@ -1,6 +1,7 @@
 package com.karga.android.net
 
 import com.karga.android.contract.generated.ApprovalChoice
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
@@ -17,6 +18,7 @@ import org.junit.Test
  * room and then goes out, in order — an answer (one tap of the user's) is counted but never held back, and the
  * burst gets one line naming the method. Virtual time, the client on the test scheduler, as in [GatewayClientTest].
  */
+@OptIn(ExperimentalCoroutinesApi::class)
 class GatewayClientOutboundGuardTest {
 
     private val config = ConnectionConfig(

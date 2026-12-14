@@ -7,6 +7,7 @@ import com.karga.android.notify.HoldReason
 import com.karga.android.notify.PushWakeMachine
 import com.karga.android.notify.WakeOutcome
 import com.karga.android.notify.WakeTrigger
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
@@ -25,6 +26,7 @@ import org.junit.Test
  *
  * The virtual clock is the machine's clock too, so every grace below is the real constant.
  */
+@OptIn(ExperimentalCoroutinesApi::class)
 class BackgroundHoldTest {
 
     /** The production ports, recorded. */
@@ -55,7 +57,7 @@ class BackgroundHoldTest {
         var genericNotices = 0
         var restartWakes = 0
         val machine = PushWakeMachine(now = { wall })
-        lateinit var hold: BackgroundHold
+        val hold: BackgroundHold
 
         init {
             hold = BackgroundHold(

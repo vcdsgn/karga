@@ -2,7 +2,7 @@ package com.karga.android.ui.chat
 
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertCountEquals
-import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -11,6 +11,7 @@ import com.karga.android.debug.FrameHostActivity
 import com.karga.android.ui.karga.chat.KARGA_WAITING_TAG
 import com.karga.android.ui.karga.chat.KARGA_WORKING_TAG
 import com.karga.android.ui.karga.chat.KargaMessageAction
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
@@ -29,6 +30,7 @@ import org.robolectric.annotation.Config
  * account of what went wrong; the screen shows that account in the danger tone with Retry, and keeps "Reply
  * interrupted" for a Stop. While Hermes waits on its provider, its wait line stands in for "Thinking".
  */
+@OptIn(ExperimentalCoroutinesApi::class)
 class FailedTurnStateTest {
     private val turn = TypedChatTurn("Check the backups", status = TypedChatTurn.Status.Sending)
 

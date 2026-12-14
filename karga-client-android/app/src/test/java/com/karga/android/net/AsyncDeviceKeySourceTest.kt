@@ -1,6 +1,7 @@
 package com.karga.android.net
 
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceUntilIdle
@@ -19,6 +20,7 @@ import org.junit.Test
  * thread — Application.onCreate pays nothing; the chain runs on the
  * background dispatcher and callers latch.
  */
+@OptIn(ExperimentalCoroutinesApi::class)
 class AsyncDeviceKeySourceTest {
 
     private val dispatcher = StandardTestDispatcher()

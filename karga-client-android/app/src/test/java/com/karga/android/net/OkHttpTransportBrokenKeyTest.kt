@@ -1,5 +1,6 @@
 package com.karga.android.net
 
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runCurrent
@@ -13,6 +14,7 @@ import java.io.IOException
  * loop can classify (HALT "device key unavailable"), never an uncaught
  * exception on the OkHttp callback thread (= process death, journal-silent).
  */
+@OptIn(ExperimentalCoroutinesApi::class)
 class OkHttpTransportBrokenKeyTest {
     /** Succeeds instantly with a nonce — the throw happens at header signing. */
     private val instantFetcher = ChallengeFetcher { _, onResult -> onResult(Result.success("nonce-123")) }

@@ -14,7 +14,7 @@ import org.junit.Test
 class BackgroundHoldWiringTest {
 
     private fun src(path: String): String {
-        var dir: File? = File(System.getProperty("user.dir"))
+        var dir: File? = File(System.getProperty("user.dir")!!)
         while (dir != null) {
             File(dir, "app/src/main/java/com/karga/android/$path").takeIf { it.exists() }?.let { return it.readText() }
             File(dir, "src/main/java/com/karga/android/$path").takeIf { it.exists() }?.let { return it.readText() }

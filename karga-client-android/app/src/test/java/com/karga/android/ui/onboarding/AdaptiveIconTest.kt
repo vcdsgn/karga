@@ -20,7 +20,7 @@ import org.junit.Test
 class AdaptiveIconTest {
 
     private fun moduleFile(path: String): File {
-        var dir = File(System.getProperty("user.dir"))
+        var dir = File(System.getProperty("user.dir")!!)
         repeat(4) {
             val f = File(dir, path)
             if (f.exists()) return f
@@ -72,7 +72,7 @@ class AdaptiveIconTest {
     }
 
     private fun foldersNamed(fileName: String): List<String> =
-        moduleFile("src/main/res").walkTopDown().filter { it.name == fileName }.map { it.parentFile.name }.sorted().toList()
+        moduleFile("src/main/res").walkTopDown().filter { it.name == fileName }.mapNotNull { it.parentFile?.name }.sorted().toList()
 
     @Test
     fun `adaptive icons are the Light app icon, the paper tile and the ink crow, with no monochrome layer`() {

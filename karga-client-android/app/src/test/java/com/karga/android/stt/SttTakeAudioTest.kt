@@ -4,6 +4,7 @@ import com.karga.android.audio.VoiceCapture
 import com.karga.android.audio.VoiceStorage
 import java.io.File
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
@@ -200,6 +201,7 @@ private class DyingEngine : SttEngine {
  * ST4-4 at the state machine: a dead stream is answered silently, out of the audio
  * kept on disk, and only a second failure is ever shown.
  */
+@OptIn(ExperimentalCoroutinesApi::class)
 class SttTakeRetryTest {
 
     @get:Rule

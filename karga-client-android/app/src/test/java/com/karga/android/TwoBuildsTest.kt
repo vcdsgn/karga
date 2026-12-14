@@ -19,7 +19,7 @@ import org.junit.Test
 class TwoBuildsTest {
 
     private fun appDir(): File {
-        var dir: File? = File(System.getProperty("user.dir"))
+        var dir: File? = File(System.getProperty("user.dir")!!)
         while (dir != null) {
             File(dir, "build.gradle.kts").takeIf { File(dir, "src/main/AndroidManifest.xml").isFile }?.let { return dir }
             dir = dir.parentFile

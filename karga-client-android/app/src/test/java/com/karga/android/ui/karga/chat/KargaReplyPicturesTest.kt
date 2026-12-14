@@ -4,7 +4,7 @@ import android.os.Looper
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
-import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onAllNodesWithTag
@@ -239,7 +239,7 @@ class KargaReplyPicturesTest {
         val offMain = java.util.concurrent.CopyOnWriteArrayList<String>()
         // the apply observer runs where the global snapshot is advanced, which is the thread that wrote
         val writes = androidx.compose.runtime.snapshots.Snapshot.registerApplyObserver { _, _ ->
-            if (android.os.Looper.myLooper() != android.os.Looper.getMainLooper()) offMain += Thread.currentThread().name!!
+            if (android.os.Looper.myLooper() != android.os.Looper.getMainLooper()) offMain += Thread.currentThread().name
         }
         try {
             serve(wide to PictureFixtures.wide(), tall to PictureFixtures.tall())

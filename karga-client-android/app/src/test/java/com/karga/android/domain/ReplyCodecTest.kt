@@ -117,13 +117,13 @@ class ReplyCodecTest {
         assertNull(stored.reply)
         assertEquals("[Replying to your previous message: \"q\"]\n\nr", stored.text)
         // the wire pointer is text-only: everything it carries comes back whole
-        val back = ReplyCodec.hydrate(stored)!!
+        val back = ReplyCodec.hydrate(stored)
         assertEquals("r", back.text)
         assertEquals("q", back.reply!!.text)
-        assertTrue(back.reply!!.fromAgent)
+        assertTrue(back.reply.fromAgent)
         // sourceId is a live-session extra (jump-to-original is out of scope) —
         // it never travels on the wire
-        assertNull(back.reply!!.sourceId)
+        assertNull(back.reply.sourceId)
         // and the cycle is idempotent from the wire's own shape
         assertEquals(back, ReplyCodec.hydrate(ReplyCodec.dehydrate(back)))
     }

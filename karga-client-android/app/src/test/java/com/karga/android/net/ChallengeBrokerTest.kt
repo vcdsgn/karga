@@ -2,6 +2,7 @@ package com.karga.android.net
 
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
@@ -23,6 +24,7 @@ import org.junit.Test
  * while the chat handshake stays exempt from the queue, because that is the one
  * request that is actually late.
  */
+@OptIn(ExperimentalCoroutinesApi::class)
 class ChallengeBrokerTest {
 
     private val url = ConnectionConfig(host = "box", port = 8904).challengeUrl

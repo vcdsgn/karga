@@ -11,7 +11,7 @@ import androidx.compose.ui.unit.dp
 import com.karga.android.theme.KargaTokenColors
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.captureToImage
-import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import com.karga.android.debug.FrameHostActivity

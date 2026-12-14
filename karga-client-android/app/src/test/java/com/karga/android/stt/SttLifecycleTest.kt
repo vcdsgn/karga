@@ -2,6 +2,7 @@ package com.karga.android.stt
 
 import com.karga.android.audio.VoiceCapture
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
@@ -24,6 +25,7 @@ import org.junit.rules.Timeout
  * teardown releases the mic. No background capture exists anywhere in this
  * machine — the only thing a background edge can do is stop the take.
  */
+@OptIn(ExperimentalCoroutinesApi::class)
 class SttLifecycleTest {
 
     @get:Rule

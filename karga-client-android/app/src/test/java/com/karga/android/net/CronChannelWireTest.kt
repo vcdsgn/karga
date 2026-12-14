@@ -1,5 +1,6 @@
 package com.karga.android.net
 
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runCurrent
@@ -14,6 +15,7 @@ import org.junit.Test
  * (snake_case params), adopt → `session.resume {source:"karga"}`,
  * and a delivery event routed by session id.
  */
+@OptIn(ExperimentalCoroutinesApi::class)
 class CronChannelWireTest {
 
     /** A cron delivery's completing event: only the agent's reply (R-b), contract-true TurnStatus. */

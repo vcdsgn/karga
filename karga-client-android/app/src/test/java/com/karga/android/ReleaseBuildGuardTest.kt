@@ -22,7 +22,7 @@ import org.junit.Test
 class ReleaseBuildGuardTest {
 
     private fun file(vararg relative: String): String {
-        var dir: File? = File(System.getProperty("user.dir"))
+        var dir: File? = File(System.getProperty("user.dir")!!)
         while (dir != null) {
             for (r in relative) {
                 File(dir, r).takeIf { it.isFile }?.let { return it.readText() }

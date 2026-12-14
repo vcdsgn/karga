@@ -42,7 +42,7 @@ class BundledFontsTest {
 
     /** walks up from the test workdir (the module dir) to the repo root */
     private fun upWards(): Sequence<java.io.File> = sequence {
-        var dir: java.io.File? = java.io.File(System.getProperty("user.dir"))
+        var dir: java.io.File? = java.io.File(System.getProperty("user.dir")!!)
         while (dir != null) {
             yield(dir)
             dir = dir.parentFile

@@ -4,6 +4,7 @@ import com.karga.android.contract.RpcException
 import com.karga.android.contract.generated.SessionListRow
 import com.karga.android.contract.generated.TranscriptMessage
 import com.karga.android.domain.MessageRole
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.launch
@@ -33,6 +34,7 @@ import org.junit.Test
  * other failure leaves the mark UNSET (never a null anchor born from a
  * swallowed error). Wire shapes live in [CronWatchWireTest].
  */
+@OptIn(ExperimentalCoroutinesApi::class)
 class CronChannelWatchTest {
 
     // ── fakes ───────────────────────────────────────────────────────────

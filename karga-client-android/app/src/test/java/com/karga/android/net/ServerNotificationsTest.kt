@@ -37,7 +37,7 @@ class ServerNotificationsTest {
         )
         assertTrue(view.instantReady)
         assertEquals("1:1234567890:android:abc123", view.instant!!.firebase!!.applicationId)
-        assertTrue(view.instant!!.registered)
+        assertTrue(view.instant.registered)
     }
 
     @Test
@@ -48,7 +48,7 @@ class ServerNotificationsTest {
             )
             assertEquals(status, InstantStatus.fromWire(status), view.instant!!.status)
             assertFalse(status, view.instantReady)
-            assertNull(status, view.instant!!.firebase)
+            assertNull(status, view.instant.firebase)
         }
     }
 
@@ -60,7 +60,7 @@ class ServerNotificationsTest {
             """{"mode":"instant","interval_minutes":15,"instant":{"status":"ready","project_id":"karga-1234","registered":true,"firebase":null}}""",
         )
         assertEquals(InstantStatus.READY, view.instant!!.status)
-        assertNull(view.instant!!.firebase)
+        assertNull(view.instant.firebase)
         assertFalse(view.instantReady)
     }
 

@@ -81,7 +81,7 @@ class HttpSttTakeTest {
     fun `a replay is one octet-stream body at the same endpoint with the same take id`() {
         server.enqueue(MockResponse().setBody("{\"final\":\"the whole take\"}\n"))
 
-        val result = runBlocking { engine().wholeFile()!!.transcribe(ByteArray(4096), "take42", 8_000) }
+        val result = runBlocking { engine().wholeFile().transcribe(ByteArray(4096), "take42", 8_000) }
 
         assertEquals(SttResult.Final("the whole take"), result)
         val recorded = server.takeRequest()
@@ -96,7 +96,7 @@ class HttpSttTakeTest {
     fun `a replay the server refuses comes back as a failure, never silence`() {
         server.enqueue(MockResponse().setResponseCode(500).setBody("boom"))
 
-        val result = runBlocking { engine().wholeFile()!!.transcribe(ByteArray(64), "t", 8_000) }
+        val result = runBlocking { engine().wholeFile().transcribe(ByteArray(64), "t", 8_000) }
 
         val error = result as SttResult.Error
         assertEquals(SttFailureReason.Connect, error.reason)
@@ -107,7 +107,7 @@ class HttpSttTakeTest {
     fun `a replay that answers with only a partial keeps those words instead of losing them`() {
         server.enqueue(MockResponse().setBody("{\"partial\":\"half of it\"}\n"))
 
-        val result = runBlocking { engine().wholeFile()!!.transcribe(ByteArray(64), "t", 8_000) }
+        val result = runBlocking { engine().wholeFile().transcribe(ByteArray(64), "t", 8_000) }
 
         assertEquals(SttResult.Final("half of it"), result)
     }
@@ -116,7 +116,7 @@ class HttpSttTakeTest {
     fun `a replay that answers with nothing at all is an empty failure`() {
         server.enqueue(MockResponse().setBody(""))
 
-        val result = runBlocking { engine().wholeFile()!!.transcribe(ByteArray(64), "t", 8_000) }
+        val result = runBlocking { engine().wholeFile().transcribe(ByteArray(64), "t", 8_000) }
 
         val error = result as SttResult.Error
         assertEquals(SttFailureReason.Empty, error.reason)
@@ -126,7 +126,7 @@ class HttpSttTakeTest {
     fun `a replay that answers with the server's own error keeps its reason`() {
         server.enqueue(MockResponse().setBody("{\"error\":\"model is loading\"}\n"))
 
-        val result = runBlocking { engine().wholeFile()!!.transcribe(ByteArray(64), "t", 8_000) }
+        val result = runBlocking { engine().wholeFile().transcribe(ByteArray(64), "t", 8_000) }
 
         val error = result as SttResult.Error
         assertEquals("model is loading", error.message)

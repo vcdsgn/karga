@@ -1,6 +1,7 @@
 package com.karga.android.net
 
 import com.karga.android.contract.Gateway
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
@@ -21,6 +22,7 @@ import org.junit.Test
  * ([GatewayClient.replayVerdict]) — the ring's own verdict on whether it could
  * cover the gap.
  */
+@OptIn(ExperimentalCoroutinesApi::class)
 class GatewayClientCacheFirstTest {
 
     private fun newClient(transport: ScriptedTransport, watermarks: WatermarkStore, scope: TestScope) =

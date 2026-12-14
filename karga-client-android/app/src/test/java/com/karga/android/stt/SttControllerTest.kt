@@ -2,6 +2,7 @@ package com.karga.android.stt
 
 import com.karga.android.audio.VoiceCapture
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
@@ -46,6 +47,7 @@ private class FakeCapture : VoiceCapture {
  * test collectors share one test scheduler, so `runCurrent` ordering is
  * deterministic.
  */
+@OptIn(ExperimentalCoroutinesApi::class)
 class SttControllerTest {
 
     private val dispatcher = UnconfinedTestDispatcher()

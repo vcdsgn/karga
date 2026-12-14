@@ -2,6 +2,7 @@ package com.karga.android.net
 
 import com.karga.android.contract.generated.SessionResumeParams
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
@@ -24,6 +25,7 @@ import org.junit.Test
  * The tests below answer nothing except what they name, so a serialized
  * implementation cannot pass them by accident.
  */
+@OptIn(ExperimentalCoroutinesApi::class)
 class X1BParallelStartTest {
 
     private fun newClient(transport: ScriptedTransport, watermarks: WatermarkStore, scope: TestScope) =

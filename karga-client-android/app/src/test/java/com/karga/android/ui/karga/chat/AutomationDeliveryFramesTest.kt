@@ -8,6 +8,7 @@ import com.karga.android.net.InMemorySessionStore
 import com.karga.android.net.InMemoryWatermarks
 import com.karga.android.net.ScriptedTransport
 import com.karga.android.net.TestFrames
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.TestScope
@@ -33,6 +34,7 @@ import org.robolectric.annotation.Config
  * 2026-12-07: automations created here never reported). So `add` names the server's own Bot Chat, the app's cron
  * channel. The other actions name no target: they act on a job that keeps its own.
  */
+@OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], application = Application::class)
 class AutomationDeliveryFramesTest {
