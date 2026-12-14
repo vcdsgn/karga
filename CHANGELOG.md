@@ -3,6 +3,32 @@
 What changed in each release of the Android app and the server, newest first. The version is the app's
 `versionName`, with its Play `versionCode`. Decisions are numbered as in [docs/BRIEF.md](docs/BRIEF.md).
 
+## 0.1.10 (versionCode 12), 2026-12-14
+
+### Fixed
+
+- **Switching the model works again with Hermes 1.0.0 (K54).** Hermes 1.0.0 no longer accepts the way
+  the app changed a chat's model, so a pick in the Model sheet and the default model in Settings were
+  both refused. Each now goes through Hermes' own way: a pick changes this chat, and the default model
+  is written to the profile. When Hermes refuses, the app says why, instead of "Try again."
+- **A failed turn no longer looks like your own Stop.** A turn that ran out of retries ended as the
+  amber "Reply interrupted", the same as pressing Stop. It now ends as an error banner with Hermes' own
+  account of what went wrong and a Retry, which sends the message again. While Hermes waits on its
+  provider (a rate limit, a reconnect, a switch to another model) one live line takes the place of
+  "Thinking", so a retry is no longer a silent wait.
+- **No "Dictation is unavailable" right after pairing.** A phone paired a moment ago ran its speech
+  check before it had its speech settings, and so reported a healthy speech server as not responding.
+  The check now waits for the settings. On a server without dictation it no longer asks at all.
+
+### Added
+
+- **A server can offer more than one bot (K79).** Each is a Hermes profile named in the server's
+  config (`bots` in `karga.toml`); an install that names none offers one bot, as before. This is on
+  the server only: nothing changes on the phone until choosing a bot comes with a later app update.
+
+The three fixes are in the phone app and need no change on the server: install the update on the
+phone. The bots arrive on the server with `karga update`, which follows release tags (K61).
+
 ## 0.1.9 (versionCode 11), 2026-12-11
 
 ### Fixed
