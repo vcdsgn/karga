@@ -164,6 +164,8 @@ internal class GatewayChatPort(
         // a restarted backend lost the session and any reply it was running; the next prompt opens a fresh one
         // (STALE_SESSION). A reply on screen would otherwise spin forever: say it is not running.
         if (signal is com.karga.android.net.ResyncSignal.Full) {
+            // the numbers start over with the epoch (karga #23)
+            passedOn.clear()
             chatResyncs.tryEmit(ChatResync(turns = null, running = false, askedAt = System.nanoTime()))
             return
         }
@@ -174,9 +176,24 @@ internal class GatewayChatPort(
         val own = sessions.own() ?: return
         val stored = own.storedSessionId ?: return
         val client = clients.value ?: return
+        // karga #23: a whole replay brought everything that happened while no socket was attached, and the router
+        // passed it on, so the screen is up to date: the transcript is not read again (V's chat: 553 KB, 16 s, on
+        // every return to the app). The answer still re-attaches the chat on the server, and says what runs there
+        // and what it waits for. Read before the running turn is named below: this is what the router says runs.
+        val whole = signal is com.karga.android.net.ResyncSignal.Replayed && !signal.truncated
+        val routerRuns = runningTurnId != null || ownRunning
         try {
             val askedAt = System.nanoTime()
-            val resumed = client.sessionResume(SessionResumeParams(sessionId = stored, source = "karga"))
+            var deferred = whole
+            var resumed = client.sessionResume(SessionResumeParams(sessionId = stored, source = "karga", deferHistory = deferred))
+            // the router and the server disagree on what runs: the turn's start or its end never reached the
+            // screen, and the transcript has it
+            if (deferred && (resumed.running == true) != routerRuns) {
+                deferred = false
+                resumed = client.sessionResume(SessionResumeParams(sessionId = stored, source = "karga"))
+            }
+            // without the transcript the screen's turns are left as the replay left them
+            val turns = if (deferred) null else rowsOf(resumed, stored, runningTurnId ?: JOINED_TURN_ID)
             if (resumed.sessionId != own.runtimeSessionId) {
                 sessions.save(own.copy(runtimeSessionId = resumed.sessionId))
                 if (runningSession == own.runtimeSessionId) runningSession = resumed.sessionId
@@ -189,7 +206,7 @@ internal class GatewayChatPort(
             if (running) runningTurnId = runningTurnId ?: JOINED_TURN_ID
             chatResyncs.tryEmit(
                 ChatResync(
-                    turns = rowsOf(resumed, stored, runningTurnId ?: JOINED_TURN_ID),
+                    turns = turns,
                     running = running,
                     askedAt = askedAt,
                     runningPrompt = resumed.inflight?.user?.let(::promptOf).takeIf { running },
@@ -495,6 +512,25 @@ internal class GatewayChatPort(
         }
     }
 
+    /**
+     * The number of the last event the router passed on for a session, by session id (karga #23). A reconnect replays
+     * from the watermark kept on disk, which can be older than what the screen was shown (the write is rate-limited),
+     * so an event can come again. By its number it is known, and is not routed twice: the reply's text would be
+     * appended a second time now that the screen is no longer replaced by the transcript on a reconnect. Counted from
+     * again on a new epoch.
+     */
+    private val passedOn = ConcurrentHashMap<String, Long>()
+
+    /** Whether the router passed this event on already, by its number; one without a number is never held back. */
+    private fun passedOnAlready(event: GatewayFrame.Event): Boolean {
+        val session = event.frame.params.sessionId ?: return false
+        val seq = event.frame.params.seq ?: return false
+        val last = passedOn[session]
+        if (last != null && seq <= last) return true
+        passedOn[session] = seq
+        return false
+    }
+
     /** Which follower is the one of the moment; [followOne] compares it at its end, before it puts anything back. */
     private var followerToken: Any? = null
 
@@ -506,7 +542,9 @@ internal class GatewayChatPort(
     private suspend fun listen(work: CoroutineScope, listeners: CoroutineScope, live: GatewayClient) = coroutineScope {
         // while the chat is asked about, every event is held: the chat's runtime id is known only from its answer
         launch(start = CoroutineStart.UNDISPATCHED) {
-            live.events.collect { if (holding || isOpenChat(it.frame.params.sessionId)) route(work, live, it, listening = true) }
+            live.events.collect {
+                if ((holding || isOpenChat(it.frame.params.sessionId)) && !passedOnAlready(it)) route(work, live, it, listening = true)
+            }
         }
         launch(start = CoroutineStart.UNDISPATCHED) {
             live.prompts.collect { if (isOpenChat(promptSession(it))) routeAsk(it) }
@@ -780,10 +818,12 @@ internal class GatewayChatPort(
      * Asks the server about the open chat; null when it did not answer in [JOIN_RESUME_MS] or the request failed. Asked
      * of the client the runtime serves now (karga #23): work started on a client that was replaced meanwhile goes on.
      */
-    private suspend fun askAboutChat(client: GatewayClient, stored: String?): SessionResumeResult? {
+    private suspend fun askAboutChat(client: GatewayClient, stored: String?, deferHistory: Boolean = false): SessionResumeResult? {
         val live = clients.value ?: client
         val resumed = try {
-            stored?.let { withTimeoutOrNull(JOIN_RESUME_MS) { live.sessionResume(SessionResumeParams(sessionId = it, source = "karga")) } }
+            stored?.let {
+                withTimeoutOrNull(JOIN_RESUME_MS) { live.sessionResume(SessionResumeParams(sessionId = it, source = "karga", deferHistory = deferHistory)) }
+            }
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (failure: Exception) {
@@ -796,12 +836,13 @@ internal class GatewayChatPort(
     /**
      * Another device's turn runs and the server has not said whose it is: its transcript can be locked while a tool
      * runs, longer than the phone waits. Asked again until it answers or the turn ends; the answer names the turn, and
-     * the screen fills the prompt in. A request that failed at once is not made again at once.
+     * the screen fills the prompt in. A request that failed at once is not made again at once. The running turn is all
+     * these asks need, so none of them reads the transcript (karga #23).
      */
     private suspend fun nameTheTurn(client: GatewayClient, stored: String?, id: String) {
         while (runningTurnId == id && watchChannel != null) {
             val began = System.nanoTime()
-            val answer = askAboutChat(client, stored)
+            val answer = askAboutChat(client, stored, deferHistory = true)
             val inflight = answer?.inflight
             if (answer != null) {
                 if (inflight != null && runningTurnId == id) {

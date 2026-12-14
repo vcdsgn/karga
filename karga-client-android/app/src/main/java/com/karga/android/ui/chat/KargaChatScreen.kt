@@ -438,8 +438,9 @@ internal fun KargaChatScreen(
                                     streaming = false
                                 }
                                 val toolRunning = turn.tools.any { it.running && !it.stopped }
+                                // a secret the bot waits for counts too (karga #22): the line does not read "Thinking" while it waits on the person
                                 val waitingOnPerson = (turn.approval != null && turn.approval.answered == null) ||
-                                    (turn.question != null && turn.question.answer == null)
+                                    (turn.question != null && turn.question.answer == null) || turn.secret != null
                                 // Hermes' own line about waiting on its provider (karga-dev #13): a rate-limit retry, a reconnect, a
                                 // fallback model. In place of "Thinking", so a minute of retries is never an anonymous shimmer.
                                 val waiting = turn.waiting

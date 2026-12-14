@@ -774,6 +774,112 @@ class GatewayChatWatchTest {
         assertEquals("the card goes with the rows, on the running turn", listOf(approvalOf("srq-81")), after.waiting)
     }
 
+    /** `session.resume`'s answer with the transcript left out (`defer_history`, Hermes 1.0.0): what runs, and nothing else. */
+    private fun deferred(running: Boolean, inflightUser: String? = null, inflightAssistant: String = "") =
+        """{"session_id":"rt-1","stored_session_id":"stored-1","message_count":2,"messages":[],"hydrating":false,"running":$running,"info":{}""" +
+            (if (running) ""","inflight":{"user":${if (inflightUser == null) "null" else "\"$inflightUser\""},"assistant":"$inflightAssistant","streaming":true}""" else "") + "}"
+
+    /** The phone's own turn with the first piece of its reply on screen, on the first socket; what the screen was shown. */
+    private suspend fun TestScope.ownTurnStarted(h: Harness): MutableList<TypedChatUpdate> {
+        h.sessions.save(SessionStore.OwnSession(storedSessionId = "stored-1", runtimeSessionId = "rt-1"))
+        following(h)
+        h.answerLatest("session.resume", resumed(running = false, "user" to "Hi", "assistant" to "Hello"))
+        runCurrent()
+        val own = mutableListOf<TypedChatUpdate>()
+        backgroundScope.launch { h.port.send("Look this up").collect { own += it } }
+        runCurrent()
+        h.answerLatest("prompt.submit", """{"status":"streaming","user_row_id":5}""")
+        runCurrent()
+        h.transport.frame(start("rt-1", 80, "t80"))
+        h.transport.frame(plainDelta("rt-1", 81, "Hello"))
+        settle()
+        assertEquals(listOf(TypedChatUpdate.TurnStarted("t80", "", "", own = true), TypedChatUpdate.Delta("Hello")), own)
+        return own
+    }
+
+    /** An event as a replay answer lists it (`events.since`): its params object, not the frame around it. */
+    private fun params(frame: String) = frame.substringAfter("\"params\":").removeSuffix("}")
+
+    /** The phone kept the chat on disk up to seq 80 only; the app was in the background, and its return built a new client. */
+    private suspend fun TestScope.droppedAndReplaced(h: Harness): ScriptedTransport {
+        h.watermarks.setSeq("rt-1", 80)
+        org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofSeconds(6))
+        return h.replaced()
+    }
+
+    /**
+     * karga #23: a reconnect re-attached the chat from the whole transcript, every time (V's chat: 553 KB, 16 s, on
+     * each return to the app). A replay that missed nothing brought every event already, so the re-attach now asks
+     * for the chat without its transcript, and the screen's turns are left as the replay left them. The replay starts
+     * from the watermark kept on disk, which can be older than what the screen was shown: what the screen has is not
+     * routed twice.
+     */
+    @Test
+    fun `a reconnect that missed nothing re-attaches without reading the transcript`() = wired { h ->
+        val own = ownTurnStarted(h)
+        val (_, resyncs) = following(h)
+        val wire = droppedAndReplaced(h)
+
+        // the replay brings the piece the screen has, and one more
+        wire.answerLatest(
+            "session.events.since",
+            TestFrames.eventsSinceResult(
+                "e2", latestSeq = 82, truncated = false,
+                eventsJson = "[" + params(plainDelta("rt-1", 81, "Hello")) + "," + params(plainDelta("rt-1", 82, " there")) + "]",
+            ),
+        )
+        runCurrent()
+        val asked = wire.sent.first { it.contains("\"session.resume\"") }
+        assertTrue("the transcript is left out: $asked", asked.contains("\"defer_history\":true"))
+        wire.answerLatest("session.resume", deferred(running = true, inflightUser = "Look this up", inflightAssistant = "Hello there"))
+        settle()
+
+        assertEquals("the reply goes on, and nothing is said twice", listOf(TypedChatUpdate.TurnStarted("t80", "", "", own = true), TypedChatUpdate.Delta("Hello"), TypedChatUpdate.Delta(" there")), own)
+        val after = resyncs.last()
+        assertTrue(after.running)
+        assertNull("the screen's turns are left as they are", after.turns)
+    }
+
+    /** karga #23: a replay the server had to cut cannot be trusted to hold everything: the transcript is read as before. */
+    @Test
+    fun `a reconnect whose replay was cut reads the transcript`() = wired { h ->
+        ownTurnStarted(h)
+        val (_, resyncs) = following(h)
+        val wire = droppedAndReplaced(h)
+        wire.answerLatest("session.events.since", TestFrames.eventsSinceResult("e2", latestSeq = 82, truncated = true))
+        runCurrent()
+        val asked = wire.sent.first { it.contains("\"session.resume\"") }
+        assertFalse("asked with its transcript: $asked", asked.contains("\"defer_history\":true"))
+        wire.answerLatest(
+            "session.resume",
+            resumed(running = true, "user" to "Hi", "assistant" to "Hello", "user" to "Look this up", inflightUser = "Look this up", inflightAssistant = "Hello"),
+        )
+        settle()
+        assertTrue(resyncs.last().running)
+        // the turn the router already knows keeps its id
+        assertEquals(TypedChatTurn("Look this up", "Hello", TypedChatTurn.Status.Sending, turnId = "t80"), resyncs.last().turns?.last())
+    }
+
+    /**
+     * karga #23: the replay was whole but the reply's end never reached the screen (the router still says the turn
+     * runs, the server says nothing does). The transcript is read for it, once.
+     */
+    @Test
+    fun `a reconnect that missed nothing but the reply's end reads the transcript for it`() = wired { h ->
+        ownTurnStarted(h)
+        val (_, resyncs) = following(h)
+        val wire = droppedAndReplaced(h)
+        wire.answerLatest("session.events.since", TestFrames.eventsSinceResult("e2", latestSeq = 81, truncated = false))
+        runCurrent()
+        wire.answerLatest("session.resume", deferred(running = false))
+        runCurrent()
+        assertEquals("asked again, with its transcript", 2, wire.sent.count { it.contains("\"session.resume\"") })
+        wire.answerLatest("session.resume", resumed(running = false, "user" to "Hi", "assistant" to "Hello", "user" to "Look this up", "assistant" to "Done"))
+        settle()
+        assertFalse(resyncs.last().running)
+        assertEquals("Done", resyncs.last().turns?.last()?.reply)
+    }
+
     /**
      * S1 (the review of M2.0): an approval Hermes asked inside the resume's round trip at a turn's start was routed
      * at once, before TurnStarted: it landed on the turn before the foreign one. Requests wait with the events.
