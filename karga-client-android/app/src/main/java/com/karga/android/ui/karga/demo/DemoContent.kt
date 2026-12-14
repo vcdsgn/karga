@@ -84,8 +84,51 @@ internal object DemoContent {
 
     private fun summary(id: String, title: String, startedAt: Double) = ChatSummary(id = id, title = title, startedAt = startedAt)
 
+    // ── F43: the second bot, ops (K58) ───────────────────────────────────
+
+    /** The demo's two bots (F43.01): karga, the default, and ops. */
+    const val KARGA = "karga"
+    const val OPS = "ops"
+
+    /** The chat ops opens on: it waits on an approval (F43.02), so ops' picture says Needs you. */
+    const val OPS_FIRST = "ops-prune"
+
+    /** ops' drawer (F37.04), newest first. */
+    fun opsChats(nowSeconds: Double): List<ChatSummary> = listOf(
+        summary(OPS_FIRST, "Prune old backups", nowSeconds - 15 * MINUTE),
+        summary("ops-tls", "Renew the TLS certificate", nowSeconds - 2 * HOUR),
+        summary("ops-disk", "Disk alert on nas", nowSeconds - 6 * HOUR),
+        summary("ops-patch", "Weekly patch run", nowSeconds - 2 * DAY),
+        summary("ops-ssh", "Check failed SSH logins", nowSeconds - 3 * DAY),
+    )
+
+    private const val PRUNE_SAYS = ""
+
+    private val opsPrune = listOf(
+        TypedChatTurn(
+            prompt = "Yes, prune them.",
+            reasoning = TurnReasoning(label = "Thought for 3s", detail = "Thirty days is the retention the user asked for. Only snapshots older than that go."),
+            reply = PRUNE_SAYS,
+            approval = TurnApproval(
+                requestId = "demo-ops-approval",
+                command = "find /var/backups -mtime +30 -delete",
+                reason = "Delete 14 snapshots older than 30 days in /var/backups.",
+                allowSession = true,
+                allowAlways = false,
+            ),
+            status = Status.Sending,
+        ),
+    )
+
+    private fun done(prompt: String, reply: String) = listOf(TypedChatTurn(prompt = prompt, reply = reply, status = Status.Complete))
+
     /** A conversation's turns, oldest first. Null for a chat the demo does not have. */
     fun conversation(id: String): List<TypedChatTurn>? = when (id) {
+        OPS_FIRST -> opsPrune
+        "ops-tls" -> done("Renew the TLS certificate for the dashboard", "Renewed. The new certificate is valid until March, and nginx reloaded without a dropped request.")
+        "ops-disk" -> done("Why did nas alert on disk space?", "The snapshot folder grew to 98% after two weeks without pruning. Old snapshots take 41 GB.")
+        "ops-patch" -> done("Run the weekly patch round", "Eleven packages updated on three machines. No service needed a restart.")
+        "ops-ssh" -> done("Check failed SSH logins this week", "312 failed attempts, all from addresses fail2ban already bans. No account was touched.")
         FIRST -> backup
         "demo-disk" -> disk
         "demo-release" -> release

@@ -86,6 +86,7 @@ class MainActivity : ComponentActivity() {
         )
         val runtime = (application as KargaApplication).runtime
         handleOpenCronChannel(runtime, intent)
+        handleOpenBot(runtime, intent)
         handleOpenWakeSession(runtime, intent)
         handleShareIntent(intent)
         setContent {
@@ -102,6 +103,15 @@ class MainActivity : ComponentActivity() {
         if (intent?.getBooleanExtra(com.karga.android.net.EXTRA_OPEN_CRON_CHANNEL, false) != true) return
         intent.removeExtra(com.karga.android.net.EXTRA_OPEN_CRON_CHANNEL)
         runtime.cronChannel.requestOpen()
+    }
+
+    /** F42: a notice that names a bot opens that bot, at its chat when the notice knows it. */
+    private fun handleOpenBot(runtime: ClientRuntime, intent: android.content.Intent?) {
+        val bot = intent?.getStringExtra(com.karga.android.notify.EXTRA_OPEN_BOT) ?: return
+        intent.removeExtra(com.karga.android.notify.EXTRA_OPEN_BOT)
+        val stored = intent.getStringExtra(com.karga.android.notify.EXTRA_OPEN_WAKE_SESSION)
+        intent.removeExtra(com.karga.android.notify.EXTRA_OPEN_WAKE_SESSION)
+        runtime.requestOpenBot(bot, stored)
     }
 
     /**
@@ -168,6 +178,8 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         handleOpenCronChannel((application as KargaApplication).runtime, intent)
+        handleOpenBot((application as KargaApplication).runtime, intent)
+        handleOpenWakeSession((application as KargaApplication).runtime, intent)
         handleShareIntent(intent)
     }
 
@@ -265,6 +277,7 @@ private fun AppGate(runtime: ClientRuntime, onAllowNotifications: () -> Unit) {
                 serverHost = com.karga.android.ui.karga.demo.KargaDemoCopy.STATUS,
                 media = runtime.demo.media,
                 demo = runtime.demo,
+                bots = runtime.demo.bots,
                 onQuitDemo = { demo = false },
                 onPair = { stage ->
                     pairingStart = stage
@@ -298,6 +311,9 @@ private fun AppGate(runtime: ClientRuntime, onAllowNotifications: () -> Unit) {
                 dictationOn = stt.isEnabled,
                 serverHost = state.config.host,
                 serverProfile = runtime.gatewayProfile.value,
+                bots = runtime.botsPort,
+                botOpenRequests = runtime.botOpenRequests,
+                onBotOpenConsumed = runtime::consumedBotOpen,
                 serverNotifications = runtime.serverNotifications,
                 delivery = runtime.delivery,
                 testNotifications = runtime.testNotifications,

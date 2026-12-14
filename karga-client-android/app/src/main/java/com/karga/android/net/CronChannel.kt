@@ -563,25 +563,31 @@ private data class CronTitleLookupResult(val sessions: List<CronWatchRow> = empt
 /** Production adapter: the typed helpers on [GatewayClient]. */
 class GatewayCronGateway(private val client: GatewayClient) : CronGateway {
 
-    override suspend fun listByTitle(title: String): List<SessionListRow> =
+    // Bots (karga-dev #15): the cron channel is the default bot's Bot Chat, whichever bot is on screen
+    override suspend fun listByTitle(title: String): List<SessionListRow> = kotlinx.coroutines.withContext(BotPin.DEFAULT) {
         client.sessionList(SessionListParams(title = title, includeHidden = true)).sessions
+    }
 
-    override suspend fun resumeStored(storedSessionId: String, profile: String): CronBind =
+    override suspend fun resumeStored(storedSessionId: String, profile: String): CronBind = kotlinx.coroutines.withContext(BotPin.DEFAULT) {
         client.sessionResume(
             SessionResumeParams(sessionId = storedSessionId, source = "karga", profile = profile),
         ).let { CronBind(it.sessionId, it.storedSessionId ?: storedSessionId, it.messages) }
+    }
 
-    override suspend fun createTitled(title: String, profile: String): CronBind =
+    override suspend fun createTitled(title: String, profile: String): CronBind = kotlinx.coroutines.withContext(BotPin.DEFAULT) {
         client.sessionCreate(
             SessionCreateParams(title = title, hidden = true, source = "karga", profile = profile),
         ).let { CronBind(it.sessionId, it.storedSessionId, it.messages) }
+    }
 
     /**
      * E2 — the watch poll: the same exact-title lookup as the bind, decoded with
      * the live count the generated subset predates. The row carries it because
      * `_session_list_by_title` passes `db=` to the row summary (methods_session.py:540-566).
      */
-    override suspend fun titleWatchRow(): CronWatchRow? {
+    override suspend fun titleWatchRow(): CronWatchRow? = kotlinx.coroutines.withContext(BotPin.DEFAULT) { titleWatchRowOfDefault() }
+
+    private suspend fun titleWatchRowOfDefault(): CronWatchRow? {
         val params = GatewayJson.encodeToJsonElement(
             SessionListParams.serializer(),
             SessionListParams(title = CRON_CHANNEL_TITLE, includeHidden = true),
@@ -596,11 +602,12 @@ class GatewayCronGateway(private val client: GatewayClient) : CronGateway {
      * E2 — the fresh-row read: `session.history` re-reads the DB (methods_session.py:1993),
      * which is the whole point — the CLI fallback writes rows no live event ever carried.
      */
-    override suspend fun historyFor(runtimeSessionId: String): CronHistoryResult =
+    override suspend fun historyFor(runtimeSessionId: String): CronHistoryResult = kotlinx.coroutines.withContext(BotPin.DEFAULT) {
         client.request(
             "session.history",
             buildJsonObject { put("session_id", JsonPrimitive(runtimeSessionId)) },
         ).resultAs(CronHistoryResult.serializer())
+    }
 }
 
 /**

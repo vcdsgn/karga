@@ -63,7 +63,10 @@ class DevicesHttp(
      * none, so the phone saved `default` at pairing. Null when the server cannot be reached or does not say (a server
      * from before K68). Nothing is sent but the GET.
      */
-    suspend fun ownProfile(server: ConnectionConfig): String? {
+    suspend fun ownProfile(server: ConnectionConfig): String? = health(server)?.let(::parseProfile)
+
+    /** The server's health answer as it came (K68, K79: it names the default bot and every bot); null when unreadable. */
+    suspend fun health(server: ConnectionConfig): String? {
         val request = Request.Builder()
             .url("http://${server.host}:${server.port}$HEALTH_PATH")
             .get()
@@ -71,7 +74,7 @@ class DevicesHttp(
         return try {
             withContext(Dispatchers.IO) {
                 client.newCall(request).execute().use { response ->
-                    if (response.isSuccessful) parseProfile(response.body.string()) else null
+                    if (response.isSuccessful) response.body.string() else null
                 }
             }
         } catch (e: IOException) {

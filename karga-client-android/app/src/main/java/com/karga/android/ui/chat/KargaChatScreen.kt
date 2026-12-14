@@ -126,6 +126,8 @@ internal fun KargaChatScreen(
     subtitle: String,
     /** The status dot's colour when it is not the connection's (K58: the demo says "Demo" over a neutral dot). */
     statusDot: Color? = null,
+    /** F39.01: another bot needs you — an 8 dp warning badge on the menu button. */
+    menuBadge: Boolean = false,
     suggestions: List<KargaSuggestion>,
     dictationOn: Boolean,
     onDraftChange: (String) -> Unit,
@@ -263,7 +265,7 @@ internal fun KargaChatScreen(
             // edge-to-edge with adjustResize: the composer must lift above the keyboard (todo #38)
             .imePadding(),
     ) {
-        KargaChatTopBar(model = model, subtitle = subtitle, connection = connection, statusDot = statusDot, onMenu = onMenu, onModel = onModel, onNewChat = onNewChat)
+        KargaChatTopBar(model = model, subtitle = subtitle, connection = connection, statusDot = statusDot, menuBadge = menuBadge, onMenu = onMenu, onModel = onModel, onNewChat = onNewChat)
         // K72: under the full-width top bar, everything reads in one column: the window's width on a phone, the
         // reading width, centred, on a wider window
         KargaReadingColumn {

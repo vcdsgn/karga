@@ -246,4 +246,43 @@ class NotificationPolicyTest {
         assertTrue(NotificationPolicy.previewOf("word ".repeat(40)).length <= NotificationPolicy.PREVIEW_MAX)
         assertEquals(60, NotificationPolicy.PREVIEW_MAX)
     }
+
+    // ── F42: notices per bot (D3, D4, A9, A10) ───────────────────────────
+
+    @Test
+    fun `F42 an approval in a bot names the bot and never the command`() {
+        val post = NotificationPolicy.botRequest(approvalPrompt(), "ops", foreground = false, muted = false) as NotifDecision.Post
+        assertEquals("Approval needed", post.request.title)
+        assertEquals("ops is waiting for your answer.", post.request.preview)
+        assertEquals("Review", post.request.action)
+        assertEquals("ops", post.request.bot)
+        assertFalse(post.request.approvalActions) // nothing is approved from the shade
+        assertFalse(post.request.preview.contains("rm -rf"))
+    }
+
+    @Test
+    fun `A10 a question and a reply in a bot read as the frames say`() {
+        val question = NotificationPolicy.botRequest(clarifyPrompt(), "ops", false, false) as NotifDecision.Post
+        assertEquals("ops has a question", question.request.title)
+        assertEquals("Open Karga to answer it.", question.request.preview)
+        assertEquals("Answer", question.request.action)
+        val reply = NotificationPolicy.botReply("dev", foreground = false, muted = false) as NotifDecision.Post
+        assertEquals("Reply ready", reply.request.title)
+        assertEquals("dev has finished.", reply.request.preview)
+        assertEquals("Open", reply.request.action)
+    }
+
+    @Test
+    fun `D4 a muted bot posts nothing, and nothing posts in the foreground`() {
+        assertEquals(NotifDecision.Suppress, NotificationPolicy.botRequest(approvalPrompt(), "ops", false, muted = true))
+        assertEquals(NotifDecision.Suppress, NotificationPolicy.botReply("ops", foreground = true, muted = false))
+        assertEquals(NotifDecision.Suppress, NotificationPolicy.botReply("ops", foreground = false, muted = true))
+    }
+
+    @Test
+    fun `A9 the lock screen's public version is generic`() {
+        assertEquals("Karga", NotificationPolicy.PUBLIC_TITLE)
+        assertEquals("New activity — open Karga", NotificationPolicy.PUBLIC_TEXT)
+        assertEquals("Open", NotificationPolicy.OPEN)
+    }
 }

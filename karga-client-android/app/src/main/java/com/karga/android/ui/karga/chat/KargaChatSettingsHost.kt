@@ -91,6 +91,9 @@ internal fun KargaChatSettingsHost(
     /** A word raised over the chat; the Servers surfaces raise theirs there. */
     toast: String?,
     onToast: (String?) -> Unit,
+    /** F24.02 (A8): the number of bots, and Settings › Bots; null hides the row (the demo has no Settings). */
+    botsCount: Int? = null,
+    onBots: () -> Unit = {},
 ) {
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
@@ -187,6 +190,8 @@ internal fun KargaChatSettingsHost(
                 themeLabel = themeMode.label,
                 onTheme = { themeSheet = true },
                 serversCount = pairedCount.size.coerceAtLeast(1),
+                botsCount = botsCount,
+                onBots = onBots,
                 onServers = {
                     onSettings(false)
                     serversSurface = KargaServersSurface.List
@@ -402,6 +407,8 @@ private fun KargaSettingsRows(
     onTheme: () -> Unit,
     serversCount: Int,
     onServers: () -> Unit,
+    botsCount: Int? = null,
+    onBots: () -> Unit = {},
 ) {
     // the server's notification answer arrives on connect; give it a moment before saying "Not reported"
     var notificationsWaited by remember { mutableStateOf(false) }
@@ -416,6 +423,18 @@ private fun KargaSettingsRows(
     )
     // F24: the row is its own group, 8 dp under the server card and 8 dp above the next section header
     Spacer(Modifier.height(8.dp))
+    // F24.02 (A8): Bots, in a group of its own under Notifications, with one bot too
+    if (botsCount != null) {
+        KargaSettingsGroup(label = null) {
+            KargaSettingsRow(
+                icon = R.drawable.karga_chat_people,
+                label = KargaBotsCopy.BOTS,
+                end = KargaSettingEnd.Value(botsCount.toString()),
+                onClick = onBots,
+            )
+        }
+        Spacer(Modifier.height(8.dp))
+    }
     KargaSettingsGroup(label = KargaSettingsCopy.CHAT) {
         KargaSettingsRow(
             icon = R.drawable.karga_approval_shield,

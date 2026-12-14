@@ -126,14 +126,57 @@ fun KargaDrawer(
     /** The line under the address in the footer. Null hides it: the demo has no connection to report (K58). */
     hostStatus: String? = KargaChatsCopy.ONLINE,
     modifier: Modifier = Modifier,
+    /** Flows 37–43: the bots, for the rail at the drawer's edge. Null draws the drawer as it was before bots. */
+    bots: KargaBotsUi? = null,
+    onSwitchBot: (String) -> Unit = {},
+    onBotMenu: (String) -> Unit = {},
+    /** The footer's dot: the connection's green, or neutral for the demo (K58). */
+    hostDot: androidx.compose.ui.graphics.Color? = null,
 ) {
-    Column(
-        modifier
-            .width(320.dp)
-            .fillMaxHeight()
-            .background(KargaTokenColors.canvas)
-            .padding(start = 12.dp, top = 48.dp, end = 12.dp, bottom = 32.dp),
-    ) {
+    if (bots == null) {
+        Column(
+            modifier
+                .width(320.dp)
+                .fillMaxHeight()
+                .background(KargaTokenColors.canvas)
+                .padding(start = 12.dp, top = 48.dp, end = 12.dp, bottom = 32.dp),
+        ) {
+            DrawerContent(sections, loading, openId, tasksCount, host, onSearch, onNewChat, onTasks, onAutomations, onCapabilities, onChat, onSettings, onChatActions, onQuitDemo, hostStatus, null, hostDot)
+        }
+        return
+    }
+    // F37.01, F37.02: 320 wide on every server, with one bot or several: the rail, a 1 dp divider, then 255 of content
+    Row(modifier.width(320.dp).fillMaxHeight().background(KargaTokenColors.canvas)) {
+        KargaBotRail(bots, onSwitch = onSwitchBot, onMenu = onBotMenu)
+        Box(Modifier.width(1.dp).fillMaxHeight().background(KargaTokenColors.borderSubtle))
+        Column(Modifier.weight(1f).fillMaxHeight().padding(start = 8.dp, top = 48.dp, end = 12.dp, bottom = 32.dp)) {
+            DrawerContent(sections, loading, openId, tasksCount, host, onSearch, onNewChat, onTasks, onAutomations, onCapabilities, onChat, onSettings, onChatActions, onQuitDemo, hostStatus, bots.chatMarks, hostDot)
+        }
+    }
+}
+
+/** The drawer's column: search, the destinations, the chats by section, and the server footer. */
+@Composable
+private fun androidx.compose.foundation.layout.ColumnScope.DrawerContent(
+    sections: List<KargaChatSection>,
+    loading: Boolean,
+    openId: String?,
+    tasksCount: Int,
+    host: String,
+    onSearch: () -> Unit,
+    onNewChat: () -> Unit,
+    onTasks: () -> Unit,
+    onAutomations: () -> Unit,
+    onCapabilities: () -> Unit,
+    onChat: (String) -> Unit,
+    onSettings: () -> Unit,
+    onChatActions: (String) -> Unit,
+    onQuitDemo: (() -> Unit)?,
+    hostStatus: String?,
+    chatMarks: Map<String, com.karga.android.net.BotMark>?,
+    hostDot: androidx.compose.ui.graphics.Color?,
+) {
+    run {
         SearchPill(onClick = onSearch)
         Spacer(Modifier.height(8.dp))
         NavItem(icon = R.drawable.karga_chat_newchat, label = KargaChatsCopy.NEW_CHAT, onClick = onNewChat)
@@ -152,13 +195,13 @@ fun KargaDrawer(
                     BasicText(section.label, style = KargaTokenType.captionStrong.copy(color = KargaTokenColors.textSecondary))
                 }
                 section.chats.forEach { (id, title) ->
-                    ChatRow(title, id == openId, onClick = { onChat(id) }, onActions = { onChatActions(id) })
+                    ChatRow(title, id == openId, onClick = { onChat(id) }, onActions = { onChatActions(id) }, mark = chatMarks?.get(id))
                 }
             }
         }
         // K58: the demo's way out, above a footer that reads "Demo" in place of a server (V, 2026-11-26)
         onQuitDemo?.let { quit -> NavItem(icon = R.drawable.karga_icon_close, label = KargaDemoCopy.QUIT, onClick = quit) }
-        ServerFooter(host = host, status = hostStatus, onSettings = onSettings)
+        ServerFooter(host = host, status = hostStatus, onSettings = onSettings, dot = hostDot)
     }
 }
 
@@ -346,7 +389,7 @@ private fun NavItem(icon: Int, label: String, onClick: () -> Unit, count: String
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun ChatRow(title: String, open: Boolean, onClick: () -> Unit, onActions: () -> Unit) {
+private fun ChatRow(title: String, open: Boolean, onClick: () -> Unit, onActions: () -> Unit, mark: com.karga.android.net.BotMark? = null) {
     Row(
         Modifier
             .fillMaxWidth()
@@ -363,7 +406,12 @@ private fun ChatRow(title: String, open: Boolean, onClick: () -> Unit, onActions
             .padding(horizontal = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        BasicText(title, style = KargaTokenType.body.copy(color = KargaTokenColors.textPrimary), maxLines = 1, overflow = TextOverflow.Ellipsis)
+        BasicText(title, Modifier.weight(1f), style = KargaTokenType.body.copy(color = KargaTokenColors.textPrimary), maxLines = 1, overflow = TextOverflow.Ellipsis)
+        // F37.02: a chat's mark at the row's end (Working, Needs you, Unread), as the rail's are
+        if (mark != null) {
+            Spacer(Modifier.width(8.dp))
+            KargaRowMark(mark)
+        }
     }
 }
 
@@ -372,7 +420,7 @@ private fun ChatRow(title: String, open: Boolean, onClick: () -> Unit, onActions
  * servers lives in Settings › Servers, not here.
  */
 @Composable
-private fun ServerFooter(host: String, status: String?, onSettings: () -> Unit) {
+private fun ServerFooter(host: String, status: String?, onSettings: () -> Unit, dot: androidx.compose.ui.graphics.Color? = null) {
     Row(
         Modifier
             .fillMaxWidth()
@@ -393,7 +441,7 @@ private fun ServerFooter(host: String, status: String?, onSettings: () -> Unit) 
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             BasicText(host, style = KargaTokenType.body.copy(color = KargaTokenColors.textPrimary))
             if (status != null) Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                Box(Modifier.size(8.dp).clip(CircleShape).background(KargaTokenColors.statusOk, CircleShape))
+                Box(Modifier.size(8.dp).clip(CircleShape).background(dot ?: KargaTokenColors.statusOk, CircleShape))
                 BasicText(status, style = KargaTokenType.caption.copy(color = KargaTokenColors.textSecondary))
             }
         }

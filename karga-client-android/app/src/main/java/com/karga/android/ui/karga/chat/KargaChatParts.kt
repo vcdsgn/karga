@@ -111,12 +111,25 @@ internal fun KargaChatTopBar(
     modifier: Modifier = Modifier,
     /** The status dot's colour when it is not the connection's (K58: the demo says "Demo" over a neutral dot). */
     statusDot: Color? = null,
+    /** F39.01: another bot needs you — an 8 dp warning badge on the menu button. */
+    menuBadge: Boolean = false,
 ) {
     Row(
         modifier.fillMaxWidth().height(56.dp).padding(horizontal = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        KargaIconButton(icon = R.drawable.karga_chat_menu, label = KargaChatCopy.MENU, onClick = onMenu)
+        Box {
+            KargaIconButton(icon = R.drawable.karga_chat_menu, label = KargaChatCopy.MENU, onClick = onMenu)
+            if (menuBadge) {
+                Box(
+                    Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(top = 14.dp, end = 10.dp)
+                        .size(8.dp)
+                        .background(KargaTokenColors.iconWarning, androidx.compose.foundation.shape.CircleShape),
+                )
+            }
+        }
         Column(
             Modifier.weight(1f).then(if (onModel != null) Modifier.clickable(role = Role.Button, onClick = onModel) else Modifier),
             horizontalAlignment = Alignment.CenterHorizontally,

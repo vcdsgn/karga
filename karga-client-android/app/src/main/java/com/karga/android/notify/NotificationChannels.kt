@@ -34,6 +34,30 @@ object NotificationChannels {
     /** E1: visible + sound, no heads-up — quieter than a chat reply. */
     val CRON_IMPORTANCE: Int = NotificationManager.IMPORTANCE_DEFAULT
 
+    /** F42: one channel per bot, under the "Bots" group; created the first time the bot notifies. */
+    const val BOT_PREFIX = "bot_v1_"
+    const val BOTS_GROUP = "bots"
+
+    fun botChannelId(bot: String): String = BOT_PREFIX + bot
+
+    /** The shade's group of one bot's notices. */
+    fun botGroup(bot: String): String = "bot:$bot"
+
+    fun ensureBot(context: Context, bot: String): String {
+        val id = botChannelId(bot)
+        val manager = NotificationManagerCompat.from(context)
+        if (manager.getNotificationChannel(id) == null) {
+            manager.createNotificationChannelGroup(android.app.NotificationChannelGroup(BOTS_GROUP, "Bots"))
+            manager.createNotificationChannel(
+                NotificationChannel(id, bot, NotificationManager.IMPORTANCE_HIGH).apply {
+                    group = BOTS_GROUP
+                    lockscreenVisibility = Notification.VISIBILITY_PRIVATE
+                },
+            )
+        }
+        return id
+    }
+
     fun createAll(context: Context) {
         val manager = NotificationManagerCompat.from(context)
         manager.deleteNotificationChannel(LEGACY_SYNC)

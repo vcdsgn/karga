@@ -188,6 +188,34 @@ class ClientRuntime(
     /** Flow 27: the phones on a server and "Unpair this phone", against any paired server. */
     private val devicesHttp = com.karga.android.net.DevicesHttp(key = key, fetchChallenge = challenges.rest)
 
+    /**
+     * Bots (Flows 37–43, karga-dev #15): the bots of the server the app is on, from its `/health`, this phone's
+     * choices about them (D5), and the bot on screen, which every frame names.
+     */
+    val bots = com.karga.android.net.BotsController(
+        scope = scope,
+        store = com.karga.android.net.SharedPrefsBotChoicesStore(appContext),
+        health = { devicesHttp.health(it) },
+    )
+
+    /** Attention across bots (F38–F39): what each bot's sessions are doing, as the socket says. */
+    val botMarks = com.karga.android.net.BotMarks()
+
+    /** The bot a session belongs to: the one the phone learned, else the default bot. */
+    fun botOfSession(sessionId: String?): String =
+        bots.routing.botOf(sessionId) ?: bots.roster.value?.defaultName ?: gatewayProfile.value
+
+    /** F42: the bot a notice names (none on a server with one bot) and the per-bot mute (D4). */
+    val botNotices: com.karga.android.notify.BotNotices = object : com.karga.android.notify.BotNotices {
+        override fun botFor(sessionId: String?): String? =
+            if (bots.roster.value?.several == true) botOfSession(sessionId) else null
+        override fun isMuted(bot: String): Boolean = bots.isMuted(bot)
+        override fun storedOf(sessionId: String): String = bots.routing.storedOf(sessionId)
+    }
+
+    /** The default bot's name: the server's word, else the profile stored at pairing. */
+    fun defaultBotName(): String = bots.roster.value?.defaultName ?: gatewayProfile.value
+
     /** F27.02: the phones paired with [server], this phone first. */
     /** The phones on [server], this phone first. */
     suspend fun devicesOn(server: com.karga.android.net.PairedServer): List<com.karga.android.net.PairedDevice> =
@@ -281,7 +309,8 @@ class ClientRuntime(
             scope = scope,
             gateway = { _clients.value?.let { client -> com.karga.android.net.GatewayCronGateway(client) } },
             history = com.karga.android.net.DataStoreChatHistoryStore.fromContext(appContext),
-            profile = { gatewayProfile.value },
+            // the cron channel is the default bot's Bot Chat; its name is the server's when it said one (K79)
+            profile = { defaultBotName() },
             poster = { notice ->
                 notificationCoordinator?.postCronDelivery(notice)
                 cronNoticePosted() // §5b: the cron lane's notification is a wake's content
@@ -391,10 +420,56 @@ class ClientRuntime(
                 scope = scope,
                 // F19.05: the pictures sent with a message, kept by its row so the reopened chat shows them again
                 sentPictures = com.karga.android.net.FileSentImageStore.fromContext(appContext),
-                profile = { gatewayProfile.value },
-            ),
+                profile = { bots.activeName() ?: gatewayProfile.value },
+                onDefaultBot = { bots.activeName().let { it == null || it == bots.roster.value?.defaultName } },
+            ).also { port ->
+                chatPort = port
+                // A5: the chat last open in each bot is where a switch back opens
+                scope.launch {
+                    port.openStoredChat.collect { stored ->
+                        openChatMirror.value = stored
+                        if (bots.roster.value != null) bots.rememberChat(bots.activeName() ?: defaultBotName(), stored)
+                        if (stored != null) botMarks.chatOpened(setOf(stored))
+                    }
+                }
+            },
         )
     }
+
+    /** The chat on screen's stored id, as the port last said: the bots' view follows it. */
+    private val openChatMirror = MutableStateFlow<String?>(null)
+
+    /** Flows 37–43: the bots as the chat screens see them. */
+    internal val botsPort: com.karga.android.ui.karga.chat.KargaBotsPort by lazy {
+        com.karga.android.ui.karga.chat.LiveBotsPort(
+            scope = scope,
+            controller = bots,
+            marks = botMarks,
+            server = kotlinx.coroutines.flow.MutableStateFlow("").also { name ->
+                scope.launch { configStore.config.collect { name.value = it?.host.orEmpty() } }
+            },
+            fallbackProfile = { gatewayProfile.value },
+            onScreen = { chatPort?.onScreenIds().orEmpty() },
+            openChat = openChatMirror,
+        )
+    }
+
+    /** F42: a notice that names a bot was tapped: the chat switches to it, at [storedId] when known. */
+    data class BotOpenRequest(val bot: String, val storedId: String?)
+
+    private val _botOpenRequests = kotlinx.coroutines.flow.MutableSharedFlow<BotOpenRequest>(replay = 1, extraBufferCapacity = 2)
+    val botOpenRequests: kotlinx.coroutines.flow.SharedFlow<BotOpenRequest> = _botOpenRequests
+
+    fun requestOpenBot(bot: String, storedId: String?) {
+        _botOpenRequests.tryEmit(BotOpenRequest(bot, storedId))
+    }
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    fun consumedBotOpen() = _botOpenRequests.resetReplayCache()
+
+    /** The live chat's port, once the chat exists: the marks leave out the chat on screen (A4). */
+    @Volatile internal var chatPort: com.karga.android.ui.karga.chat.GatewayChatPort? = null
+        private set
 
     /** The demo (K58): the same chat screens over a ready-made conversation, with no server. Built the first time it is entered. */
     internal val demo: com.karga.android.ui.karga.demo.DemoChat by lazy {
@@ -540,6 +615,30 @@ class ClientRuntime(
         scope.launch {
             _clients.flatMapLatest { it?.prompts ?: emptyFlow() }.collect { prompt -> hold.onPrompt(prompt) }
         }
+        // F38–F39: the marks across bots, from the same socket
+        scope.launch {
+            _clients.flatMapLatest { it?.events ?: emptyFlow() }.collect { frame ->
+                val sid = frame.frame.params.sessionId ?: return@collect
+                when (frame.frame.params.type) {
+                    com.karga.android.contract.generated.GatewayEvents.MESSAGE_START -> botMarks.turnStarted(botOfSession(sid), sid)
+                    com.karga.android.contract.generated.GatewayEvents.MESSAGE_COMPLETE -> {
+                        val onScreen = chatPort?.onScreenIds().orEmpty()
+                        botMarks.turnEnded(botOfSession(sid), sid, onScreen = sid in onScreen || bots.routing.storedOf(sid) in onScreen)
+                    }
+                }
+            }
+        }
+        scope.launch {
+            _clients.flatMapLatest { it?.prompts ?: emptyFlow() }.collect { prompt ->
+                when (prompt) {
+                    is com.karga.android.net.AgentPrompt.Active -> {
+                        val sid = prompt.sessionId ?: return@collect
+                        if (prompt !is com.karga.android.net.AgentPrompt.Generic) botMarks.asked(botOfSession(sid), sid, prompt.srqId)
+                    }
+                    is com.karga.android.net.AgentPrompt.Cancelled -> botMarks.answered(prompt.srqId)
+                }
+            }
+        }
         scope.launch {
             pushController.bootstrap(appContext, configStore.notifications.first())
             _clients.flatMapLatest { it?.status ?: emptyFlow() }.collect { status ->
@@ -591,7 +690,9 @@ class ClientRuntime(
             isForeground = { foregroundTracker.isForeground },
             onForegroundGained = foregroundTracker::onForegroundGained,
             onPhase = connectTiming::mark,
+            routing = bots.routing,
         )
+        botMarks.reset()
         activeConfig = config
         // C3: the runtime now has a config — the menu route is fetchable
         commandMenu.noteConfigured()
@@ -648,6 +749,7 @@ class ClientRuntime(
                     pairedServers.remember(com.karga.android.net.PairedServer(c.host, c.port, c.deviceName, p))
                 }
         }
+        scope.launch { configStore.config.collect { bots.onServer(it) } }
         scope.launch {
             launchClientWhenConfigured(configStore.config, ::applyConfig) {
                 foregroundTracker.isForeground || hold.isHeld()
@@ -733,6 +835,7 @@ class ClientRuntime(
                         }
                     }
                     scope.launch { commandMenu.noteOnline() }
+                    scope.launch { bots.refresh() }
             }
         }
     }
@@ -944,17 +1047,32 @@ class ClientRuntime(
             logWake(trigger, "digest-failed", lastDigestNote)
             return WakeDigestRun(QuietDigestOutcome.FAILED, null)
         }
+        // Bots (F42): every served bot's chats, each listed in its own bot; the default bot's alone with one bot
+        val roster = bots.roster.value
+        val wakeBots: List<String?> = if (roster != null && roster.several) {
+            roster.bots.filter { it.served || it.name == roster.defaultName }
+                .map { it.name.takeIf { n -> n != roster.defaultName } }
+        } else listOf(null)
+        val botOfRow = HashMap<String, String?>()
         val rows = runCatching {
-            client.sessionList(SessionListParams(includeHidden = true)).sessions
+            wakeBots.flatMap { bot ->
+                val listed = kotlinx.coroutines.withContext(com.karga.android.net.BotPin(bot)) {
+                    client.sessionList(SessionListParams(includeHidden = true)).sessions
+                }
+                listed.forEach { botOfRow[it.id] = bot }
+                listed
+            }
         }.getOrNull()
         if (rows == null) {
             lastDigestNote = "session.list failed"
             logWake(trigger, "digest-failed", lastDigestNote)
             return WakeDigestRun(QuietDigestOutcome.FAILED, null)
         }
-        val cronRow = com.karga.android.net.CronChannelPolicy.cronRowOf(rows)
+        // the cron lane is the default bot's Bot Chat; another bot's Bot Chat is one more chat to notify (K79)
+        val defaultRows = rows.filter { botOfRow[it.id] == null }
+        val cronRow = com.karga.android.net.CronChannelPolicy.cronRowOf(defaultRows)
         val cronStored = cronChannel.cronStoredId.value
-        val cronTitleIds = rows.filter { it.title == com.karga.android.net.CRON_CHANNEL_TITLE }.map { it.id }.toSet()
+        val cronTitleIds = defaultRows.filter { it.title == com.karga.android.net.CRON_CHANNEL_TITLE }.map { it.id }.toSet()
         val digest = com.karga.android.notify.WakeDigest.changed(wakeMarks.snapshot(), rows)
         // E1: the cron lane owns its own notifications (PF3-2: by title too — the
         // bind may still be racing on a cold-process wake, cronStored alone is not enough)
@@ -985,20 +1103,28 @@ class ClientRuntime(
                 notified += n.storedId
                 continue
             }
+            val rowBot = botOfRow[n.storedId]
+            // D4: a muted bot's news is marked in the app and never notified (its mark advances below like any other)
+            if (roster?.several == true && bots.isMuted(rowBot ?: roster.defaultName)) {
+                skipped += com.karga.android.notify.WakeSkip(n.storedId, "bot muted on this phone")
+                continue
+            }
             val tail = runCatching {
-                client.sessionResume(
+                kotlinx.coroutines.withContext(com.karga.android.net.BotPin(rowBot)) { client.sessionResume(
                     com.karga.android.contract.generated.SessionResumeParams(
                         sessionId = n.storedId,
                         source = "karga",
                     ),
-                ).messages
+                ).messages }
             }.getOrNull()
             val reply = tail?.let { com.karga.android.notify.WakeDigest.replyOf(it) }
             if (reply.isNullOrBlank()) {
                 skipped += com.karga.android.notify.WakeSkip(n.storedId, "no assistant reply text")
                 continue
             }
-            notificationCoordinator?.postWakeMessage(n.storedId, n.displayTitle, reply)
+            val botName = rowBot ?: defaultBotName()
+            if (botName != bots.activeName() ?: defaultBotName()) botMarks.unreadIn(botName)
+            notificationCoordinator?.postWakeMessage(n.storedId, n.displayTitle, reply, bot = botName.takeIf { roster?.several == true })
             hold.onNotified() // §5b: the window is served with real content
             notified += n.storedId
         }

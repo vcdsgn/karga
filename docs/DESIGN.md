@@ -6,7 +6,7 @@ Visual system, flows, architecture and wire contracts. Product decisions live in
 
 | File | What | Status |
 | --- | --- | --- |
-| Karga — Android client | `00 · Cover`, `01 · Foundations`, `02 · Components`, `03 · Flows` (F00–F43), Brand page | F00–F36 approved (K22), implemented; F37–F43 (bots, karga-dev #9) approved (V, 2026-12-10) and specified in §3 with its assumptions A1–A12; not built |
+| Karga — Android client | `00 · Cover`, `01 · Foundations`, `02 · Components`, `03 · Flows` (F00–F43), Brand page | F00–F36 approved (K22), implemented; F37–F43 (bots, karga-dev #9) approved (V, 2026-12-10) and specified in §3 with its assumptions A1–A12; implemented (karga-dev #15, 0.1.11) |
 | Karga — terminal | `02 · Server onboarding` (18 flow rows), `03 · TUI components` (`80:134`) | Approved (K17), implemented |
 
 The Figma files are private and are not linked from the public repository; this section records what was approved and built from them. Only frames V has explicitly approved are specifications. Content in mocks (server names, models, IPs, QR payloads) is placeholder.

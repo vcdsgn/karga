@@ -83,6 +83,11 @@ internal fun KargaChatRoute(
     onQuitDemo: () -> Unit = {},
     /** The demo's sheet sent the user to real pairing, at the camera (F01.03) or the paste screen (F02.02). */
     onPair: (OnboardingFlow.Stage) -> Unit = {},
+    /** Flows 37–43: the bots of the server (or the demo's); [KargaBotsPort.None] draws the screens as before bots. */
+    bots: KargaBotsPort = KargaBotsPort.None,
+    /** F42: a notice that names a bot was tapped: switch to it, at the chat when known. */
+    botOpenRequests: kotlinx.coroutines.flow.Flow<com.karga.android.ClientRuntime.BotOpenRequest>? = null,
+    onBotOpenConsumed: () -> Unit = {},
 ) {
     val state by karga.chat.state.collectAsState()
     val ui by karga.host.ui.collectAsState()
@@ -106,6 +111,38 @@ internal fun KargaChatRoute(
     // Saveable: a recreate (the user picking a theme, K40, or the phone's own theme toggle) must not throw the
     // user out of Settings or Servers and back onto the chat.
     var settings by rememberSaveable { mutableStateOf(false) }
+    // Flows 37–43: the bots, the bot menu and Settings › Bots
+    val botsUi by bots.ui.collectAsState()
+    var botMenu by rememberSaveable { mutableStateOf<String?>(null) }
+    var botsPage by rememberSaveable { mutableStateOf(false) }
+    val switcher = remember(bots, karga) { KargaBotSwitcher(bots, karga.chat) }
+    val switchBot: (String) -> Unit = { name ->
+        val ui = botsUi
+        if (ui != null && name != ui.active) {
+            // F39.03: a bot that needs you opens at its request, over the chat; any other switch keeps the drawer
+            // open on the bot's chats (F38.03)
+            val needsYou = ui.all.firstOrNull { it.name == name }?.mark == com.karga.android.net.BotMark.NeedsYou
+            openId = switcher.switchTo(name, openId)
+            if (needsYou) drawer = false
+        }
+    }
+    if (botOpenRequests != null) {
+        LaunchedEffect(botOpenRequests) {
+            botOpenRequests.collect { request ->
+                onBotOpenConsumed()
+                if (botsUi?.all?.any { it.name == request.bot } != true) return@collect
+                switchBot(request.bot)
+                request.storedId?.let { id -> if (karga.chat.openChat(id)) openId = id }
+            }
+        }
+    }
+    val botsLine = botsUi?.let { ui ->
+        when {
+            demo != null -> KargaBotsCopy.topBar(KargaDemoCopy.STATUS, ui.active)
+            connection == ConnectionNote.Online -> KargaBotsCopy.topBar(ui.server, ui.active)
+            else -> KargaBotsCopy.topBar(topBarStatusLabel(connection), ui.active)
+        }
+    }
     Box(Modifier.fillMaxSize()) {
         KargaChatStage(
             karga = karga,
@@ -114,7 +151,7 @@ internal fun KargaChatRoute(
             connection = connection,
             dictationOn = dictationOn,
             serverHost = serverHost,
-            serverProfile = serverProfile,
+            serverProfile = botsUi?.active ?: serverProfile,
             media = media,
             mediaScope = mediaScope,
             openId = openId,
@@ -123,7 +160,10 @@ internal fun KargaChatRoute(
             onToast = { toast = it },
             onMenu = { drawer = true },
             // K58: the demo's status line reads "Demo", never "Online" (V, 2026-11-26)
-            statusLabel = demo?.let { KargaDemoCopy.STATUS },
+            statusLabel = botsLine ?: demo?.let { KargaDemoCopy.STATUS },
+            menuBadge = botsUi?.otherNeedsYou == true,
+            neutralDot = botsUi?.activeRow?.running == false,
+            greeting = botsUi?.takeIf { it.several }?.let { KargaBotsCopy.newChatHeadline(it.active) },
             demo = demo,
             modifier = modifier,
         )
@@ -142,6 +182,12 @@ internal fun KargaChatRoute(
             onOpenSettings = { settings = true },
             demo = demo,
             onQuitDemo = onQuitDemo,
+            bots = botsUi,
+            onSwitchBot = { name ->
+                bots.refresh()
+                switchBot(name)
+            },
+            onBotMenu = { botMenu = it },
         )
         KargaCapabilitiesHost(
             chat = karga.chat,
@@ -149,7 +195,7 @@ internal fun KargaChatRoute(
             onOpen = { capabilitiesOpen = it },
             tab = capTab,
             onTab = { capTab = it },
-            profile = serverProfile,
+            profile = botsUi?.active ?: serverProfile,
         )
         KargaAutomationsHost(
             chat = karga.chat,
@@ -173,6 +219,20 @@ internal fun KargaChatRoute(
             onRegisterThisPhoneAgain = onRegisterThisPhoneAgain,
             toast = toast,
             onToast = { toast = it },
+            botsCount = botsUi?.all?.size,
+            onBots = { botsPage = true },
+        )
+        KargaBotsHost(
+            bots = bots,
+            ui = botsUi,
+            menuFor = botMenu,
+            onMenuFor = { botMenu = it },
+            settingsOpen = botsPage,
+            onSettingsOpen = { botsPage = it },
+            turnCount = state.turns.size,
+            onSwitch = switchBot,
+            onReturn = { name -> openId = switcher.returnTo(name) },
+            onDemoChange = { demo?.ask() },
         )
     }
     // K58: the call-to-action sheet, raised by every change the demo cannot make (DemoChat.ask)

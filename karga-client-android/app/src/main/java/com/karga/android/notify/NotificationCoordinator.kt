@@ -36,6 +36,21 @@ import kotlinx.coroutines.launch
  */
 const val EXTRA_OPEN_WAKE_SESSION = "com.karga.android.open_wake_session"
 
+/** F42: a notice that names a bot opens that bot (and the chat, when the notice knows it). */
+const val EXTRA_OPEN_BOT = "com.karga.android.open_bot"
+
+/**
+ * Bots (F42; D3, D4): which bot a notice names and whether that bot is muted on this phone. A server with one bot
+ * names none, and today's notices stand (F16).
+ */
+interface BotNotices {
+    /** The bot [sessionId] belongs to, on a server with several bots; null with one bot. */
+    fun botFor(sessionId: String?): String?
+    fun isMuted(bot: String): Boolean
+    /** The stored chat [sessionId] was resumed from, when known. */
+    fun storedOf(sessionId: String): String = sessionId
+}
+
 /**
  * Bridges transport events into notifications (A9), thin over the pure
  * [NotificationPolicy]. Decision AND posting run on Main.immediate — the
@@ -51,6 +66,8 @@ class NotificationCoordinator(
     private val tracker: ForegroundTracker,
     /** E1: the cron channel's runtime session — its replies post on the `cron` lane, never the generic messages lane. */
     private val cronRuntimeSession: StateFlow<String?>? = null,
+    /** Bots (F42): null names no bot, as before bots. */
+    private val bots: BotNotices? = null,
     scope: CoroutineScope = CoroutineScope(Dispatchers.Main.immediate),
 ) {
 
@@ -91,6 +108,11 @@ class NotificationCoordinator(
         // the wrong mute target).
         val cronSid = cronRuntimeSession?.value
         if (cronSid != null && frame.frame.params.sessionId == cronSid) return
+        val sid = frame.frame.params.sessionId
+        bots?.botFor(sid)?.let { bot ->
+            apply(NotificationPolicy.botReply(bot, tracker.isForeground, bots.isMuted(bot), sid?.let(bots::storedOf)))
+            return
+        }
         val payload = runCatching { frame.payloadAs(MessageCompletePayload.serializer()) }.getOrNull() ?: return
         val decision = NotificationPolicy.onReplyComplete(
             sessionId = frame.frame.params.sessionId,
@@ -104,6 +126,10 @@ class NotificationCoordinator(
     }
 
     private fun onServerRequest(prompt: AgentPrompt.Active) {
+        bots?.botFor(prompt.sessionId)?.let { bot ->
+            apply(NotificationPolicy.botRequest(prompt, bot, tracker.isForeground, bots.isMuted(bot), postedKeys.value))
+            return
+        }
         apply(
             NotificationPolicy.onServerRequest(
                 prompt = prompt,
@@ -131,6 +157,10 @@ class NotificationCoordinator(
         val manager = NotificationManagerCompat.from(context)
         if (!manager.areNotificationsEnabled()) return // denial handled silently
         postedKeys.value = postedKeys.value + request.key
+        if (request.bot != null) {
+            postBotNotice(manager, request)
+            return
+        }
 
         val tap = PendingIntent.getActivity(
             context,
@@ -216,12 +246,55 @@ class NotificationCoordinator(
     }
 
     /**
+     * F42: a notice that names its bot (D3): the bot as the header's sub-text ("Karga · ops · now"), never the
+     * conversation; each bot its own group and its own channel (Android freezes a channel's importance, so a bot's
+     * channel is new and the four are untouched); the lock screen shows the public version (A9); one action, which
+     * opens Karga on that bot. Nothing is approved from the shade.
+     */
+    private fun postBotNotice(manager: NotificationManagerCompat, request: NotifRequest) {
+        val bot = request.bot ?: return
+        val open = Intent(context, MainActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            .putExtra(EXTRA_OPEN_BOT, bot)
+            .apply { request.storedId?.let { putExtra(EXTRA_OPEN_WAKE_SESSION, it) } }
+        val tap = PendingIntent.getActivity(
+            context,
+            request.key.hashCode(),
+            open,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        val channel = NotificationChannels.ensureBot(context, bot)
+        val public = NotificationCompat.Builder(context, channel)
+            .setSmallIcon(android.R.drawable.stat_notify_chat)
+            .setContentTitle(NotificationPolicy.PUBLIC_TITLE)
+            .setContentText(NotificationPolicy.PUBLIC_TEXT)
+            .setContentIntent(tap)
+            .addAction(0, NotificationPolicy.OPEN, tap)
+            .build()
+        val builder = NotificationCompat.Builder(context, channel)
+            .setSmallIcon(android.R.drawable.stat_notify_chat)
+            .setSubText(bot)
+            .setContentTitle(request.title)
+            .setContentText(request.preview)
+            .setContentIntent(tap)
+            .setAutoCancel(true)
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setCategory(if (request.channel == NotifChannel.APPROVALS) NotificationCompat.CATEGORY_REMINDER else NotificationCompat.CATEGORY_MESSAGE)
+            .setGroup(NotificationChannels.botGroup(bot))
+            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+            .setPublicVersion(public)
+        request.action?.let { builder.addAction(0, it, tap) }
+        manager.notify(NotificationPolicy.notificationId(request.key), builder.build())
+    }
+
+    /**
      * N14.2: did the live socket's replay already notify this chat? The wake
      * digest skips a second notification for the same reply (dedup by the
      * `msg:<sid>:<seq>` keys the replay posted).
      */
     fun hasPostedMessageFor(sessionId: String): Boolean =
-        postedKeys.value.any { it.startsWith("msg:$sessionId:") }
+        postedKeys.value.any { it.startsWith("msg:$sessionId:") } ||
+            bots?.botFor(sessionId)?.let { NotificationPolicy.replyKey(it) in postedKeys.value } == true
 
     /**
      * N14.2: the wake digest found new replies in this chat — one message
@@ -229,8 +302,14 @@ class NotificationCoordinator(
      * tap opens THAT chat. Suppressed while foregrounded: a wake never runs
      * foregrounded, but the never-notify-what-V-is-viewing check is kept.
      */
-    fun postWakeMessage(storedId: String, title: String, preview: String) {
+    fun postWakeMessage(storedId: String, title: String, preview: String, bot: String? = null) {
         if (tracker.isForeground) return
+        if (bot != null) {
+            // F42: a server with several bots names the bot and never the conversation
+            val decision = NotificationPolicy.botReply(bot, foreground = false, muted = bots?.isMuted(bot) == true, storedId = storedId)
+            if (decision is NotifDecision.Post) post(decision.request.copy(key = "wake:$storedId"))
+            return
+        }
         val request = NotifRequest(
             key = "wake:$storedId",
             channel = NotifChannel.MESSAGES,

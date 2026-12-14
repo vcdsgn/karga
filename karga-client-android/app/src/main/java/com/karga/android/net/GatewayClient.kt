@@ -161,6 +161,8 @@ class GatewayClient(
     private val onPhase: (String) -> Unit = {},
     /** Link stability: where the outbound guard's burst lines go (the device log by default; a test's sink otherwise). */
     private val onLinkWarning: (String) -> Unit = LinkLog::warn,
+    /** Bots (karga-dev #15): names each frame's bot and learns which bot each session is; null names none. */
+    private val routing: BotRouting? = null,
 ) : ConnectionOwner.Link {
 
     private val ownJobs = SupervisorJob(scope.coroutineContext[Job])
@@ -856,6 +858,19 @@ class GatewayClient(
         sendEarly: Boolean = false,
         expectedAttempt: CompletableDeferred<GatewayReadyPayload>? = null,
     ): GatewayFrame.Response {
+        val scoped = routing?.scope(wire, BotPin.current())
+        val response = rpcScoped(id, scoped?.wire ?: wire, queueIfOffline, sendEarly, expectedAttempt)
+        if (scoped != null && response.frame.error == null) routing.learn(scoped, response.frame.result)
+        return response
+    }
+
+    private suspend fun rpcScoped(
+        id: Long,
+        wire: String,
+        queueIfOffline: Boolean,
+        sendEarly: Boolean,
+        expectedAttempt: CompletableDeferred<GatewayReadyPayload>?,
+    ): GatewayFrame.Response {
         // FX1-2: queue behind phase-2 settle — replay must finish before a
         // fresh bind's RPCs land, exactly as when Online gated phase 2.
         if (!sendEarly) settleSignal?.await()
@@ -905,7 +920,9 @@ class GatewayClient(
         throw RpcTimeoutException(config.rpcTimeoutMs)
     }
 
-    private suspend fun performRpc(id: Long, wire: String): GatewayFrame.Response {
+    private suspend fun performRpc(id: Long, rawWire: String): GatewayFrame.Response {
+        val scoped = routing?.scope(rawWire, BotPin.current())
+        val wire = scoped?.wire ?: rawWire
         val call = PendingCall(CompletableDeferred())
         noteOutbound(wire)
         outbound.awaitToken()

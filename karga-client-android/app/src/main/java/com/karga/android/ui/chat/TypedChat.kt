@@ -1208,6 +1208,40 @@ internal open class TypedChatController(
     }
 
     /**
+     * Bots (F38.01–F38.05): the bot on screen changed. The chat on screen is left as it is on the server — a reply
+     * still running keeps running in its own bot — and [id], that bot's chat, opens in its place with [draft] in the
+     * composer; null opens a new chat. A chat that cannot be opened leaves a new chat, never the other bot's.
+     */
+    fun switchBot(id: String?, draft: String) {
+        generation++
+        val mine = generation
+        active?.cancel()
+        if (id == null) {
+            mutableState.value = TypedChatState(draft = draft)
+            scope.launch { port.forgetSession() }
+            return
+        }
+        mutableState.value = TypedChatState(draft = draft, loadingChat = true)
+        scope.launch {
+            val turns = try {
+                port.openChat(id)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                emptyList()
+            }
+            if (generation != mine) return@launch
+            val typed = mutableState.value.draft
+            if (turns.isEmpty()) {
+                port.forgetSession()
+                mutableState.value = TypedChatState(draft = typed)
+            } else {
+                mutableState.value = TypedChatState(draft = typed, turns = turns, runningTurnId = runningId(turns))
+            }
+        }
+    }
+
+    /**
      * Whether a stored chat opens over one whose reply is still running. The chat says no (the reply can be stopped
      * first); a demo, where the waiting turns are only shown and nothing runs, says yes.
      */

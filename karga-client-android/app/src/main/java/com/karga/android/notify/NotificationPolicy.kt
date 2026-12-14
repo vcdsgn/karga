@@ -63,6 +63,12 @@ data class NotifRequest(
     /** Present for approval requests → direct Approve/Deny actions. */
     val srqId: String? = null,
     val approvalActions: Boolean = false,
+    /** F42: the bot this notice names, on a server with several bots; null names none (today's notices, F16). */
+    val bot: String? = null,
+    /** F42: the one action, which opens Karga at the request ("Review", "Answer", "Open"). */
+    val action: String? = null,
+    /** F42: the chat to open, when the notice knows it. */
+    val storedId: String? = null,
 )
 
 /**
@@ -155,6 +161,39 @@ object NotificationPolicy {
 
     /** request.cancel withdrew an srq → cancel its notification too. */
     fun onServerRequestCancelled(srqId: String): NotifDecision.Cancel = NotifDecision.Cancel(srqKey(srqId))
+
+    // ── F42: notices per bot (D3, A9, A10) ───────────────────────────────
+
+    /** F42.02 (A9): what the lock screen shows of every notice that names a bot. */
+    const val PUBLIC_TITLE = "Karga"
+    const val PUBLIC_TEXT = "New activity — open Karga"
+    const val OPEN = "Open"
+
+    /**
+     * A request from [bot] that needs an answer (F42.01, A10): the bot's name and never the conversation. Muted bots
+     * post nothing (D4); a foreground app posts nothing, as with every notice.
+     */
+    fun botRequest(prompt: AgentPrompt.Active, bot: String, foreground: Boolean, muted: Boolean, alreadyPostedKeys: Set<String> = emptySet()): NotifDecision {
+        if (foreground || muted) return NotifDecision.Suppress
+        val key = srqKey(prompt.srqId)
+        if (key in alreadyPostedKeys) return NotifDecision.Suppress
+        val (title, text, action) = when (prompt) {
+            is AgentPrompt.Approval, is AgentPrompt.Sudo -> Triple("Approval needed", "$bot is waiting for your answer.", "Review")
+            is AgentPrompt.Generic -> return NotifDecision.Suppress
+            else -> Triple("$bot has a question", "Open Karga to answer it.", "Answer")
+        }
+        return NotifDecision.Post(NotifRequest(key, NotifChannel.APPROVALS, title, text, srqId = prompt.srqId, bot = bot, action = action))
+    }
+
+    /** A reply that ended in [bot] (A10): "Reply ready", "dev has finished.", "Open". One per bot, replaced by the next. */
+    fun botReply(bot: String, foreground: Boolean, muted: Boolean, storedId: String? = null): NotifDecision {
+        if (foreground || muted) return NotifDecision.Suppress
+        return NotifDecision.Post(
+            NotifRequest(replyKey(bot), NotifChannel.MESSAGES, "Reply ready", "$bot has finished.", bot = bot, action = OPEN, storedId = storedId),
+        )
+    }
+
+    fun replyKey(bot: String): String = "reply:$bot"
 
     // ── E1: cron-channel deliveries ─────────────────────────────────────
 

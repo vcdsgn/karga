@@ -82,6 +82,9 @@ internal class DemoChat(
 
     val port = DemoChatPort(ask)
 
+    /** F43 (K58): two bots, karga and ops; switching and the bot menu are looking, Pin, Hide and Notifications ask. */
+    val bots = DemoBots(port)
+
     /** The chat on screen changed (K58): the context and the goal are answered for the conversation shown. */
     fun showing(id: String?) = port.showing(id)
 
@@ -113,7 +116,12 @@ internal class DemoChat(
 
 /** The demo's answers to the chat's reads; every write raises the sheet and returns the interface's "nothing happened". */
 internal class DemoChatPort(private val ask: () -> Unit) : TypedChatPort {
-    override suspend fun chats(): List<ChatSummary> = DemoContent.chats(System.currentTimeMillis() / 1000.0)
+    /** F43: the demo bot on screen; each has its own chats. */
+    @Volatile var bot: String = DemoContent.KARGA
+
+    override suspend fun chats(): List<ChatSummary> = (System.currentTimeMillis() / 1000.0).let { now ->
+        if (bot == DemoContent.OPS) DemoContent.opsChats(now) else DemoContent.chats(now)
+    }
 
     override suspend fun history(): List<TypedChatTurn> = DemoContent.conversation(DemoContent.FIRST).orEmpty()
 
@@ -323,4 +331,49 @@ internal class DemoMediaGateway(private val ask: () -> Unit) : MediaDelivery.Gat
         const val CHART = "demo-temperatures"
         const val BAY = "demo-bay"
     }
+}
+
+/**
+ * The demo's bots (F43.01–F43.03): karga, the default, and ops, whose first chat waits on an approval. Switching,
+ * opening chats and the bot menu are looking; every change opens the call-to-action sheet, and nothing is kept.
+ */
+internal class DemoBots(private val port: DemoChatPort) : com.karga.android.ui.karga.chat.KargaBotsPort {
+    private val lastChat = mutableMapOf(DemoContent.KARGA to DemoContent.FIRST, DemoContent.OPS to DemoContent.OPS_FIRST)
+
+    /** ops waits on an approval until it is opened once. */
+    private var opsSeen = false
+
+    private val state = MutableStateFlow(view(DemoContent.KARGA))
+    override val ui: StateFlow<com.karga.android.ui.karga.chat.KargaBotsUi?> = state.asStateFlow()
+    override val demo: Boolean get() = true
+
+    private fun view(active: String): com.karga.android.ui.karga.chat.KargaBotsUi {
+        val karga = com.karga.android.ui.karga.chat.KargaBotRow(DemoContent.KARGA, isDefault = true)
+        val ops = com.karga.android.ui.karga.chat.KargaBotRow(
+            DemoContent.OPS,
+            mark = if (!opsSeen && active != DemoContent.OPS) com.karga.android.net.BotMark.NeedsYou else null,
+        )
+        val all = listOf(karga, ops)
+        return com.karga.android.ui.karga.chat.KargaBotsUi(
+            server = KargaDemoCopy.STATUS,
+            active = active,
+            rail = all,
+            all = all,
+            otherNeedsYou = all.any { it.name != active && it.mark == com.karga.android.net.BotMark.NeedsYou },
+        )
+    }
+
+    override fun switchTo(name: String, leavingChat: String?): String? {
+        val active = state.value.active
+        leavingChat?.let { lastChat[active] = it }
+        if (name == DemoContent.OPS) opsSeen = true
+        port.bot = name
+        state.value = view(name)
+        return lastChat[name]
+    }
+
+    override fun setPinned(name: String, pinned: Boolean) = Unit
+    override fun setHidden(name: String, hidden: Boolean) = Unit
+    override fun setMuted(name: String, muted: Boolean) = Unit
+    override fun refresh() = Unit
 }

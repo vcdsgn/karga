@@ -91,6 +91,10 @@ internal fun KargaChatsHost(
     demo: DemoChat? = null,
     /** The demo's way out, from the drawer's last line. */
     onQuitDemo: () -> Unit = {},
+    /** Flows 37–43: the bots; null draws the drawer as before bots. */
+    bots: KargaBotsUi? = null,
+    onSwitchBot: (String) -> Unit = {},
+    onBotMenu: (String) -> Unit = {},
 ) {
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
@@ -114,10 +118,21 @@ internal fun KargaChatsHost(
     // the drawer's chat list is read each time the drawer opens (F17)
     // the list is kept between opens; only the very first open waits on placeholders
     var chatsLoaded by remember { mutableStateOf(false) }
-    LaunchedEffect(drawer) {
+    // each bot has its own chats (F37.04): another bot on screen reads its list again, with placeholders meanwhile
+    val activeBot = bots?.active
+    var listedBot by remember { mutableStateOf(activeBot) }
+    if (listedBot != activeBot) {
+        listedBot = activeBot
+        chatRows = emptyList()
+        chatsLoaded = false
+    }
+    LaunchedEffect(drawer, activeBot) {
         if (drawer) {
-            chatRows = chat.chats()
-            chatsLoaded = true
+            val rows = chat.chats()
+            if (listedBot == activeBot) {
+                chatRows = rows
+                chatsLoaded = true
+            }
         }
     }
     // K34: Export. Hermes renders the redacted Markdown; nothing is written until the user picks a
@@ -155,7 +170,16 @@ internal fun KargaChatsHost(
                 tasksCount = 0,
                 host = serverHost,
                 // K58: with no server there is no connection for the footer's status line to report
-                hostStatus = if (demo == null) KargaChatsCopy.ONLINE else null,
+                hostStatus = when {
+                    bots != null && demo != null -> bots.active
+                    bots != null -> KargaBotsCopy.footer(bots.active, KargaTopBarCopy.ONLINE)
+                    demo == null -> KargaChatsCopy.ONLINE
+                    else -> null
+                },
+                hostDot = if (demo != null) com.karga.android.theme.KargaTokenColors.iconSecondary else null,
+                bots = bots,
+                onSwitchBot = onSwitchBot,
+                onBotMenu = onBotMenu,
                 // K58 (V, 2026-11-26): with no server, the destinations that would open empty raise the call-to-action
                 // sheet instead. The chats themselves are real to the eye and open; Tasks is not wired in either chat.
                 onSearch = {

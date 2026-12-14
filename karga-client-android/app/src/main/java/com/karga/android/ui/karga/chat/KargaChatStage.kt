@@ -183,6 +183,12 @@ internal fun KargaChatStage(
     demo: DemoChat? = null,
     /** The status line in place of the connection's (the demo says "Demo"). */
     statusLabel: String? = null,
+    /** F39.01: another bot needs you. */
+    menuBadge: Boolean = false,
+    /** F37.05: "What should ops do?" with several bots; null keeps the greeting for the time of day. */
+    greeting: String? = null,
+    /** F41.01: the bot on screen is not running — the status dot is neutral. */
+    neutralDot: Boolean = false,
 ) {
     val clipboard = LocalClipboardManager.current
     val context = LocalContext.current
@@ -375,7 +381,9 @@ internal fun KargaChatStage(
             .takeUnless { it == com.karga.android.ui.karga.kit.KARGA_NOT_SHARED && !modelRead }.orEmpty(),
         subtitle = statusLabel ?: topBarStatusLabel(connection),
         // K58: "Demo" is not a connection, so its dot is neutral rather than the online green
-        statusDot = if (demo == null) null else com.karga.android.theme.KargaTokenColors.iconSecondary,
+        statusDot = if (demo == null && !neutralDot) null else com.karga.android.theme.KargaTokenColors.iconSecondary,
+        menuBadge = menuBadge,
+        greeting = greeting ?: rememberKargaGreeting(),
         suggestions = KARGA_STARTERS,
         media = media,
         // files are claimed under the chat that is open (a chat opened from the list is its stored id)

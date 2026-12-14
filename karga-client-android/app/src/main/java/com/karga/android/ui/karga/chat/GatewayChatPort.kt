@@ -125,7 +125,21 @@ internal class GatewayChatPort(
     private val sentPictures: com.karga.android.net.SentImageStore? = null,
     /** The paired server's Hermes profile name (for `profiles.describe` / `profiles.configure`; karga-core aims it at its configured profile). */
     private val profile: () -> String = { "default" },
+    /**
+     * Bots (karga-dev #15): whether the bot on screen is the server's default bot. karga-core's pin, branch and
+     * export route reads and writes the default bot's store only (K68), so another bot's drawer lists its chats over
+     * the socket and has no pins, branches or exports.
+     */
+    private val onDefaultBot: () -> Boolean = { true },
 ) : TypedChatPort {
+
+    /** The ids of the chat on screen, stored and runtime: what waits there is no mark (A4). */
+    fun onScreenIds(): Set<String> = setOfNotNull(openChat.value, openRuntime, runningSession)
+
+    /** The stored id of the chat on screen, once it has one (a new chat has one after its first send). */
+    private val ownStored = MutableStateFlow<String?>(null)
+    val openStoredChat: StateFlow<String?> get() = ownStored
+
 
     // declared before the init below: the reconnect watcher it starts may emit here at once
     private val chatResyncs = MutableSharedFlow<ChatResync>(extraBufferCapacity = 4)
@@ -169,6 +183,7 @@ internal class GatewayChatPort(
             // the reply's end may have been sent while no socket was attached: the transcript has it either way
             val running = resumed.running == true
             openChat.value = stored
+            ownStored.value = openChat.value
             openRuntime = resumed.sessionId
             if (running) runningTurnId = runningTurnId ?: JOINED_TURN_ID
             chatResyncs.tryEmit(
@@ -266,6 +281,7 @@ internal class GatewayChatPort(
                 // the server no longer knows this session (it restarted): open a new one and send once more
                 sessions.clear()
                 openChat.value = null
+                ownStored.value = openChat.value
                 sessionId = sessionFor(client)
                 runningSession = sessionId
                 jobs = subscribe(client, sessionId)
@@ -528,6 +544,14 @@ internal class GatewayChatPort(
         heldInRows = held.size
         rowsFollowed = false
         rememberRuntime(resumed)
+        // Bots (F38): the chat joined is another bot's, opened over a reply still running where it was. That reply
+        // keeps running in its own bot; nothing of it belongs to this chat.
+        val left = runningSession
+        if (left != null && left != resumed.sessionId && resumed.running != true) {
+            runningSession = null
+            runningTurnId = null
+            ownRunning = false
+        }
         val inflight = resumed.inflight
         if (resumed.running != true || inflight == null) return
         resetTurn()
@@ -1017,7 +1041,7 @@ internal class GatewayChatPort(
         val client = awaitOnline() ?: return emptyList()
         return try {
             val listed = try {
-                pins?.list()
+                pins?.takeIf { onDefaultBot() }?.list()
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (failure: Exception) {
@@ -1040,7 +1064,7 @@ internal class GatewayChatPort(
     }
 
     override suspend fun setPinned(chat: ChatSummary, pinned: Boolean, requestKey: String): com.karga.android.ui.chat.ChatPinResult = try {
-        pins?.set(chat, pinned, requestKey) ?: com.karga.android.ui.chat.ChatPinResult.Unavailable
+        pins?.takeIf { onDefaultBot() }?.set(chat, pinned, requestKey) ?: com.karga.android.ui.chat.ChatPinResult.Unavailable
     } catch (cancelled: CancellationException) {
         throw cancelled
     } catch (_: Exception) {
@@ -1048,7 +1072,7 @@ internal class GatewayChatPort(
     }
 
     override suspend fun exportChat(chat: ChatSummary): com.karga.android.ui.chat.ChatExportResult = try {
-        pins?.export(chat) ?: com.karga.android.ui.chat.ChatExportResult.Unavailable
+        pins?.takeIf { onDefaultBot() }?.export(chat) ?: com.karga.android.ui.chat.ChatExportResult.Unavailable
     } catch (cancelled: CancellationException) {
         throw cancelled
     } catch (_: Exception) {
@@ -1083,7 +1107,7 @@ internal class GatewayChatPort(
      * per attempt; the bridge holds the fence and makes an exact retry replay the same child.
      */
     override suspend fun branchChat(parentId: String, requestKey: String): ChatBranchResult = try {
-        pins?.branch(parentId, requestKey) ?: ChatBranchResult.Unsupported
+        pins?.takeIf { onDefaultBot() }?.branch(parentId, requestKey) ?: ChatBranchResult.Unsupported
     } catch (cancelled: CancellationException) {
         throw cancelled
     } catch (_: Exception) {
@@ -1104,6 +1128,7 @@ internal class GatewayChatPort(
                 ),
             )
             openChat.value = stored
+            ownStored.value = openChat.value
             openRuntime = resumed.sessionId
             if (resumed.running == true) positionStream(resumed.inflight?.assistant)
             // the pictures this phone kept for the chat's rows go back on their messages (F19.05, issue #4)
@@ -2092,6 +2117,7 @@ internal class GatewayChatPort(
     }
 
     override suspend fun forgetSession() {
+        ownStored.value = null
         sessions.clear()
     }
 
@@ -2129,6 +2155,7 @@ internal class GatewayChatPort(
                 ),
             )
             openChat.value = resumed.storedSessionId ?: stored.storedSessionId
+            ownStored.value = openChat.value
             openRuntime = resumed.sessionId
             android.util.Log.i(TAG, "history: resumed messages=${resumed.messages.size}")
             // the chat's turn that runs is shown from these rows: a piece that streams next continues from their end
@@ -2141,6 +2168,7 @@ internal class GatewayChatPort(
             android.util.Log.w(TAG, "history: resume rejected: ${rejected.javaClass.simpleName}: ${rejected.message}")
             sessions.clear()
             openChat.value = null
+            ownStored.value = openChat.value
             emptyList()
         } catch (failure: Exception) {
             android.util.Log.w(TAG, "history: failed: ${failure.javaClass.simpleName}: ${failure.message}")
@@ -2313,6 +2341,7 @@ internal class GatewayChatPort(
         }
         openRuntime = runtime
         if (stored != null) openChat.value = stored
+        ownStored.value = openChat.value
         return obj
     }
 
@@ -2330,6 +2359,7 @@ internal class GatewayChatPort(
         }
         sessions.clear()
         openChat.value = null
+        ownStored.value = openChat.value
         openRuntime = null
         return sessionFor(client)
     }
@@ -2349,6 +2379,7 @@ internal class GatewayChatPort(
     private suspend fun sessionFor(client: GatewayClient): String {
         sessions.own()?.let {
             openChat.value = it.storedSessionId
+            ownStored.value = openChat.value
             openRuntime = it.runtimeSessionId
             return it.runtimeSessionId
         }
@@ -2360,6 +2391,7 @@ internal class GatewayChatPort(
                 mintedShell = created.messageCount == 0L,
             ),
         )
+        ownStored.value = created.storedSessionId
         return created.sessionId
     }
 
