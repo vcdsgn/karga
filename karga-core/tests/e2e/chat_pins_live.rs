@@ -106,7 +106,8 @@ async fn live_bridge_branches_an_adopted_local_chat_and_replays_an_exact_retry()
         canonical.display()
     );
     let python = std::env::var("KARGA_PIN_PROBE_PYTHON").expect("KARGA_PIN_PROBE_PYTHON");
-    let hermes_root = std::env::var("KARGA_PIN_PROBE_HERMES_ROOT").expect("KARGA_PIN_PROBE_HERMES_ROOT");
+    // `paired_cfg()` takes the Hermes root from the environment: the probe is pointless without it.
+    std::env::var("KARGA_PIN_PROBE_HERMES_ROOT").expect("KARGA_PIN_PROBE_HERMES_ROOT");
 
     // A throwaway ledger, so the test never reads or writes a real bridge's retained fences.
     let dir = std::env::temp_dir().join(format!("karga-live-branch-{}", std::process::id()));
@@ -203,7 +204,8 @@ async fn live_bridge_lists_pins_from_a_disposable_home() {
         canonical.display()
     );
     let python = std::env::var("KARGA_PIN_PROBE_PYTHON").expect("KARGA_PIN_PROBE_PYTHON");
-    let hermes_root = std::env::var("KARGA_PIN_PROBE_HERMES_ROOT").expect("KARGA_PIN_PROBE_HERMES_ROOT");
+    // `paired_cfg()` takes the Hermes root from the environment: the probe is pointless without it.
+    std::env::var("KARGA_PIN_PROBE_HERMES_ROOT").expect("KARGA_PIN_PROBE_HERMES_ROOT");
 
     // Same env knobs the real daemon reads; the handler is the real one.
     unsafe {

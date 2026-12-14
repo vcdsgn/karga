@@ -315,15 +315,13 @@ pub fn install(layout: &Layout, hermes: &Path, server: &Path, bind: Ipv4Addr, pr
     ensure_dashboard_env(&layout.env_file())?;
     write_config(layout, bind, profile)?;
     let config = layout.config_file();
-    write_with_mode(
+    write_public(
         &layout.units_dir().join(DASHBOARD_UNIT),
         &render_dashboard_unit(hermes, &layout.env_file(), profile),
-        0o644,
     )?;
-    write_with_mode(
+    write_public(
         &layout.units_dir().join(SERVER_UNIT),
         &render_server_unit(server, &config, &layout.env_file()),
-        0o644,
     )?;
     systemctl(&["daemon-reload"])?;
     systemctl(&["enable", "--now", DASHBOARD_UNIT, SERVER_UNIT])?;

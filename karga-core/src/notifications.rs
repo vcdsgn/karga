@@ -43,6 +43,11 @@ pub enum InstantStatus {
     /// A key file exists but was never checked (cache absent).
     Unverified,
     /// The project has no Android app registered for [`ANDROID_PACKAGE`].
+    /// Never answered today, and kept because it is the wire's own list: the
+    /// client (F30) has its sheet for it and reads the word. A key check that
+    /// finds no app refuses the key before Instant is switched on
+    /// ([`Refusal::AppNotRegistered`]), so no phone reaches this state.
+    #[allow(dead_code)]
     AppNotRegistered,
 }
 
@@ -367,6 +372,8 @@ impl GoogleEndpoints {
         }
     }
 
+    /// The same endpoints on a local mock. Only this module's tests use it.
+    #[cfg(test)]
     pub fn local(addr: SocketAddr) -> Self {
         let base = format!("http://{addr}");
         Self {
@@ -505,7 +512,11 @@ pub struct Verified {
 }
 
 /// Check the key file at `path` with Google. Sends no push (see
-/// [`classify_messaging_probe`]).
+/// [`classify_messaging_probe`]). The wizard checks a pasted key through
+/// [`verify_key_json`]; this form is what the live checks under `tests/e2e`
+/// run against a real key file. They are built against this crate without
+/// `cfg(test)`, so the compiler cannot see that use.
+#[allow(dead_code)]
 pub async fn verify_key_file(path: &Path, e: &GoogleEndpoints) -> Result<Verified, Stopped> {
     let raw = std::fs::read(path).map_err(|_| Stopped::at(Refusal::FileNotFound, Step::File))?;
     let json =
@@ -653,6 +664,12 @@ async fn lookup_client(project: &str, token: &str, e: &GoogleEndpoints) -> Resul
 /// The KEY PATHS of Google's three answers, every value replaced by its
 /// type — for the live check when a reply lacks the expected shape. Never
 /// a value, so never a secret.
+///
+/// No screen calls it: it is the shape diagnostic of the live check
+/// (`tests/e2e/notifications_live.rs`, ignored by default), which is built
+/// against this crate without `cfg(test)`, so the compiler cannot see that
+/// use. The two helpers below are reachable from here alone.
+#[allow(dead_code)]
 pub async fn shapes(
     json: &str,
     e: &GoogleEndpoints,
@@ -705,6 +722,7 @@ pub async fn shapes(
 }
 
 /// A value's key paths with each leaf replaced by its type name.
+#[allow(dead_code)] // reachable from `shapes` alone, and from one test
 fn skeleton(v: &serde_json::Value) -> serde_json::Value {
     match v {
         serde_json::Value::Object(m) => serde_json::Value::Object(
@@ -778,6 +796,7 @@ fn config_file_text(v: &serde_json::Value) -> Option<String> {
 }
 
 /// Which encoding the reply used — for the diagnostic; never the content.
+#[allow(dead_code)] // reachable from `shapes` alone
 fn describe_config_file(v: &serde_json::Value) -> &'static str {
     match config_file_text(v) {
         Some(text) if serde_json::from_str::<serde_json::Value>(&text).is_ok() => {
@@ -853,7 +872,6 @@ fn parse_app_config(body: &str) -> Result<AppSettings, Missing> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use base64::Engine as _;
     use std::path::PathBuf;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 

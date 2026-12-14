@@ -402,7 +402,7 @@ fn status_kib(pid: u32, key: &str) -> Option<u64> {
 }
 
 /// Resident memory of `pid`, sampled every 10 ms until `stop` turns true: (peak VmRSS, samples).
-async fn sample_rss(pid: u32, mut stop: tokio::sync::watch::Receiver<bool>) -> (u64, usize) {
+async fn sample_rss(pid: u32, stop: tokio::sync::watch::Receiver<bool>) -> (u64, usize) {
     let mut peak = 0u64;
     let mut samples = 0usize;
     loop {
@@ -457,6 +457,7 @@ struct Row {
     after_kib: u64,
     /// The phone's wait from its last byte to the final line.
     phone_wait: Duration,
+    /// From spawning the posts to the last answer: the phone's upload included.
     whole: Duration,
     /// The receiver's own decode and body read, which the phone's wait includes.
     receiver: Duration,
@@ -579,6 +580,12 @@ async fn measure_api_take_memory_and_timing_against_a_loopback_receiver() {
             }
         }
     }
+    // The wall time of a run, the phone's upload included (the table's time columns are parts of the
+    // phone's wait alone); the range the caption quotes is measured here.
+    let whole = |r: &Row| r.whole.as_secs_f64();
+    let shortest = rows.iter().map(whole).fold(f64::INFINITY, f64::min);
+    let longest = rows.iter().map(whole).fold(0.0, f64::max);
+    eprintln!("the whole run took {shortest:.3}–{longest:.3} s");
     // The deterministic part of the claim: every call was byte-exact (checked per run), and the
     // 15-minute cap, taken twice at once, stayed far inside a 1 GB machine.
     let two_caps = rows.iter().find(|r| r.seconds == 900 && r.overlapping == 2).unwrap();
