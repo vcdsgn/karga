@@ -88,6 +88,18 @@ struct SweepFlow {
 /// A sleep deadline that never fires within a daemon's lifetime.
 const FAR_FUTURE: Duration = Duration::from_secs(86_400 * 365 * 50);
 
+/// One sweep's reading of a `session.list` answer, before anything is written or sent ([`Observer::read_pass`]).
+struct SweepPass {
+    /// The reading bot's mark for every row it tracks, after this pass.
+    marks: HashMap<String, SweepMark>,
+    /// The rows whose count grew since their last mark, with the delta.
+    growth: Vec<(String, i64)>,
+    /// The rows that are the Bot Chat, by id: their turns are not visible to the guard.
+    bot_chat: HashSet<String>,
+    /// The rows to hold from now on: the Bot Chat, and a chat that grew.
+    to_resume: Vec<String>,
+}
+
 type Ws = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
 /// Spawn the wake watchers: one observer per bot this server offers (karga-dev #14), each on a socket of
@@ -586,7 +598,7 @@ impl Observer {
                             if growth.is_empty() {
                                 // No growth: finalize now (the rows may still tell a waited-for
                                 // Bot Chat row where it stands).
-                                self.hub.state().set_sweep_marks(marks);
+                                self.hub.state().set_sweep_marks_for(&self.bot, marks);
                                 self.settle_check(ws, flow).await;
                             } else {
                                 // N12.7: growth needs the running-guard —
@@ -663,12 +675,12 @@ impl Observer {
                                 finished.push((sid, delta));
                             }
                         }
-                        // Marks are swapped atomically (state file 0600).
+                        // Marks are written for this bot alone (state file 0600); the other bots' stay.
                         let counts: HashMap<String, i64> = finished
                             .iter()
                             .filter_map(|(sid, _)| marks.get(sid).map(|m| (sid.clone(), m.message_count)))
                             .collect();
-                        self.hub.state().set_sweep_marks(marks);
+                        self.hub.state().set_sweep_marks_for(&self.bot, marks);
                         let now = tokio::time::Instant::now();
                         let mut pushed = false;
                         for (sid, delta) in &finished {
@@ -829,23 +841,28 @@ impl Observer {
         }
     }
 
-    /// The pass body: baseline-or-grow against the state-file marks, hold
-    /// management, resume fan-out. `message_count` only (contract §3 N12
-    /// correction — the bulk listing omits `live_message_count`). Returns
-    /// the candidate marks + growth; the CALLER finalizes (no growth →
-    /// write; growth → the `session.active_list` running-guard first, so
-    /// a still-running turn keeps its prior mark and stays pending).
-    async fn process_list(
-        &mut self,
-        ws: &mut Ws,
+    /// Read one `session.list` answer for a bot, against the marks the state holds: nothing is written and
+    /// nothing is sent here. The first pass of an observer baselines without reporting growth. `message_count`
+    /// only (contract §3 N12 correction — the bulk listing omits `live_message_count`).
+    ///
+    /// karga-dev #25: every bot's observer reads and writes the one table of the state file, so a pass finds the
+    /// prior mark of its rows where the last pass of the same bot left it, whatever another bot's passes wrote
+    /// in between. A row with no mark counts from zero (a new session's messages are growth a phone may have
+    /// slept through; an empty new one is not).
+    fn read_pass(
+        bot: &str,
+        chats: &crate::wire::Chats,
+        held: &HashSet<String>,
+        first_run: bool,
+        old: &HashMap<String, SweepMark>,
         rows: &[serde_json::Value],
-        bot_chat: &mut HashSet<String>,
-    ) -> (HashMap<String, SweepMark>, Vec<(String, i64)>) {
-        let old = self.hub.state().sweep_marks();
-        let first_run = !self.baselined;
-        let mut new_marks: HashMap<String, SweepMark> = HashMap::new();
-        let mut growth: Vec<(String, i64)> = Vec::new();
-        let mut to_resume: Vec<String> = Vec::new();
+    ) -> SweepPass {
+        let mut pass = SweepPass {
+            marks: HashMap::new(),
+            growth: Vec::new(),
+            bot_chat: HashSet::new(),
+            to_resume: Vec::new(),
+        };
 
         for row in rows {
             let (Some(id), title, source) = (
@@ -858,7 +875,7 @@ impl Observer {
             // Tracked rows: the phone's own sessions + the Bot Chat tip. Hermes up to 0.23.4 marks the
             // former `karga` itself; 1.0.0 stores a chat opened through its gateway as a local one, so a
             // chat Karga opened is known by its id (`wire.rs`).
-            let karga = source == "karga" || self.chats.contains(id);
+            let karga = source == "karga" || chats.contains(id);
             let tracked = karga || title == "Bot Chat";
             if !tracked {
                 continue;
@@ -881,40 +898,57 @@ impl Observer {
                     None => count,
                 };
                 if delta >= 1 {
-                    growth.push((id.to_string(), delta));
+                    pass.growth.push((id.to_string(), delta));
                 }
             }
-            new_marks.insert(
+            pass.marks.insert(
                 id.to_string(),
                 SweepMark {
                     message_count: count,
                     resolved_id: resolved.clone(),
                     source: source.to_string(),
+                    bot: bot.to_string(),
                 },
             );
             // Hold management: Bot Chat is always held; a karga row with
             // growth is held so later turns arrive live (cap 16).
             if title == "Bot Chat" {
-                bot_chat.insert(id.to_string());
-                if !self.held.contains(id) {
-                    to_resume.push(id.to_string());
+                pass.bot_chat.insert(id.to_string());
+                if !held.contains(id) {
+                    pass.to_resume.push(id.to_string());
                 }
             } else if karga
-                && !self.held.contains(id)
-                && growth.iter().any(|(g, _)| g == id)
-                && self.held.len() + to_resume.len() < HOLD_CAP
+                && !held.contains(id)
+                && pass.growth.iter().any(|(g, _)| g == id)
+                && held.len() + pass.to_resume.len() < HOLD_CAP
             {
-                to_resume.push(id.to_string());
+                pass.to_resume.push(id.to_string());
             }
         }
 
-        // The CALLER swaps the marks once growth is decided (0600 rewrite).
+        pass
+    }
+
+    /// The pass body over a `session.list` answer: the candidate marks + growth of [`Self::read_pass`] for
+    /// this bot, then the holds it opens. The CALLER finalizes (no growth → write; growth → the
+    /// `session.active_list` running-guard first, so a still-running turn keeps its prior mark and stays
+    /// pending).
+    async fn process_list(
+        &mut self,
+        ws: &mut Ws,
+        rows: &[serde_json::Value],
+        bot_chat: &mut HashSet<String>,
+    ) -> (HashMap<String, SweepMark>, Vec<(String, i64)>) {
+        let old = self.hub.state().sweep_marks();
+        let first_run = !self.baselined;
+        let pass = Self::read_pass(&self.bot, &self.chats, &self.held, first_run, &old, rows);
+        *bot_chat = pass.bot_chat;
         if first_run {
             tracing::info!("sweep baseline");
             self.baselined = true;
         }
 
-        for sid in &to_resume {
+        for sid in &pass.to_resume {
             // Stored-id resume (the dashboard stamps the live-consumer lease
             // itself); source per R4c §2.3. `send` names the bot (K68, karga-dev #14).
             self.send(
@@ -929,14 +963,11 @@ impl Observer {
             self.held.insert(sid.clone());
         }
 
-        if !growth.is_empty() {
-            for (sid, delta) in &growth {
-                tracing::debug!(sid = %sid, delta, "sweep growth (guard pending)");
-            }
+        for (sid, delta) in &pass.growth {
+            tracing::debug!(sid = %sid, delta, "sweep growth (guard pending)");
         }
-        (new_marks, growth)
+        (pass.marks, pass.growth)
     }
-
     /// After a `session.list` answer was processed: its rows say where the Bot Chat
     /// rows waited for stand, and the first that lies still is asked about (one
     /// `session.history` at a time; its answer decides the push).
@@ -1468,5 +1499,135 @@ mod settle_tests {
             ("tool", ""),
             ("assistant", "Done: 3 rows.")
         ])));
+    }
+}
+
+/// karga-dev #25: one server, one push state, one observer per bot. Each bot's pass reads the marks the last
+/// pass of the same bot wrote, whatever another bot's pass wrote in between.
+#[cfg(test)]
+mod sweep_tests {
+    use super::*;
+
+    fn row(id: &str, title: &str, source: &str, count: i64) -> serde_json::Value {
+        serde_json::json!({
+            "id": id, "resolved_id": id, "title": title, "source": source,
+            "message_count": count, "started_at": 1.0,
+        })
+    }
+
+    fn temp_state(name: &str) -> (std::path::PathBuf, crate::fcm::PushState) {
+        let dir = std::env::temp_dir().join(format!("karga-sweep-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("state.json");
+        (dir, crate::fcm::PushState::load(path))
+    }
+
+    /// One observer's pass as `process_list` runs it: read against the table, then this bot's marks written.
+    fn sweep(
+        state: &crate::fcm::PushState,
+        chats: &crate::wire::Chats,
+        bot: &str,
+        rows: &[serde_json::Value],
+        first: bool,
+    ) -> Vec<(String, i64)> {
+        let old = state.sweep_marks();
+        let pass = Observer::read_pass(bot, chats, &HashSet::new(), first, &old, rows);
+        state.set_sweep_marks_for(bot, pass.marks);
+        pass.growth
+    }
+
+    #[test]
+    fn two_bots_that_both_track_chats_report_no_growth_on_their_second_sweep() {
+        let (dir, state) = temp_state("two-bots");
+        let chats = crate::wire::Shared::in_memory().chats;
+        // Each bot's listing: a chat of the phone's, and that bot's own Bot Chat. The ops chat is one Hermes
+        // up to 0.23.4 marked `karga` itself; the lab chat is one 1.0.0 stores as a plain local chat, which
+        // karga-core knows by its id.
+        chats.remember(["lab-chat"]);
+        let ops = [
+            row("ops-chat", "Deploy notes", "karga", 11),
+            row("ops-bot-chat", "Bot Chat", "local", 2),
+        ];
+        let lab = [
+            row("lab-chat", "Lab notes", "local", 8),
+            row("lab-bot-chat", "Bot Chat", "local", 4),
+        ];
+
+        // The baselines, one per observer.
+        assert!(sweep(&state, &chats, "ops", &ops, true).is_empty());
+        assert!(sweep(&state, &chats, "lab", &lab, true).is_empty());
+        let marks = state.sweep_marks();
+        assert_eq!(marks.len(), 4, "both bots' marks are in the one table");
+
+        // The second sweep of each, in both orders: nothing grew, so nothing is pushed. Before karga-dev #25
+        // each pass replaced the whole table, the other bot's marks went with it, and its next pass read
+        // every tracked chat as new: deltas 11 and 2, 8 and 4, every five minutes.
+        assert!(
+            sweep(&state, &chats, "ops", &ops, false).is_empty(),
+            "ops: lab's pass did not erase ops's marks"
+        );
+        assert!(
+            sweep(&state, &chats, "lab", &lab, false).is_empty(),
+            "lab: ops's pass did not erase lab's marks"
+        );
+        assert!(sweep(&state, &chats, "lab", &lab, false).is_empty());
+        assert!(sweep(&state, &chats, "ops", &ops, false).is_empty());
+
+        // A row that did grow is still reported, by its own bot, with its delta.
+        let grown = [
+            row("ops-chat", "Deploy notes", "karga", 13),
+            row("ops-bot-chat", "Bot Chat", "local", 2),
+        ];
+        assert_eq!(
+            sweep(&state, &chats, "ops", &grown, false),
+            vec![("ops-chat".to_string(), 2)]
+        );
+        assert!(sweep(&state, &chats, "lab", &lab, false).is_empty());
+
+        // The table survives the file, each mark under its bot.
+        let again = crate::fcm::PushState::load(dir.join("state.json"));
+        let marks = again.sweep_marks();
+        assert_eq!(marks.len(), 4);
+        assert_eq!(marks["ops-chat"].bot, "ops");
+        assert_eq!(marks["ops-chat"].message_count, 13);
+        assert_eq!(marks["lab-chat"].bot, "lab");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_mark_from_before_the_bots_still_stands_until_its_bot_lists_its_row_again() {
+        let (dir, _) = temp_state("before-bots");
+        let path = dir.join("state.json");
+        // The shape the file had before karga-dev #25: no bot in a mark.
+        std::fs::write(
+            &path,
+            r#"{"devices":{},"sweep":{"x":{"message_count":5,"resolved_id":"x","source":"karga"}}}"#,
+        )
+        .unwrap();
+        let state = crate::fcm::PushState::load(path.clone());
+        let chats = crate::wire::Shared::in_memory().chats;
+        let ops = [row("x", "Notes", "karga", 5)];
+
+        // The first pass after the change finds the old mark: no phantom growth.
+        assert!(sweep(&state, &chats, "ops", &ops, false).is_empty());
+        assert_eq!(
+            state.sweep_marks()["x"].bot,
+            "ops",
+            "and the mark is ops's from now on"
+        );
+
+        // Another bot's pass leaves a row it does not list alone, tagged or not.
+        std::fs::write(
+            &path,
+            r#"{"devices":{},"sweep":{"x":{"message_count":5,"resolved_id":"x","source":"karga"}}}"#,
+        )
+        .unwrap();
+        let state = crate::fcm::PushState::load(path);
+        assert!(sweep(&state, &chats, "lab", &[row("y", "Lab", "karga", 3)], true).is_empty());
+        let marks = state.sweep_marks();
+        assert_eq!(marks.len(), 2, "x, from before the bots, and y");
+        assert_eq!(marks["x"].bot, "", "untouched: it is not lab's to replace");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

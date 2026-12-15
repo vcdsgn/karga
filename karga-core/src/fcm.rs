@@ -441,7 +441,13 @@ pub struct DevicePush {
     pub hour_bucket: u64,
 }
 
-/// One sweep high-water mark (state-file shape, contract §2.4).
+/**
+ * One sweep high-water mark (state-file shape, contract §2.4).
+ *
+ * `bot` is the bot whose listing the mark was read from (karga-dev #25): the table is one for the server and
+ * every bot's observer reads it, so a pass replaces the marks of its own bot and no other's. Empty on a mark
+ * written before the bots came; such a mark is kept until the bot it belongs to lists its row again.
+ */
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SweepMark {
     pub message_count: i64,
@@ -449,6 +455,8 @@ pub struct SweepMark {
     pub resolved_id: String,
     #[serde(default)]
     pub source: String,
+    #[serde(default)]
+    pub bot: String,
 }
 
 /// The whole state file. Unknown fields are dropped on rewrite (the shape is
@@ -624,9 +632,14 @@ impl PushState {
         (opens_at > now).then(|| opens_at - now)
     }
 
-    pub fn set_sweep_marks(&self, marks: HashMap<String, SweepMark>) {
+    /// Write one bot's sweep-mark table in: its observer's pass owns exactly that bot's marks. The marks of
+    /// every other bot stay as they are (karga-dev #25). Before the bots, the whole table was swapped here, so
+    /// with one observer per bot every pass erased the marks the other observers had just set, and each of
+    /// their next passes read every tracked chat as new and pushed.
+    pub fn set_sweep_marks_for(&self, bot: &str, marks: HashMap<String, SweepMark>) {
         let mut g = self.inner.lock().expect("push state lock");
-        g.sweep = marks;
+        g.sweep.retain(|_, mark| mark.bot != bot);
+        g.sweep.extend(marks);
         self.save_locked(&g);
     }
 
