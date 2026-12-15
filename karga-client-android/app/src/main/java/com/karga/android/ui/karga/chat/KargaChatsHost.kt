@@ -42,11 +42,14 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.UUID
 
-/** Groups the drawer's chats (Figma F17.02): pinned first, then today, the previous 7 days, then older.
- * A pinned chat appears once, under Pinned, whatever its age. */
+/**
+ * Groups the drawer's chats (Figma F17.02): pinned first, then today, the previous 7 days, then older.
+ * A pinned chat appears once, under Pinned, whatever its age. A chat is placed by when it was last active, as
+ * the store says, else by when it started (karga-dev #26); the order inside a group is the server's, newest first.
+ */
 internal fun chatSections(rows: List<ChatSummary>, nowSeconds: Double): List<KargaChatSection> {
     val day = 86_400.0
-    fun ageOf(row: ChatSummary) = nowSeconds - row.startedAt
+    fun ageOf(row: ChatSummary) = nowSeconds - (row.lastActiveAt ?: row.startedAt)
     fun drawerRows(chats: List<ChatSummary>) = chats.map { KargaChatSearchResult(it.id, it.title) }
     val pinned = rows.filter { it.pin?.pinned == true }
     val rest = rows.filterNot { it.pin?.pinned == true }

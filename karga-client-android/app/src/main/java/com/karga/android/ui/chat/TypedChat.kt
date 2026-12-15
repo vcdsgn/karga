@@ -221,8 +221,12 @@ internal data class McpServerRow(val name: String, val transport: String, val to
 /** The skills the server lists, grouped by category (F23, Skills tab). Names only: the list gives no descriptions. */
 internal data class SkillGroup(val category: String, val names: List<String>)
 
-/** One stored chat in the drawer (F17): its id, the title shown, and when it started (unix seconds). */
-internal data class ChatSummary(val id: String, val title: String, val startedAt: Double, val pin: ChatPinState? = null)
+/**
+ * One stored chat in the drawer (F17): its id, the title shown, when it started (unix seconds), and when it was last
+ * active when the server says (karga-dev #26): the drawer's groups go by a chat's last activity, and by its start
+ * when the server names none.
+ */
+internal data class ChatSummary(val id: String, val title: String, val startedAt: Double, val pin: ChatPinState? = null, val lastActiveAt: Double? = null)
 
 internal data class ChatPinState(val pinned: Boolean, val revision: Long, val endpoint: String)
 

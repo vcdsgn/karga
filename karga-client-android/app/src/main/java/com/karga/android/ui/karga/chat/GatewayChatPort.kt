@@ -1124,7 +1124,7 @@ internal class GatewayChatPort(
         }
     }
 
-    /** Karga chats for the drawer (F17), newest first. Only chats from the Karga source; empty when not listed. */
+    /** Karga chats for the drawer (F17), newest first. The bot's store on Hermes 1.0.0, the live rows on an older gateway; empty when not listed. */
     override suspend fun chats(): List<ChatSummary> {
         val client = awaitOnline() ?: return emptyList()
         return try {
@@ -1139,16 +1139,57 @@ internal class GatewayChatPort(
             }
             if (clients.value !== client) return emptyList()
             if (listed != null) return listed
-            client.sessionList(SessionListParams(limit = 50L)).sessions
-                .filter { it.source == "karga" }
-                .map { ChatSummary(id = it.id, title = it.title.ifBlank { it.preview }, startedAt = it.startedAt) }
-                .filter { it.title.isNotBlank() }
+            if (client.isSessionAuthority) storedChats(client) else liveChats(client)
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (failure: Exception) {
             android.util.Log.w(TAG, "chats: failed: ${failure.javaClass.simpleName}")
             emptyList()
         }
+    }
+
+    /**
+     * Hermes up to 0.23.4's answer (karga-dev #26): its listing is the store's, and Hermes itself marks a chat Karga
+     * opened. Kept as it was, for a server that still runs one.
+     */
+    private suspend fun liveChats(client: GatewayClient): List<ChatSummary> =
+        client.sessionList(SessionListParams(limit = 50L)).sessions
+            .filter { it.source == "karga" }
+            .map { ChatSummary(id = it.id, title = it.title.ifBlank { it.preview }, startedAt = it.startedAt) }
+            .filter { it.title.isNotBlank() }
+
+    /**
+     * The bot's store, page by page behind `next_cursor` (karga-dev #26): what the drawer lists, whatever is live on
+     * the server. Each page is asked for with its picker fields, which carry a chat's last activity and its first
+     * prompt; a gateway that refuses them is asked again without, and one that refuses the stored scope altogether
+     * gets the older call. A page that fails after the first ends the listing with the pages read so far.
+     */
+    private suspend fun storedChats(client: GatewayClient): List<ChatSummary> {
+        var picker = true
+        var pages = 0
+        var cursor: String? = null
+        val rows = ArrayList<List<StoredChats.Row>>(StoredChats.MAX_PAGES)
+        while (pages < StoredChats.MAX_PAGES) {
+            val response = client.request("session.list", StoredChats.params(cursor, picker))
+            response.frame.error?.let { refusal ->
+                android.util.Log.w(TAG, "chats: stored page ${pages + 1} refused: ${refusal.code}")
+                // Only a first page can be asked another way: an older gateway, before the picker fields or the stored scope.
+                if (pages == 0 && cursor == null) {
+                    if (picker) {
+                        picker = false
+                        continue
+                    }
+                    return liveChats(client)
+                }
+                return StoredChats.listed(rows)
+            }
+            val result = response.frame.result ?: return StoredChats.listed(rows)
+            rows += StoredChats.rows(result)
+            pages += 1
+            cursor = StoredChats.nextCursor(result) ?: break
+            if (clients.value !== client) return emptyList()
+        }
+        return StoredChats.listed(rows)
     }
 
     override suspend fun setPinned(chat: ChatSummary, pinned: Boolean, requestKey: String): com.karga.android.ui.chat.ChatPinResult = try {

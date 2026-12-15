@@ -35,6 +35,23 @@ class ChatSectionsTest {
     }
 
     @Test
+    fun `a chat is placed by when it was last active, as the store says, and by its start when it says nothing`() {
+        val rows = listOf(
+            // started a month ago, used a minute ago: a chat of today
+            ChatSummary("a", "Back from a month", now - 30 * day, lastActiveAt = now - 60),
+            // started today, silent for three weeks: a chat of the previous 7 days
+            ChatSummary("b", "Opened, then left", now - 60, lastActiveAt = now - 3 * day),
+            // no last activity known: by its start, as before
+            ChatSummary("c", "Old", now - 10 * day),
+        )
+        val sections = chatSections(rows, now)
+        assertEquals(listOf("Today", "Previous 7 days", "Older"), sections.map { it.label })
+        assertEquals(listOf("a"), sections.first { it.label == "Today" }.chats.map { it.id })
+        assertEquals(listOf("b"), sections.first { it.label == "Previous 7 days" }.chats.map { it.id })
+        assertEquals(listOf("c"), sections.first { it.label == "Older" }.chats.map { it.id })
+    }
+
+    @Test
     fun `a pinned chat appears once, under Pinned, whatever its age`() {
         val pins = "http://127.0.0.1:18904/v1/chats/pins"
         val pinned = listOf(
