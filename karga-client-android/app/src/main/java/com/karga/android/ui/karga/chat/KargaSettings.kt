@@ -44,8 +44,11 @@ import com.karga.android.ui.karga.kit.KargaSheetHeader
 import com.karga.android.ui.karga.kit.KargaTopBar
 import kotlinx.coroutines.delay
 
-/** What a settings row's texts do not share: its padding (16 dp a side), its icon (22 dp) and its two gaps (14 dp). */
-private val SETTINGS_ROW_RESERVED_WIDTH = 68.dp
+/**
+ * What a settings row holds besides its two texts: the padding (16 dp a side), the icon (22 dp) and the two gaps
+ * (14 dp each, around the label's column). The label's line and the value share the rest, with nothing between them.
+ */
+private val SETTINGS_ROW_FIXED_WIDTH = 82.dp
 
 /** A segmented control (Figma `Segmented`): equal segments in a pill; the chosen one is filled. */
 @Composable
@@ -100,11 +103,12 @@ fun KargaSettingsRow(icon: Int, label: String, end: KargaSettingEnd, onClick: ((
     BoxWithConstraints(modifier.fillMaxWidth()) {
         val textMeasurer = rememberTextMeasurer()
         val density = LocalDensity.current
-        // what the texts share, less the label's own line: the most a value may take
+        // what is left of the row is the label's line and the value's; the most a value may take is all of it but the
+        // line, so a long value is cut and the label never is (karga-dev #27)
         val valueMaxWidth = remember(label, maxWidth) {
-            val room = (maxWidth - SETTINGS_ROW_RESERVED_WIDTH).coerceAtLeast(0.dp)
+            val texts = (maxWidth - SETTINGS_ROW_FIXED_WIDTH).coerceAtLeast(0.dp)
             val labelLine = with(density) { textMeasurer.measure(AnnotatedString(label), style = KargaTokenType.body, maxLines = 1).size.width.toDp() }
-            room - labelLine.coerceAtMost(room)
+            (texts - labelLine.coerceAtMost(texts)).coerceAtLeast(0.dp)
         }
         Row(
             Modifier
@@ -116,7 +120,14 @@ fun KargaSettingsRow(icon: Int, label: String, end: KargaSettingEnd, onClick: ((
         ) {
             Image(painterResource(icon), null, Modifier.size(22.dp), colorFilter = ColorFilter.tint(KargaTokenColors.iconPrimary))
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                BasicText(label, style = KargaTokenType.body.copy(color = KargaTokenColors.textPrimary), maxLines = 1)
+                BasicText(
+                    label,
+                    style = KargaTokenType.body.copy(color = KargaTokenColors.textPrimary),
+                    // its line is measured for it above; on a row too narrow for both, a cut shows as an ellipsis, never
+                    // as a word gone
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
                 if (detail != null) BasicText(
                     detail,
                     style = KargaTokenType.caption.copy(color = KargaTokenColors.textSecondary),

@@ -45,11 +45,16 @@ class KargaSettingsRowTest {
         return results.single()
     }
 
-    /** The node's text is drawn whole on one line. (Not `hasVisualOverflow`: it compares with the box, not the text.) */
+    /**
+     * The node's text is drawn whole on one line: its own line fits the node. (`maxLines = 1` hides a wrap, and
+     * `hasVisualOverflow` compares the node with the box it was given, not with its text; so the text is measured.)
+     */
     private fun assertWholeOnOneLine(text: String) {
         val result = layout(text)
-        assertEquals("'$text' keeps its line", 1, result.lineCount)
-        assertFalse("'$text' is drawn whole", result.isLineEllipsized(0))
+        val line = result.multiParagraph.maxIntrinsicWidth
+        assertEquals("'$text' is one line", 1, result.lineCount)
+        assertFalse("'$text' is not cut", result.isLineEllipsized(0))
+        assertTrue("'$text' is drawn whole: its line is ${line}px in a ${result.size.width}px node", line <= result.size.width + 1f)
     }
 
     /** The node's text keeps its one line and is the one cut, with an ellipsis at its end. */
