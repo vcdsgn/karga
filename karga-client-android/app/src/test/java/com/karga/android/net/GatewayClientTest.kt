@@ -19,6 +19,7 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.long
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -533,6 +534,105 @@ class GatewayClientTest {
             )
         } finally {
             collectors.forEach { it.cancel() }; client.stop(); runCurrent()
+        }
+    }
+
+    /**
+     * karga-dev #26: the drawer lists a bot's stored chats, and opening one watermarks it. Hermes keeps a session's
+     * replay only while it holds that session (it detaches one on disconnect, and reaps or tears it down after its
+     * idle time), so by the next reconnect it refuses the replay of such a chat. One refused session must cost its
+     * watermark, not the connection: read as a failed setup, it tore the connect down, and the phone asked again
+     * every backoff and never came online.
+     */
+    @Test
+    fun `a replay refused as not found is forgotten, and the connect comes online`() = runTest {
+        // Hermes' own wording, and the class karga-core names it by
+        for ((code, message) in listOf(4001 to "not_found", 4001 to "session not found")) {
+            val transport = ScriptedTransport()
+            val watermarks = InMemoryWatermarks()
+            watermarks.setEpoch("e1")
+            watermarks.setSeq("a-stored-chat", 3)
+            watermarks.setSeq("s1", 5)
+            val client = newClient(transport, watermarks)
+            val resyncSignals = mutableListOf<ResyncSignal>()
+            val forS1 = mutableListOf<GatewayFrame.Event>()
+            val collectors = listOf(
+                launch { client.resync.toList(resyncSignals) },
+                launch { client.eventsFor("s1").toList(forS1) },
+            )
+            try {
+                client.start()
+                runCurrent()
+                transport.frame(TestFrames.gatewayReady("e1"))
+                runCurrent()
+                transport.frame(
+                    TestFrames.respondTo(
+                        transport.sent.first { it.contains("client.capabilities") },
+                        """{"server_requests":[]}""",
+                    ),
+                )
+                runCurrent()
+
+                transport.frame(
+                    TestFrames.respondErrorTo(
+                        transport.sent.first { it.contains("\"session_id\":\"a-stored-chat\"") },
+                        code,
+                        message,
+                    ),
+                )
+                transport.frame(
+                    TestFrames.respondTo(
+                        transport.sent.first { it.contains("\"session_id\":\"s1\"") },
+                        TestFrames.eventsSinceResult(
+                            epoch = "e1",
+                            latestSeq = 7,
+                            eventsJson = """[{"type":"message.complete","session_id":"s1","seq":7,"payload":{"text":"done","status":"ok"}}]""",
+                        ),
+                    ),
+                )
+                runCurrent()
+
+                assertEquals("'$message': the session is forgotten, the other kept", mapOf("s1" to 7L), watermarks.snapshot().seqs)
+                assertEquals(listOf(7L), forS1.map { it.frame.params.seq })
+                assertEquals(
+                    listOf(ResyncSignal.Replayed("s1", 1, false)),
+                    resyncSignals.filterIsInstance<ResyncSignal.Replayed>(),
+                )
+                assertTrue("'$message': one refused session is no failed setup", transport.up)
+                assertEquals("'$message': the socket stays up", 1, transport.connectCount.get())
+            } finally {
+                collectors.forEach { it.cancel() }; client.stop(); runCurrent()
+            }
+        }
+    }
+
+    /** The boundary of the rule above: a refusal that is not "the server holds no such session" is still a failed setup. */
+    @Test
+    fun `any other refusal of a replay still fails the setup`() = runTest {
+        val transport = ScriptedTransport()
+        val watermarks = InMemoryWatermarks()
+        watermarks.setEpoch("e1")
+        watermarks.setSeq("s1", 5)
+        val client = newClient(transport, watermarks)
+        try {
+            client.start()
+            runCurrent()
+            transport.frame(TestFrames.gatewayReady("e1"))
+            runCurrent()
+            transport.frame(
+                TestFrames.respondTo(
+                    transport.sent.first { it.contains("client.capabilities") },
+                    """{"server_requests":[]}""",
+                ),
+            )
+            runCurrent()
+            transport.frame(TestFrames.respondErrorTo(transport.sent.first { it.contains("session.events.since") }, 4003, "permission_denied"))
+            runCurrent()
+
+            assertFalse("the connect is torn down for a new attempt", transport.up)
+            assertEquals("and the watermark waits for it", mapOf("s1" to 5L), watermarks.snapshot().seqs)
+        } finally {
+            client.stop(); runCurrent()
         }
     }
 

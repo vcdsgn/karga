@@ -39,6 +39,10 @@ class DataStoreWatermarks(private val store: DataStore<Preferences>) : Watermark
         }
     }
 
+    override suspend fun removeSeq(sessionId: String) {
+        store.edit { prefs -> prefs.remove(seqKey(sessionId)) }
+    }
+
     override suspend fun clear(newEpoch: String) {
         store.edit { prefs ->
             prefs.asMap().keys.filter { it.name.startsWith(SEQ_PREFIX) }.forEach { prefs.remove(it) }

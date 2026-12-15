@@ -4,6 +4,7 @@ import com.karga.android.contract.Gateway
 import com.karga.android.contract.GatewayFrame
 import com.karga.android.contract.GatewayJson
 import com.karga.android.contract.GatewayWire
+import com.karga.android.contract.RpcException
 import com.karga.android.contract.resultAs
 import com.karga.android.contract.generated.ApprovalChoice
 import com.karga.android.contract.generated.ApprovalResult
@@ -701,6 +702,18 @@ class GatewayClient(
     private fun networkUsable(state: NetworkState): Boolean =
         state.hasNetwork && (state.hasVpn || !requiresTailnetVpn(config.host))
 
+    /**
+     * Hermes' refusal of a session it no longer holds, in either wording the phone meets: Hermes' own
+     * (`session not found`) or the class karga-core names it by (`not_found`). The chat port's test for the same.
+     */
+    private fun isStaleSession(error: RpcException): Boolean {
+        if (error.code != STALE_SESSION) return false
+        val reason = (error.data as? JsonObject)?.get("reason")?.jsonPrimitive?.contentOrNull
+        return listOf(error.rpcMessage, reason).any { wording ->
+            wording.equals("not_found", ignoreCase = true) || wording?.contains("session not found", ignoreCase = true) == true
+        }
+    }
+
     private fun verdictOf(cause: EndCause): CloseCodes.Verdict = when (cause) {
         is EndCause.Closed -> CloseCodes.onClosed(cause.code ?: -1, cause.reason ?: "")
         is EndCause.Failed -> CloseCodes.onFailure(cause.cause, httpCodeOf(cause.cause))
@@ -1251,9 +1264,19 @@ class GatewayClient(
 
     private suspend fun replayOneSession(sessionId: String, lastSeen: Long) {
         val id = nextRpcId()
-        val result = Gateway.decodeEventsSince(
-            performRpc(id, Gateway.eventsSince(id, sessionId, lastSeen)),
-        )
+        val result = try {
+            Gateway.decodeEventsSince(performRpc(id, Gateway.eventsSince(id, sessionId, lastSeen)))
+        } catch (refused: RpcException) {
+            // Hermes keeps a session's replay only while it holds that session: one detached on the last disconnect,
+            // reaped, evicted or torn down after its idle time is refused with 4001 (karga-dev #26). Nothing is left to
+            // replay from it, so its watermark is forgotten here; asking again on every reconnect, and reading that one
+            // refusal as a failed setup, kept a phone that had opened a stored chat from ever coming back online.
+            // Events of that session watermarks it anew when they come, and the chat on screen resumes its stored id as
+            // it does after any stale session (GatewayChatPort).
+            if (!isStaleSession(refused)) throw refused
+            watermarks.removeSeq(sessionId)
+            return
+        }
         result.events.forEach { raw ->
             val params = runCatching {
                 GatewayJson.decodeFromJsonElement(GatewayEventParams.serializer(), raw)

@@ -20,6 +20,9 @@ interface WatermarkStore {
     /** Only moves forward — a stale replayed seq never rewinds the watermark. */
     suspend fun setSeq(sessionId: String, seq: Long)
 
+    /** Forgets one session's watermark: the server no longer holds that session, so it has nothing to replay for it. */
+    suspend fun removeSeq(sessionId: String)
+
     /** Epoch changed (backend restart): drop every watermark, keep the new epoch. */
     suspend fun clear(newEpoch: String)
 
@@ -84,6 +87,10 @@ class InMemoryWatermarks : WatermarkStore {
                 seqsValue.value = current + (sessionId to seq)
             }
         }
+    }
+
+    override suspend fun removeSeq(sessionId: String) {
+        mutex.withLock { seqsValue.value = seqsValue.value - sessionId }
     }
 
     override suspend fun clear(newEpoch: String) {

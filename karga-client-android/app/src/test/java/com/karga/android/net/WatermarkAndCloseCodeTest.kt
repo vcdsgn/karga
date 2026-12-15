@@ -83,6 +83,23 @@ class WatermarkResyncTest {
         assertEquals(mapOf("s1" to 11L), store.snapshot().seqs)
     }
 
+    /** karga-dev #26: a session the server no longer holds loses its watermark; the others and the epoch stay. */
+    @Test
+    fun `one session's watermark is forgotten alone`() = runBlocking {
+        val store = InMemoryWatermarks()
+        store.setEpoch("e1")
+        store.setSeq("s1", 10)
+        store.setSeq("s2", 3)
+        store.removeSeq("s1")
+        store.removeSeq("never-there")
+        val snapshot = store.snapshot()
+        assertEquals("e1", snapshot.epoch)
+        assertEquals(mapOf("s2" to 3L), snapshot.seqs)
+        // and events of that session watermarks it anew, from the start
+        store.setSeq("s1", 1)
+        assertEquals(mapOf("s2" to 3L, "s1" to 1L), store.snapshot().seqs)
+    }
+
     @Test
     fun `epoch change clears every session watermark`() = runBlocking {
         val store = InMemoryWatermarks()
