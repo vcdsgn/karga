@@ -23,6 +23,16 @@ import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.takeWhile
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.add
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonArray
 import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.Saver
 
@@ -53,6 +63,61 @@ internal data class HeldAttachment(val mime: String, val bytes: ByteArray)
  * two, and its pictures are attached right before it.
  */
 internal data class WaitingMessage(val text: String, val source: PromptSource = PromptSource.Typed, val staged: List<StagedAttachment> = emptyList())
+
+/**
+ * karga-dev #24: what waits, as the chat's preferences keep it: each message's text, and the names of its pictures.
+ * The bytes of a picture are not kept: one comes back marked [KargaAttachState.Failed] with [KargaChatCopy.ATTACH_AGAIN].
+ */
+internal object WaitingKeep {
+    fun encode(messages: List<WaitingMessage>): String = buildJsonArray {
+        messages.forEach { message ->
+            add(buildJsonObject {
+                put("text", message.text)
+                putJsonArray("pictures") {
+                    message.staged.forEach { item ->
+                        add(buildJsonArray {
+                            add(item.attachment.name)
+                            add(item.attachment.size)
+                            add(item.attachment.kind.name)
+                        })
+                    }
+                }
+            })
+        }
+    }.toString()
+
+    /** Nothing that cannot be read: an old or damaged entry keeps nothing, and loses nothing that was on screen. */
+    fun decode(json: String): List<WaitingMessage> = runCatching {
+        (Json.parseToJsonElement(json) as? JsonArray)?.mapNotNull { element ->
+            val entry = element as? JsonObject ?: return@mapNotNull null
+            val text = entry["text"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null
+            val pictures = (entry["pictures"] as? JsonArray)?.mapNotNull { picture ->
+                val fields = picture as? JsonArray ?: return@mapNotNull null
+                val name = fields.getOrNull(0)?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null
+                val size = fields.getOrNull(1)?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null
+                val kind = fields.getOrNull(2)?.jsonPrimitive?.contentOrNull?.let { name -> KargaAttachKind.entries.firstOrNull { it.name == name } }
+                    ?: return@mapNotNull null
+                StagedAttachment(
+                    id = 0,
+                    attachment = KargaAttachment(name, size, kind, KargaAttachState.Failed(com.karga.android.ui.karga.chat.KargaChatCopy.ATTACH_AGAIN)),
+                    ref = null,
+                )
+            }.orEmpty()
+            WaitingMessage(text, PromptSource.Typed, pictures)
+        }.orEmpty()
+    }.getOrDefault(emptyList())
+}
+
+private fun waitingKey(chat: String) = "waiting_messages.$chat"
+
+/** karga-dev #24: kept for [chat]; an empty line removes what was kept. */
+internal fun List<WaitingMessage>.keepWaiting(prefs: android.content.SharedPreferences, chat: String) {
+    prefs.edit().putString(waitingKey(chat), if (isEmpty()) null else WaitingKeep.encode(this)).apply()
+}
+
+/** karga-dev #24: what was kept for [chat], taken out once. Null when nothing was. */
+internal fun android.content.SharedPreferences.takeWaiting(chat: String): List<WaitingMessage>? =
+    getString(waitingKey(chat), null)?.let { WaitingKeep.decode(it) }?.also { edit().remove(waitingKey(chat)).apply() }
 
 /** The reason a refused attachment shows on its tile (F19.06). Copy pending Figma; a decision to confirm. */
 internal const val ATTACH_FAILED_REASON = "Could not attach. Try again."
@@ -1095,8 +1160,7 @@ internal open class TypedChatController(
                     mutableState.value = live.givenBack(head.copy(staged = attached), note = com.karga.android.ui.karga.chat.KargaChatCopy.ATTACH_FAILED_NOTE)
                     continue
                 }
-                mutableState.value = live.copy(draft = head.text, draftSource = head.source, staged = attached, waiting = live.waiting.drop(1))
-                sendNow(mutableState.value)
+                sendNow(live.copy(draft = head.text, draftSource = head.source, staged = attached, waiting = live.waiting.drop(1)), composer = live)
                 return
             }
         } finally {
@@ -1134,6 +1198,24 @@ internal open class TypedChatController(
         val message = current.waiting.getOrNull(index) ?: return
         val rest = current.copy(waiting = current.waiting.filterIndexed { i, _ -> i != index })
         mutableState.value = rest.givenBack(message)
+    }
+
+    /**
+     * karga-dev #24: what waited in this chat when it was last shown comes back. A message without pictures returns to
+     * the line, and goes when nothing runs; one with pictures goes back to the composer, its pictures marked, since
+     * their bytes are gone.
+     */
+    fun restore(messages: List<WaitingMessage>) {
+        if (messages.isEmpty()) return
+        val current = mutableState.value
+        val (plain, withPictures) = messages.partition { it.staged.isEmpty() }
+        val back = withPictures.map { message -> message.copy(staged = message.staged.map { it.copy(id = ++attachmentSeq) }) }
+        mutableState.value = current.copy(
+            waiting = current.waiting + plain,
+            draft = (back.map { it.text } + listOfNotNull(current.draft.takeIf { it.isNotBlank() })).joinToString("\n\n"),
+            staged = back.flatMap { it.staged } + current.staged,
+        )
+        scope.launch { release() }
     }
 
     /** karga-dev #24, #21: Stop stops everything: what waited goes back to the composer, and nothing is sent. */
@@ -1236,8 +1318,12 @@ internal open class TypedChatController(
         sendNow(mutableState.value)
     }
 
-    /** The draft goes now, as a turn of its own (karga-dev #24, #21: the one road every message takes, a waiting one too). */
-    private fun sendNow(before: TypedChatState) {
+    /**
+     * The draft goes now, as a turn of its own (karga-dev #24, #21: the one road every message takes, a waiting one too).
+     * [composer] is the composer as the person has it when a message that waited goes from the line: what is typed
+     * there, and what is staged with it, stays.
+     */
+    private fun sendNow(before: TypedChatState, composer: TypedChatState? = null) {
         // karga-dev #21: a picture that stayed on the phone goes to the server first, for this message alone
         val held = before.staged.filter { it.held != null }
         if (held.isNotEmpty()) {
@@ -1266,10 +1352,13 @@ internal open class TypedChatController(
             val attachment = staged.attachment
             attachment.takeIf { it.kind == KargaAttachKind.Image }?.preview?.let { SentPicture(attachment.name, attachment.size, it) }
         }
-        mutableState.value = begun.copy(
+        val sent = begun.copy(
             staged = emptyList(),
             turns = begun.turns.dropLast(1) + begun.turns.last().copy(attachments = ready.map { it.attachment }),
         )
+        mutableState.value = composer?.let {
+            sent.copy(draft = it.draft, draftSource = it.draftSource, staged = it.staged, composerNote = it.composerNote)
+        } ?: sent
         // a new message ends the listening for the previous turn, so its late review summary is not shown here
         stream(composedPrompt(before), request, pictures)
     }

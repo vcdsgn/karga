@@ -83,6 +83,8 @@ internal object KargaChatCopy {
     const val ATTACH_FAILED_NOTE = "A picture could not be attached. The message is back in the composer."
     /** karga-dev #21: after the chip's cross, when all went well. */
     const val ATTACH_REMOVED = "Removed here and on the server."
+    /** karga-dev #24: on a picture that waited while the app was not showing the chat; its bytes are gone. */
+    const val ATTACH_AGAIN = "This picture was not sent. Attach it again, or remove it."
     /** karga-dev #21: after the chip's cross, when the server could not be told. */
     const val ATTACH_STILL_ON_SERVER = "Removed here. The server still holds that picture, so it goes with the next message."
     const val MENU = "Menu"

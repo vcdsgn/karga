@@ -3,6 +3,7 @@ package com.karga.android.ui.chat
 import com.karga.android.net.SentPicture
 import com.karga.android.ui.karga.chat.KargaAttachKind
 import com.karga.android.ui.karga.chat.KargaAttachState
+import com.karga.android.ui.karga.chat.KargaAttachment
 import com.karga.android.ui.karga.chat.KargaChatCopy
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
@@ -214,6 +215,52 @@ class TypedChatWaitingTest {
         val tile = controller.state.value.staged.single()
         assertTrue(tile.attachment.state is KargaAttachState.Failed)
         assertEquals(KargaChatCopy.ATTACH_FAILED_NOTE, controller.state.value.composerNote)
+    }
+
+    @Test
+    fun `what waited in a chat comes back to the line, and goes when nothing runs`() = runTest {
+        val port = Port()
+        val controller = TypedChatController(port, backgroundScope, previewDispatcher = Dispatchers.Unconfined)
+
+        controller.restore(listOf(WaitingMessage("second"), WaitingMessage("third")))
+        runCurrent()
+
+        assertEquals("the first goes now", listOf("second"), port.sent)
+        assertEquals("the next waits for that turn to end", listOf("third"), controller.state.value.waiting.map { it.text })
+    }
+
+    @Test
+    fun `a message that waited with a picture comes back to the composer, the picture marked`() = runTest {
+        val port = Port()
+        val controller = TypedChatController(port, backgroundScope, previewDispatcher = Dispatchers.Unconfined)
+        val kept = listOf(WaitingMessage("see this", staged = listOf(StagedAttachment(7, KargaAttachment("shot.png", "1 KB", KargaAttachKind.Image, KargaAttachState.Ready), ref = null))))
+        val marked = WaitingKeep.decode(WaitingKeep.encode(kept)).single()
+
+        controller.restore(listOf(marked, WaitingMessage("and this")))
+        runCurrent()
+
+        assertEquals(listOf("and this"), port.sent)
+        assertEquals("see this", controller.state.value.draft)
+        val tile = controller.state.value.staged.single()
+        assertEquals("shot.png", tile.attachment.name)
+        assertEquals(KargaAttachState.Failed(KargaChatCopy.ATTACH_AGAIN), tile.attachment.state)
+        assertEquals("nothing is attached behind the person's back", emptyList<String>(), port.attached)
+    }
+
+    @Test
+    fun `what is being typed when a waiting message goes stays in the composer`() = runTest {
+        val port = Port()
+        val controller = controller(port)
+        controller.edit("second")
+        controller.send()
+        runCurrent()
+        controller.edit("I am still typing this")
+
+        port.finish.complete(Unit)
+        runCurrent()
+
+        assertEquals(listOf("look at the server", "second"), port.sent)
+        assertEquals("the person's own words are not sent and not lost", "I am still typing this", controller.state.value.draft)
     }
 
     @Test

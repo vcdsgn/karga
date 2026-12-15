@@ -34,6 +34,8 @@ import com.karga.android.domain.MediaDelivery
 import com.karga.android.domain.SlashCommands
 import com.karga.android.ui.karga.demo.DemoChat
 import com.karga.android.ui.chat.ATTACH_FAILED_REASON
+import com.karga.android.ui.chat.keepWaiting
+import com.karga.android.ui.chat.takeWaiting
 import com.karga.android.ui.chat.ConnectionNote
 import com.karga.android.ui.chat.ContextCompressed
 import com.karga.android.ui.chat.ContextUsage
@@ -371,6 +373,17 @@ internal fun KargaChatStage(
     LaunchedEffect(openId) { runner.forgetGoal() }
     LaunchedEffect(openId, connection) {
         if (connection == ConnectionNote.Online) runner.hydrate()
+    }
+    // karga-dev #24: what waits is kept for the chat it was typed in, so that it is there again when the chat is reopened
+    // or the app runs again: without pictures it returns to the line, with them to the composer, the pictures marked.
+    LaunchedEffect(openId, state.waiting) {
+        val id = openId ?: return@LaunchedEffect
+        state.waiting.keepWaiting(prefs, id)
+    }
+    LaunchedEffect(openId, state.loadingChat) {
+        val id = openId ?: return@LaunchedEffect
+        if (state.loadingChat) return@LaunchedEffect
+        prefs.takeWaiting(id)?.let { karga.chat.restore(it) }
     }
     // Flow 36: a picture tapped in a reply opens in the viewer, a dialog over everything; Back returns to this chat
     // where it was

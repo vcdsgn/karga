@@ -281,10 +281,13 @@ internal class GatewayChatPort(
             suspend fun submit(id: String) {
                 submitting = text
                 val result = try {
+                    restage(client, id)
                     client.promptSubmit(id, text)
                 } finally {
                     submitting = null
                 }
+                // the prompt took every picture this phone had staged
+                stagedPictures.clear()
                 // M2.0: what the server did with the prompt says whose the turn that starts next is. Only while no
                 // start came before the answer: a start that beat the ack was decided by the rows (beginTurn), and the
                 // flag must not stay for another device's later turn
@@ -380,6 +383,12 @@ internal class GatewayChatPort(
 
     /** An own prompt the server steered into the running turn: that turn's end ends the phone's send too. */
     private var ownFollowsRunning = false
+
+    /** karga-dev #21: a picture this phone staged on the server: on which session, with the bytes to stage it again. */
+    private data class StagedPicture(val session: String, val name: String, val bytes: ByteArray)
+
+    /** The pictures staged so far, by the server's path: they go with the next prompt, or are taken off by the chip's cross. */
+    private val stagedPictures = LinkedHashMap<String, StagedPicture>()
 
     /** Whether the turn that ended last was the phone's own, so what follows a reply reaches the right screen. */
     private var lastTurnOwn = true
@@ -1274,6 +1283,19 @@ internal class GatewayChatPort(
     }
 
     /** A Hermes setting, read only (Settings, F24). Null when it cannot be read. */
+    /**
+     * karga-dev #21: pictures staged on another session are attached to this one before the prompt goes. The server
+     * restarted since they were staged, or the chat was opened again: what the old session held is gone.
+     */
+    private suspend fun restage(client: GatewayClient, sessionId: String) {
+        val stale = stagedPictures.filterValues { it.session != sessionId }
+        for ((old, picture) in stale) {
+            val again = client.imageAttachBytes(sessionId, picture.bytes, picture.name)
+            stagedPictures.remove(old)
+            again.path?.let { stagedPictures[it] = picture.copy(session = sessionId) }
+        }
+    }
+
     /** Stages a file or photo for the next prompt in this chat (F19). An image has no text reference; a file has one. */
     override suspend fun attach(name: String, mime: String, bytes: ByteArray): AttachedRef? {
         val client = awaitOnline() ?: return null
@@ -1282,7 +1304,11 @@ internal class GatewayChatPort(
                 if (mime.startsWith("image/")) {
                     // karga-dev #21: the server's place for the picture is kept, so the chip's cross can take it off again
                     val result = client.imageAttachBytes(sessionId, bytes, name)
-                    if (result.attached) AttachedRef(null, result.path) else null
+                    if (result.attached) {
+                        // karga-dev #21: remembered with its session, so it can be attached again if the prompt goes to another one
+                        result.path?.let { stagedPictures[it] = StagedPicture(sessionId, name, bytes) }
+                        AttachedRef(null, result.path)
+                    } else null
                 } else {
                     val result = client.fileAttach(sessionId, bytes, name, mime)
                     if (result.attached) AttachedRef(result.refText) else null
@@ -1308,7 +1334,9 @@ internal class GatewayChatPort(
                     put("session_id", sessionId)
                     put("path", path)
                 })
+                Unit
             }
+            stagedPictures.remove(path)
             true
         } catch (cancelled: CancellationException) {
             throw cancelled
