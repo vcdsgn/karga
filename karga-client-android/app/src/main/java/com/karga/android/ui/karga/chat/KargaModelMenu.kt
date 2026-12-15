@@ -41,16 +41,23 @@ internal object KargaModelMenu {
     const val RECENT_COUNT = 3
     private const val RECENT_KEY = "recent_models"
 
-    /** The recent models kept on this phone, newest first. */
-    fun recents(prefs: android.content.SharedPreferences): List<KargaRecentModel> =
-        prefs.getString(RECENT_KEY, null).orEmpty().lines().mapNotNull { line ->
+    /**
+     * The recent models kept on this phone for one bot, newest first (karga-dev #27). A model used with a bot is
+     * offered again to that bot alone: a bot's providers are its own (A12), and another bot's model may be among
+     * none of them, so a pick of it there would only be refused. [bot] null is the default bot, which keeps the list
+     * this phone had before bots.
+     */
+    fun recents(prefs: android.content.SharedPreferences, bot: String?): List<KargaRecentModel> =
+        prefs.getString(recentKey(bot), null).orEmpty().lines().mapNotNull { line ->
             val parts = line.split('\t')
             if (parts.size == 3 && parts.all { it.isNotBlank() }) KargaRecentModel(parts[1], parts[0], parts[2]) else null
         }
 
-    /** [model] moves to the front of the recents; the list keeps a few more than it shows. */
-    fun remember(prefs: android.content.SharedPreferences, model: KargaRecentModel) {
-        val next = listOf(model) + recents(prefs).filterNot { it.name == model.name && it.providerSlug == model.providerSlug }
-        prefs.edit().putString(RECENT_KEY, next.take(RECENT_COUNT + 1).joinToString("\n") { "${it.providerSlug}\t${it.name}\t${it.providerName}" }).apply()
+    /** [model] moves to the front of [bot]'s recents; the list keeps a few more than it shows. */
+    fun remember(prefs: android.content.SharedPreferences, bot: String?, model: KargaRecentModel) {
+        val next = listOf(model) + recents(prefs, bot).filterNot { it.name == model.name && it.providerSlug == model.providerSlug }
+        prefs.edit().putString(recentKey(bot), next.take(RECENT_COUNT + 1).joinToString("\n") { "${it.providerSlug}\t${it.name}\t${it.providerName}" }).apply()
     }
+
+    private fun recentKey(bot: String?): String = if (bot.isNullOrBlank()) RECENT_KEY else "$RECENT_KEY@$bot"
 }

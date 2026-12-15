@@ -62,6 +62,8 @@ internal fun KargaDefaultModelSheet(
     /** The default after a write, so Settings shows it at once. */
     onSaved: (model: String, effort: String?) -> Unit,
     onToast: (String?) -> Unit,
+    /** The bot whose default this is and whose recent models are offered: null is the default bot (A12, karga-dev #27). */
+    bot: String? = null,
 ) {
     if (!open) return
     val scope = rememberCoroutineScope()
@@ -86,7 +88,7 @@ internal fun KargaDefaultModelSheet(
     }
     val providerOf: (String) -> KargaRecentModel? = { name ->
         menu?.rows?.firstOrNull { it.model == name }?.let { KargaRecentModel(name, it.providerSlug, it.providerName) }
-            ?: KargaModelMenu.recents(prefs).firstOrNull { it.name == name }
+            ?: KargaModelMenu.recents(prefs, bot).firstOrNull { it.name == name }
     }
     fun write(target: KargaRecentModel, level: String?, confirm: Boolean, effortPick: Boolean = false) {
         if (saving != null && !confirm) return
@@ -119,7 +121,7 @@ internal fun KargaDefaultModelSheet(
         val models = menu?.providers.orEmpty().firstOrNull { it.slug == opened?.slug }?.models.orEmpty()
             .take(KargaModelMenu.MODELS_PER_PROVIDER).map { KargaModel(it, "") }
         val current = model?.takeIf { it.isNotBlank() }?.let { providerOf(it) ?: KargaRecentModel(it, "", "") }
-        val recents = KargaModelMenu.recents(prefs).filterNot { it.name == model }.take(KargaModelMenu.RECENT_COUNT)
+        val recents = KargaModelMenu.recents(prefs, bot).filterNot { it.name == model }.take(KargaModelMenu.RECENT_COUNT)
         KargaModelSheet(
             title = KargaModelCopy.DEFAULT_MODEL,
             reasoningSwitch = false,

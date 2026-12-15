@@ -111,7 +111,13 @@ class ModelSwitchFlowTest {
 
         override fun send(text: String) = emptyFlow<TypedChatUpdate>()
         override suspend fun chats() = emptyList<ChatSummary>()
-        override suspend fun defaultModel() = defaultModel
+        /** karga-dev #27: while set, a read of the default waits on it, as a slow server would. */
+        var modelGate: CompletableDeferred<Unit>? = null
+
+        override suspend fun defaultModel(): String {
+            modelGate?.await()
+            return defaultModel
+        }
 
         override suspend fun defaultReasoningEffort(): String {
             return defaultEffort
@@ -145,14 +151,14 @@ class ModelSwitchFlowTest {
         }
     }
 
-    private fun show(port: Port) {
+    private fun show(port: Port, bot: () -> String = { "karga" }) {
         val mic = object : VoiceCapture {
             override val frames = emptyFlow<VoiceCapture.Frame>()
             override fun start() = Unit
             override fun stop() = Unit
         }
         val live = KargaLiveChat(scope, SttController(mic, StubEngine(), scope, hasMicrophonePermission = { false }), { SttSettings() }, port)
-        compose.setContent { KargaChatRoute(live, dictationOn = false, serverHost = "studio", serverProfile = "karga") }
+        compose.setContent { KargaChatRoute(live, dictationOn = false, serverHost = "studio", serverProfile = bot()) }
     }
 
     private fun await(text: String) {
@@ -215,6 +221,32 @@ class ModelSwitchFlowTest {
         compose.waitUntil(5_000) { compose.onAllNodesWithText(guard).fetchSemanticsNodes().isEmpty() }
         assertEquals("glm-5.3", port.sessionModel)
         assertEquals(listOf("glm-4.6|false"), port.switches)
+    }
+
+    /** karga-dev #27 (A12): a bot's model is its own, so the top bar reads it for the bot on screen, on every switch. */
+    @Test
+    fun `the top bar names the model of the bot on screen, read again on every switch`() {
+        val port = Port()
+        val bot = androidx.compose.runtime.mutableStateOf("karga")
+        show(port) { bot.value }
+        await(topBarModelLabel(null, "glm-5.3", "medium"))
+
+        // ops runs another model, and its read is slow: the bar shows a placeholder meanwhile, never karga's model
+        port.defaultModel = "glm-4.6"
+        val gate = CompletableDeferred<Unit>()
+        port.modelGate = gate
+        bot.value = "ops"
+        compose.waitForIdle()
+        assertTrue("the bot before's model is not left on the bar", compose.onAllNodesWithText(topBarModelLabel(null, "glm-5.3", "medium")).fetchSemanticsNodes().isEmpty())
+        assertTrue("and not 'Not shared' before the read has answered", compose.onAllNodesWithText(com.karga.android.ui.karga.kit.KARGA_NOT_SHARED).fetchSemanticsNodes().isEmpty())
+        gate.complete(Unit)
+        await(topBarModelLabel(null, "glm-4.6", "medium"))
+
+        // back to karga: its model again, from a new read
+        port.defaultModel = "glm-5.3"
+        bot.value = "karga"
+        await(topBarModelLabel(null, "glm-5.3", "medium"))
+        compose.waitUntil(5_000) { compose.onAllNodesWithText(topBarModelLabel(null, "glm-4.6", "medium")).fetchSemanticsNodes().isEmpty() }
     }
 }
 

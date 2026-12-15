@@ -170,6 +170,8 @@ internal fun KargaChatStage(
     serverHost: String,
     /** The profile the chat's sessions bind to, named by the model sheet and its default dialog. */
     serverProfile: String,
+    /** The server's default bot (A2), to tell whether the bot on screen is it (karga-dev #27); null when the server named none. */
+    defaultBot: String? = null,
     /** Files Hermes sends (`MEDIA:` tags), delivered through the server's media relay. */
     media: MediaDelivery?,
     mediaScope: CoroutineScope,
@@ -308,16 +310,22 @@ internal fun KargaChatStage(
         followReasoning(server)
     }
     LaunchedEffect(state.busy) { if (!state.busy) usage = karga.chat.contextUsage() }
-    // the model Hermes is set to use: the top bar's title before a reply reports its own; re-read when the connection is back
+    // the model Hermes is set to use: the top bar's title before a reply reports its own. A bot's model is that bot's own
+    // (A12, karga-dev #27), so it is read for the bot on screen: when the connection is back, and again on every switch.
     var configuredModel by remember { mutableStateOf<String?>(null) }
-    // the top bar's name waits on a placeholder until the first read has answered (or failed): never "Not shared" first
+    // the bot whose model was read; the top bar's name waits on a placeholder until the read for the bot on screen has
+    // answered (or failed): never "Not shared" first, and never the model of the bot that was on screen before
+    var modelReadFor by remember { mutableStateOf<String?>(null) }
     var modelRead by remember { mutableStateOf(false) }
-    LaunchedEffect(connection) {
+    LaunchedEffect(connection, serverProfile) {
         if (connection == ConnectionNote.Online) {
-            karga.chat.defaultModel()?.let { configuredModel = it }
+            configuredModel = karga.chat.defaultModel()
+            modelReadFor = serverProfile
             modelRead = true
         }
     }
+    val botModel = configuredModel.takeIf { modelReadFor == serverProfile }
+    val botModelRead = modelRead && modelReadFor == serverProfile
     // slash commands (F20): Hermes' catalog says which a chat may run; the palette's rows are its completions for the draft
     val catalog = remember { mutableStateOf<KargaSlashCatalog?>(null) }
     var commands by remember { mutableStateOf<List<KargaCommand>>(emptyList()) }
@@ -390,8 +398,8 @@ internal fun KargaChatStage(
     val viewer = com.karga.android.ui.karga.chat.rememberKargaViewer()
     KargaChatScreen(
         state = if (showReasoning) state else state.copy(turns = state.turns.map { it.copy(reasoning = null) }),
-        model = topBarModelLabel(chatModel ?: usage?.model, configuredModel, effort.wire)
-            .takeUnless { it == com.karga.android.ui.karga.kit.KARGA_NOT_SHARED && !modelRead }.orEmpty(),
+        model = topBarModelLabel(chatModel ?: usage?.model, botModel, effort.wire)
+            .takeUnless { it == com.karga.android.ui.karga.kit.KARGA_NOT_SHARED && !botModelRead }.orEmpty(),
         subtitle = statusLabel ?: topBarStatusLabel(connection),
         // K58: "Demo" is not a connection, so its dot is neutral rather than the online green
         statusDot = if (demo == null && !neutralDot) null else com.karga.android.theme.KargaTokenColors.iconSecondary,
@@ -526,7 +534,9 @@ internal fun KargaChatStage(
         chatModel = chatModel,
         onChatModel = { chatModel = it },
         usage = usage,
-        configuredModel = configuredModel,
+        configuredModel = botModel,
+        // karga-dev #27: a bot's recent models are its own; the default bot keeps the list this phone had
+        recentsBot = serverProfile.takeUnless { it == (defaultBot ?: serverProfile) },
         effort = effort,
         showReasoning = showReasoning,
         onToggleReasoning = toggleReasoning,
@@ -560,6 +570,8 @@ private fun KargaModelSheetHost(
     usage: ContextUsage?,
     /** The model Hermes is set to use. */
     configuredModel: String?,
+    /** The bot whose recent models the sheet offers: null is the default bot (karga-dev #27). */
+    recentsBot: String?,
     /** The chat's reasoning level as the stage holds it (K74): the sheet shows it, a pick goes through it. */
     effort: KargaEffortState,
     /** The reasoning switch as the stage holds it: this phone's intent, which the server confirms. */
@@ -591,8 +603,8 @@ private fun KargaModelSheetHost(
                         is ModelSwitch.Switched -> {
                             onChatModel(result.model)
                             // the model left behind is one tap away too
-                            leaving?.let { name -> KargaModelMenu.recents(prefs).firstOrNull { it.name == name }?.let { KargaModelMenu.remember(prefs, it) } }
-                            KargaModelMenu.remember(prefs, KargaRecentModel(result.model, pick.slug, pick.providerName))
+                            leaving?.let { name -> KargaModelMenu.recents(prefs, recentsBot).firstOrNull { it.name == name }?.let { KargaModelMenu.remember(prefs, recentsBot, it) } }
+                            KargaModelMenu.remember(prefs, recentsBot, KargaRecentModel(result.model, pick.slug, pick.providerName))
                             // open, the check moving is the confirmation (V, 2026-11-26); closed mid-switch, or held
                             // until the running reply ends, it needs a word
                             when {
@@ -632,10 +644,10 @@ private fun KargaModelSheetHost(
             val inUseSlug = menu?.rows?.firstOrNull { it.model == inUse }?.providerSlug ?: menu?.provider.orEmpty()
             val inUseProvider = menu?.rows?.firstOrNull { it.model == inUse }?.providerName ?: providers.firstOrNull { it.slug == inUseSlug }?.name
             var recentsVersion by remember { mutableStateOf(0) }
-            val recents = remember(recentsVersion, inUse) { KargaModelMenu.recents(prefs).filterNot { it.name == inUse }.take(KargaModelMenu.RECENT_COUNT) }
+            val recents = remember(recentsVersion, inUse) { KargaModelMenu.recents(prefs, recentsBot).filterNot { it.name == inUse }.take(KargaModelMenu.RECENT_COUNT) }
             // this chat's model is known before the list arrives (the top bar names it), so the quick list never waits;
             // its provider's name comes from the list, or from this phone's recents until the list is in
-            val storedRecents = remember(recentsVersion) { KargaModelMenu.recents(prefs) }
+            val storedRecents = remember(recentsVersion) { KargaModelMenu.recents(prefs, recentsBot) }
             val current = inUse?.takeIf { it.isNotBlank() }?.let { name ->
                 val known = storedRecents.firstOrNull { it.name == name }
                 KargaRecentModel(name, inUseSlug.ifBlank { known?.providerSlug.orEmpty() }, inUseProvider ?: known?.providerName.orEmpty())

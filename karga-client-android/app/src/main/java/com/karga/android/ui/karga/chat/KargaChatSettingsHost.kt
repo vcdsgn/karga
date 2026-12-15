@@ -94,6 +94,8 @@ internal fun KargaChatSettingsHost(
     /** F24.02 (A8): the number of bots, and Settings › Bots; null hides the row (the demo has no Settings). */
     botsCount: Int? = null,
     onBots: () -> Unit = {},
+    /** karga-dev #27: the bot whose recent models the Default model sheet offers; null is the default bot. */
+    recentBot: String? = null,
 ) {
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
@@ -207,6 +209,7 @@ internal fun KargaChatSettingsHost(
         onOpen = { defaultModelSheet = it },
         onSaved = { model, effort -> defaultModelLine = defaultModelLine(model, effort) },
         onToast = onToast,
+        bot = recentBot,
     )
     if (approvalSheet) {
         BackHandler(onBack = { approvalSheet = false })

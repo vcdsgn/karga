@@ -152,6 +152,7 @@ internal fun KargaChatRoute(
             dictationOn = dictationOn,
             serverHost = serverHost,
             serverProfile = botsUi?.active ?: serverProfile,
+            defaultBot = botsUi?.defaultName,
             media = media,
             mediaScope = mediaScope,
             openId = openId,
@@ -221,6 +222,8 @@ internal fun KargaChatRoute(
             onToast = { toast = it },
             botsCount = botsUi?.all?.size,
             onBots = { botsPage = true },
+            // karga-dev #27: the recent models are the bot on screen's own; the default bot keeps the list it had
+            recentBot = botsUi?.let { ui -> ui.active.takeUnless { it == ui.defaultName } },
         )
         KargaBotsHost(
             bots = bots,
