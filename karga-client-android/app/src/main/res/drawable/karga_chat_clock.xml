@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Karga 14 dp clock (a message that waits, F44.01; the library's Icon / clock) from Figma. White by default; screens tint it with a KargaTokenColors role. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="14dp"
+    android:height="14dp"
+    android:viewportWidth="14"
+    android:viewportHeight="14">
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M12.3229 7C12.3229 4.06023 9.93977 1.67708 7 1.67708C4.06023 1.67708 1.67708 4.06023 1.67708 7C1.67708 9.93977 4.06023 12.3229 7 12.3229C9.93977 12.3229 12.3229 9.93977 12.3229 7ZM13.3438 7C13.3438 10.5036 10.5036 13.3438 7 13.3438C3.49644 13.3438 0.65625 10.5036 0.65625 7C0.65625 3.49644 3.49644 0.65625 7 0.65625C10.5036 0.65625 13.3438 3.49644 13.3438 7Z" />
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M6.48958 3.5C6.48958 3.2181 6.7181 2.98958 7 2.98958C7.2819 2.98958 7.51042 3.2181 7.51042 3.5V6.68441L9.56177 7.71037C9.81374 7.83651 9.91566 8.14304 9.78963 8.3951C9.66349 8.64707 9.35696 8.74899 9.1049 8.62297L6.77157 7.4563C6.59878 7.3698 6.48958 7.19325 6.48958 7V3.5Z" />
+</vector>

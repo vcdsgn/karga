@@ -76,7 +76,7 @@ class ChatStatesTest {
     fun `F06 03 thinking state`() {
         screen(TypedChatState(turns = listOf(TypedChatTurn(question, status = TypedChatTurn.Status.Sending))), dictationOn = true)
         compose.onNodeWithContentDescription("Thinking").assertIsDisplayed()
-        compose.onNodeWithText("Steer or queue a message").assertIsDisplayed()
+        compose.onNodeWithText(KargaChatCopy.QUEUE_A_MESSAGE).assertIsDisplayed()
         compose.onNodeWithContentDescription("Stop").assertIsDisplayed()
         compose.onNodeWithContentDescription("Copy").assertDoesNotExist()
         save("F06.03-chat-thinking")

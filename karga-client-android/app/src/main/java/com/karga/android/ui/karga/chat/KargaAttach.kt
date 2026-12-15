@@ -95,7 +95,8 @@ fun KargaAttachmentStrip(attachment: KargaAttachment, onRemove: () -> Unit, modi
         AttachmentTile(attachment)
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             BasicText(attachment.name, style = KargaTokenType.captionStrong.copy(color = KargaTokenColors.textPrimary), maxLines = 1, overflow = TextOverflow.Ellipsis)
-            BasicText(statusLine(attachment), style = KargaTokenType.caption.copy(color = statusColor(attachment.state)), maxLines = 1)
+            // karga-dev #24 (Flow 44, W8, F44.08): a failed line has a second line to wrap to, so the whole sentence shows
+            BasicText(statusLine(attachment), style = KargaTokenType.caption.copy(color = statusColor(attachment.state)), maxLines = 2, overflow = TextOverflow.Ellipsis)
         }
         Box(
             Modifier

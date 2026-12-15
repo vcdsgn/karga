@@ -1,8 +1,11 @@
 package com.karga.android.ui.karga.chat
 
 import androidx.compose.ui.platform.testTag
+import com.karga.android.ui.karga.kit.kargaPress
 import com.karga.android.ui.karga.kit.kargaRiseIn
 import com.karga.android.ui.karga.kit.kargaPopIn
+import androidx.compose.foundation.LocalIndication
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -73,10 +76,14 @@ data class KargaSuggestion(val title: String, val detail: String)
 internal object KargaChatCopy {
     const val EMPTY_HEADLINE = "What should Hermes do?"
     const val ASK = "Ask anything"
-    /** karga-dev #24: under a message typed while the bot waits on the person. It is not sent until the bot can take it again. */
-    const val STEER_WAITING = "Sends when the bot can take it"
-    /** karga-dev #21: the cross on a waiting message's bubble. */
-    const val TAKE_BACK = "Take the message back"
+    /** karga-dev #24 (Flow 44, W1): under a message typed while a reply runs. It waits on the phone and goes as the next turn. */
+    const val QUEUED_LINE = "Queued · sends after this reply"
+    /** karga-dev #24 (Flow 44, W1): the Edit button under a waiting message moves it back to the composer. */
+    const val EDIT_QUEUED = "Edit"
+    /** TalkBack's name for that button. */
+    const val EDIT_QUEUED_MESSAGE = "Edit queued message"
+    /** karga-dev #24 (Flow 44, W2): the busy composer's hint. Only a queued message can be typed during a reply. */
+    const val QUEUE_A_MESSAGE = "Queue a message"
     /** karga-dev #21: above the composer, when a file is still going up as Send is pressed. */
     const val STILL_UPLOADING = "A file is still uploading. It goes with this message: send again in a moment."
     /** karga-dev #21: a picture could not be attached as its message was about to go; the message is back in the composer. */
@@ -288,7 +295,8 @@ fun KargaChatEmpty(modifier: Modifier = Modifier, greeting: String = rememberKar
  * - idle, empty, dictation on (F06.01): the white mic is the primary action;
  * - idle, typed (F05.04, F06.02): the field grows and the toolbar sits below the text,
  *   with send as the white action (and the plain mic when dictation is on);
- * - busy (F06.03–F06.05): "Steer or queue a message", plain mic, and the white Stop when empty;
+ * - busy (F06.03–F06.05): "Queue a message" (Flow 44, W2, over F06.03's "Steer or queue a message": the build only
+ *   queues), plain mic, and the white Stop when empty;
  * - idle, empty, dictation off (F05.03): one row, the send arrow.
  */
 @Composable
@@ -314,7 +322,7 @@ fun KargaComposer(
     val metrics = rememberKargaMetrics()
     val density = LocalDensity.current
     val typed = value.isNotBlank()
-    val placeholder = if (busy) "Steer or queue a message" else KargaChatCopy.ASK
+    val placeholder = if (busy) KargaChatCopy.QUEUE_A_MESSAGE else KargaChatCopy.ASK
     // F05.04 / F06.02: text on top, toolbar below. F14.01 / F14.05: a busy turn with a mode chip (or typed text)
     // uses the same stacked toolbar, with the chip and send; the stop control stays for an empty busy draft.
     val stacked = (typed && !busy) || (busy && (typed || busyMode != null)) || attachment != null
@@ -453,8 +461,9 @@ fun KargaComposer(
 /**
  * A user turn: right-aligned bubble, at most 300 dp wide (Figma `Message / User`). A dictated turn
  * shows its [provenance] under the bubble, e.g. "Dictated · refined", so cleanup is never invisible.
- * A message that [waits] for its turn (karga-dev #24, #21) is drawn paler, with a line that says it is not sent
- * yet, and a cross that takes it back to the composer ([onTakeBack]).
+ * A message that [waits] for its turn (karga-dev #24, #21; Flow 44, W1) is drawn at 45 % of its fill, with one line
+ * under it, flush right as the bubble is: the clock and "Queued · sends after this reply", then the Edit button,
+ * which moves the message back to the composer ([onEdit]; where nothing can be edited, there is no button).
  */
 @Composable
 fun KargaUserMessage(
@@ -462,7 +471,7 @@ fun KargaUserMessage(
     modifier: Modifier = Modifier,
     provenance: String? = null,
     waits: Boolean = false,
-    onTakeBack: (() -> Unit)? = null,
+    onEdit: (() -> Unit)? = null,
 ) {
     Column(modifier.fillMaxWidth(), horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(6.dp)) {
         // the message as typed, its addresses tappable, and selectable like a reply
@@ -481,25 +490,30 @@ fun KargaUserMessage(
             )
         }
         if (waits) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                onTakeBack?.let { takeBack ->
-                    // the chip's own cross: the same icon, the same touch target (KargaAttachmentStrip)
-                    Box(
+            // the row ends with the bubble's edge, so the Edit button's right edge lines up with it (F44.01)
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Image(painterResource(R.drawable.karga_chat_clock), null, Modifier.size(14.dp), colorFilter = ColorFilter.tint(KargaTokenColors.iconSecondary))
+                    BasicText(KargaChatCopy.QUEUED_LINE, style = KargaTokenType.caption.copy(color = KargaTokenColors.textSecondary))
+                }
+                onEdit?.let { edit ->
+                    // the target is 48 high and reaches 8 dp past the glyph on its left, and nowhere else
+                    val press = remember { MutableInteractionSource() }
+                    Row(
                         Modifier
-                            .size(48.dp)
-                            .clickable(role = Role.Button, onClick = takeBack)
-                            .semantics { contentDescription = KargaChatCopy.TAKE_BACK },
-                        contentAlignment = Alignment.Center,
+                            .height(48.dp)
+                            .kargaPress(press)
+                            .clip(KargaShapes.pill)
+                            .clickable(interactionSource = press, indication = LocalIndication.current, role = Role.Button, onClick = edit)
+                            .padding(start = 8.dp)
+                            .semantics { contentDescription = KargaChatCopy.EDIT_QUEUED_MESSAGE },
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
-                        Image(
-                            painterResource(R.drawable.karga_icon_x),
-                            null,
-                            Modifier.size(16.dp),
-                            colorFilter = ColorFilter.tint(KargaTokenColors.textSecondary),
-                        )
+                        Image(painterResource(R.drawable.karga_chat_pencil), null, Modifier.size(14.dp), colorFilter = ColorFilter.tint(KargaTokenColors.textPrimary))
+                        BasicText(KargaChatCopy.EDIT_QUEUED, style = KargaTokenType.captionStrong.copy(color = KargaTokenColors.textPrimary))
                     }
                 }
-                BasicText(KargaChatCopy.STEER_WAITING, style = KargaTokenType.caption.copy(color = KargaTokenColors.textSecondary))
             }
         }
         provenance?.let { label ->

@@ -154,7 +154,7 @@ class DictationStatesTest {
         compose.onNodeWithText(refinedText).assertIsDisplayed()
         compose.onNodeWithText(KargaChatCopy.DICTATED_REFINED).assertIsDisplayed()
         compose.onNodeWithContentDescription("Thinking").assertIsDisplayed()
-        compose.onNodeWithText("Steer or queue a message").assertIsDisplayed()
+        compose.onNodeWithText(KargaChatCopy.QUEUE_A_MESSAGE).assertIsDisplayed()
         compose.onNodeWithContentDescription("Stop").assertIsDisplayed()
         assertEquals(0, countText(KargaChatCopy.REFINED))
         save("F07.06-sent")

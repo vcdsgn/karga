@@ -14,6 +14,7 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -740,7 +741,7 @@ internal data class TypedChatState(
     val loadingChat: Boolean = false,
     /** The turn that is running right now, by its server id (M2.0): another device's, or this phone's once the port said it started. Null for the phone's own turn as it was before M2.0 (the last turn). */
     val runningTurnId: String? = null,
-    /** karga-dev #21: one sentence above the composer about the draft; it goes when the draft changes or a message leaves. */
+    /** karga-dev #21, #24: one sentence above the composer about the draft; it goes when the draft changes or a message leaves, and by itself after [TRANSIENT_LINE_MS] (Flow 44, W6). */
     val composerNote: String? = null,
     /** karga-dev #24, #21: messages typed while a reply ran or another waited, oldest first. Each goes as the next turn when nothing runs. */
     val waiting: List<WaitingMessage> = emptyList(),
@@ -1010,6 +1011,8 @@ internal open class TypedChatController(
     private var active: Job? = null
     private var attachmentSeq = 0
     private var generation = 0L
+    /** The timer of the composer's line (Flow 44, W6): replaced whenever a new line comes, a no-op once the line is gone. */
+    private var noteTimer: Job? = null
 
     /** When the newest turn was begun ([System.nanoTime]), so a resync asked before it cannot end it. */
     private var turnBegunAt = Long.MIN_VALUE
@@ -1127,6 +1130,19 @@ internal open class TypedChatController(
         mutableState.value = mutableState.value.withDraft(value).copy(composerNote = null)
     }
 
+    /**
+     * karga-dev #24 (Flow 44, W6): a line about the composer goes by itself after 4 s, as a toast does, unless the next
+     * edit or send takes it sooner: both clear the line, and a timer that finds another line there, or none, does nothing.
+     */
+    private fun noteShown() {
+        noteTimer?.cancel()
+        val text = mutableState.value.composerNote ?: return
+        noteTimer = scope.launch {
+            delay(TRANSIENT_LINE_MS)
+            if (mutableState.value.composerNote == text) mutableState.value = mutableState.value.copy(composerNote = null)
+        }
+    }
+
     private var releasing = false
 
     /**
@@ -1158,6 +1174,7 @@ internal open class TypedChatController(
                 }
                 if (attached.any { it.attachment.state is KargaAttachState.Failed }) {
                     mutableState.value = live.givenBack(head.copy(staged = attached), note = com.karga.android.ui.karga.chat.KargaChatCopy.ATTACH_FAILED_NOTE)
+                    noteShown()
                     continue
                 }
                 sendNow(live.copy(draft = head.text, draftSource = head.source, staged = attached, waiting = live.waiting.drop(1)), composer = live)
@@ -1192,7 +1209,7 @@ internal open class TypedChatController(
         }
     }
 
-    /** karga-dev #24, #21: the cross on a waiting message: it goes back to the composer, its text before what is typed now. */
+    /** karga-dev #24, #21: Edit on a waiting message (F44.06): it goes back to the composer, its text before what is typed now. */
     fun takeBack(index: Int) {
         val current = mutableState.value
         val message = current.waiting.getOrNull(index) ?: return
@@ -1305,6 +1322,7 @@ internal open class TypedChatController(
             // karga-dev #21: a file still going up belongs to this message: nothing leaves before it is ready
             if (before.staged.any { it.attachment.state is KargaAttachState.Uploading }) {
                 mutableState.value = before.copy(composerNote = com.karga.android.ui.karga.chat.KargaChatCopy.STILL_UPLOADING)
+                noteShown()
                 return
             }
             // karga-dev #24, #21: a message typed while a reply runs, or behind one that waits, waits as the next message,
@@ -1332,8 +1350,10 @@ internal open class TypedChatController(
                 val live = mutableState.value
                 val up = live.copy(staged = live.staged.map { item -> attached.firstOrNull { it.id == item.id } ?: item })
                 when {
-                    attached.any { it.attachment.state is KargaAttachState.Failed } ->
+                    attached.any { it.attachment.state is KargaAttachState.Failed } -> {
                         mutableState.value = up.copy(composerNote = com.karga.android.ui.karga.chat.KargaChatCopy.ATTACH_FAILED_NOTE)
+                        noteShown()
+                    }
                     // a reply began meanwhile: nothing starts now, and the pictures come off the server again, so that reply cannot take them
                     live.busy -> {
                         takeOff(attached)
@@ -1753,6 +1773,7 @@ internal open class TypedChatController(
             mutableState.value = mutableState.value.copy(
                 composerNote = if (off) com.karga.android.ui.karga.chat.KargaChatCopy.ATTACH_REMOVED else com.karga.android.ui.karga.chat.KargaChatCopy.ATTACH_STILL_ON_SERVER,
             )
+            noteShown()
         }
     }
 

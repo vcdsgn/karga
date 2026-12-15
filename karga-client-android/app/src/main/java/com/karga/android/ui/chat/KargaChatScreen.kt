@@ -212,8 +212,8 @@ internal fun KargaChatScreen(
     onAttachFiles: () -> Unit = {},
     /** Removes a staged attachment from the draft (F19.04). */
     onAttachmentRemove: (Int) -> Unit = {},
-    /** karga-dev #24, #21: the cross on a waiting message puts it back in the composer. */
-    onTakeBack: (Int) -> Unit = {},
+    /** karga-dev #24, #21 (F44.06): Edit on a waiting message puts it back in the composer, its pictures to the strip. */
+    onEditQueued: (Int) -> Unit = {},
     /** The connection as the chat shows it (todo #134): a notice above the composer while it is not online. */
     connection: ConnectionNote = ConnectionNote.Online,
     /** The context banner text when the chat is near its limit (F21, DG6 section 28); null hides it. */
@@ -289,10 +289,8 @@ internal fun KargaChatScreen(
                         // F05.04 / F06.02: the starters are replaced by the typed draft
                         KargaChatEmpty(greeting = greeting)
                     }
-                    // a command's answer on a chat without turns (F20) is shown where the transcript shows it, under the chat
-                    if (localNotice != null) {
-                        KargaLocalNotice(localNotice, localNoticeDetail, Modifier.padding(horizontal = metrics.gutter(16.dp)))
-                    }
+                    // a command's answer on a chat without turns (F20), or a line about the composer, is shown where the transcript shows it
+                    KargaUnderLastTurn(localNotice, localNoticeDetail, state.composerNote, Modifier.padding(horizontal = metrics.gutter(16.dp)))
                 }
             } else {
                 // the stored session files are claimed under; looked up again as the chat moves on
@@ -308,8 +306,8 @@ internal fun KargaChatScreen(
                     verticalArrangement = Arrangement.spacedBy(14.dp, Alignment.Bottom),
                 ) {
                     // newest-at-bottom: this item is drawn beneath the last turn (reverseLayout)
-                    if (localNotice != null) {
-                        item(key = "local-notice") { KargaLocalNotice(localNotice, localNoticeDetail, Modifier.fillMaxWidth()) }
+                    if (localNotice != null || state.composerNote != null) {
+                        item(key = "local-notice") { KargaUnderLastTurn(localNotice, localNoticeDetail, state.composerNote, Modifier.fillMaxWidth()) }
                     }
                     // karga-dev #24, #21: messages typed while a reply ran wait here, newest at the bottom, and go as the next turn
                     state.waiting.asReversed().forEachIndexed { position, message ->
@@ -318,7 +316,7 @@ internal fun KargaChatScreen(
                             Column(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
                                 // what was staged with it sits on the user's side, above the text, as for a sent message (F19.05)
                                 message.staged.filter { it.attachment.state == KargaAttachState.Ready }.forEach { KargaSentAttachment(it.attachment) }
-                                KargaUserMessage(message.text, waits = true, onTakeBack = { onTakeBack(index) })
+                                KargaUserMessage(message.text, waits = true, onEdit = { onEditQueued(index) })
                             }
                         }
                     }
@@ -824,6 +822,22 @@ private fun KargaLocalNotice(text: String, detail: String?, modifier: Modifier =
 }
 
 /**
+ * The line under the last turn, above the composer: a slash command's own answer, as the quiet notice that opens in
+ * full; or, where there is none, the composer's own line ([TypedChatState.composerNote], karga-dev #21, #24; Flow 44,
+ * W6): shown whole, it goes by itself after [TRANSIENT_LINE_MS], or sooner with the next edit or send. Both are the
+ * plain notice, in `text/secondary`.
+ */
+@Composable
+private fun KargaUnderLastTurn(localNotice: String?, localNoticeDetail: String?, composerNote: String?, modifier: Modifier = Modifier) {
+    if (localNotice != null) {
+        KargaLocalNotice(localNotice, localNoticeDetail, modifier)
+    } else if (composerNote != null) {
+        // F44.07: the library's Text block, whole and wrapping, with the frame's 8 dp of room under it before the composer
+        BasicText(composerNote, modifier.padding(bottom = 8.dp), style = KargaTokenType.caption.copy(color = KargaTokenColors.textSecondary))
+    }
+}
+
+/**
  * What sits above the composer, top to bottom: a toast, the command palette (F20.01), the connection notice, the goal
  * banner (F20.04) and the context banner (F21.01). It is one composable of its own so that [KargaChatScreen] stays a
  * method ART can compile (`scripts/qa-karga-dex.py`).
@@ -861,7 +875,7 @@ private fun KargaAboveComposer(
         // F10.05 / F10.06: a toast sits just above the composer, 8 dp clear of it, for 4 s
         if (toast != null) {
             LaunchedEffect(toast) {
-                delay(4_000)
+                delay(TRANSIENT_LINE_MS)
                 onToastExpired()
             }
             KargaToast(message = toast, modifier = Modifier.padding(start = gutter(16.dp), end = gutter(16.dp), bottom = 8.dp))
@@ -903,3 +917,6 @@ private fun KargaAboveComposer(
 
 /** How long the text may pause before the turn says again that the agent is working. */
 private const val WORKING_QUIET_MS = 1_200L
+
+/** How long a line that goes by itself stays above the composer: a toast (F10.05, F10.06), or a note about the composer (Flow 44, W6). */
+internal const val TRANSIENT_LINE_MS = 4_000L

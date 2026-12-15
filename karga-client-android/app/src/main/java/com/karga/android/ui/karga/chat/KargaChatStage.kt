@@ -418,10 +418,10 @@ internal fun KargaChatStage(
                 else -> karga.chat.send()
             }
         },
-        // a command's own output stands above the composer; an effort change leaves nothing in the transcript (K74)
-        // karga-dev #21: why a message came back to the composer, above it
-        localNotice = commandNotice ?: state.composerNote,
-        onTakeBack = karga.chat::takeBack,
+        // a command's own output stands above the composer; an effort change leaves nothing in the transcript (K74).
+        // karga-dev #21, #24: why a message came back to the composer is the state's own line (composerNote), shown there too
+        localNotice = commandNotice,
+        onEditQueued = karga.chat::takeBack,
         onNewChat = {
             karga.chat.newChat()
             onOpenId(null)

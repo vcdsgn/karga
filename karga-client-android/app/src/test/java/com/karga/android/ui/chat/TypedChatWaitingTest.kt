@@ -10,6 +10,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
@@ -265,6 +266,56 @@ class TypedChatWaitingTest {
 
     @Test
     fun `the lines are the ones the issues ask for`() {
-        assertEquals("Sends when the bot can take it", KargaChatCopy.STEER_WAITING)
+        assertEquals("Queued · sends after this reply", KargaChatCopy.QUEUED_LINE)
+        assertEquals("Edit", KargaChatCopy.EDIT_QUEUED)
+        assertEquals("Edit queued message", KargaChatCopy.EDIT_QUEUED_MESSAGE)
+        assertEquals("Queue a message", KargaChatCopy.QUEUE_A_MESSAGE)
+    }
+
+    @Test
+    fun `a line about the composer goes by itself after 4 s, and sooner with the next edit`() = runTest {
+        val port = Port()
+        val controller = TypedChatController(port, backgroundScope, previewDispatcher = Dispatchers.Unconfined)
+        fun note() = controller.state.value.composerNote
+
+        controller.addAttachment("shot.png", "1 KB", KargaAttachKind.Image, "image/png", ByteArray(8))
+        runCurrent()
+        controller.removeAttachment(controller.state.value.staged.single().id)
+        runCurrent()
+        assertEquals(KargaChatCopy.ATTACH_REMOVED, note())
+
+        advanceTimeBy(3_999)
+        assertEquals("still there just before 4 s", KargaChatCopy.ATTACH_REMOVED, note())
+        advanceTimeBy(1)
+        runCurrent()
+        assertNull("gone at 4 s, as a toast is", note())
+
+        // the same line again starts its 4 s again
+        controller.addAttachment("shot.png", "1 KB", KargaAttachKind.Image, "image/png", ByteArray(8))
+        runCurrent()
+        controller.removeAttachment(controller.state.value.staged.single().id)
+        runCurrent()
+        advanceTimeBy(3_000)
+        controller.addAttachment("shot.png", "1 KB", KargaAttachKind.Image, "image/png", ByteArray(8))
+        runCurrent()
+        controller.removeAttachment(controller.state.value.staged.single().id)
+        runCurrent()
+        advanceTimeBy(3_000)
+        assertEquals("the second line is one second old: still there", KargaChatCopy.ATTACH_REMOVED, note())
+        advanceTimeBy(1_000)
+        runCurrent()
+        assertNull("gone 4 s after it came", note())
+
+        // the next edit takes it sooner, and nothing of the edit is undone later
+        controller.addAttachment("shot.png", "1 KB", KargaAttachKind.Image, "image/png", ByteArray(8))
+        runCurrent()
+        controller.removeAttachment(controller.state.value.staged.single().id)
+        runCurrent()
+        controller.edit("and this")
+        assertNull("gone with the edit", note())
+        advanceTimeBy(10_000)
+        runCurrent()
+        assertEquals("and this", controller.state.value.draft)
+        assertEquals(emptyList<Any>(), controller.state.value.staged)
     }
 }

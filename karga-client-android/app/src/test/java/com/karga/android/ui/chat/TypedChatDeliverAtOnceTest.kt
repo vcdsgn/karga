@@ -162,7 +162,7 @@ class TypedChatDeliverAtOnceTest {
     }
 
     @Test
-    fun `the line under a waiting message is_the_one_the_issue_asks_for`() {
-        assertEquals("Sends when the bot can take it", KargaChatCopy.STEER_WAITING)
+    fun `the line under a waiting message is the one Flow 44 draws`() {
+        assertEquals("Queued · sends after this reply", KargaChatCopy.QUEUED_LINE)
     }
 }
