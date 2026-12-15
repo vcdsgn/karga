@@ -5,6 +5,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -13,16 +14,22 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.karga.android.R
@@ -35,8 +42,10 @@ import com.karga.android.ui.karga.kit.KargaScrim
 import com.karga.android.ui.karga.kit.KargaSheetFrame
 import com.karga.android.ui.karga.kit.KargaSheetHeader
 import com.karga.android.ui.karga.kit.KargaTopBar
-import androidx.compose.runtime.LaunchedEffect
 import kotlinx.coroutines.delay
+
+/** What a settings row's texts do not share: its padding (16 dp a side), its icon (22 dp) and its two gaps (14 dp). */
+private val SETTINGS_ROW_RESERVED_WIDTH = 68.dp
 
 /** A segmented control (Figma `Segmented`): equal segments in a pill; the chosen one is filled. */
 @Composable
@@ -81,33 +90,53 @@ sealed interface KargaSettingEnd {
 /**
  * One row in a settings group (Figma `Row`): the icon, the label, an optional detail, and how it ends.
  * [onClick] `null` is a row that only reports a value (the version): no button role, no press, nothing to tap.
+ *
+ * A value gives way before the label does: the label keeps its one line, and a value with no room for itself
+ * after it (a bot's model, karga-dev #27) ends in an ellipsis. The value is drawn after the label's line is
+ * measured, so a value that fits is drawn whole, as the frames have it.
  */
 @Composable
 fun KargaSettingsRow(icon: Int, label: String, end: KargaSettingEnd, onClick: (() -> Unit)? = null, detail: String? = null, modifier: Modifier = Modifier, detailMaxLines: Int = Int.MAX_VALUE) {
-    Row(
-        modifier
-            .fillMaxWidth()
-            .then(if (onClick != null) Modifier.clickable(role = Role.Button, onClick = onClick) else Modifier)
-            .padding(horizontal = 16.dp, vertical = 13.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(14.dp),
-    ) {
-        Image(painterResource(icon), null, Modifier.size(22.dp), colorFilter = ColorFilter.tint(KargaTokenColors.iconPrimary))
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            BasicText(label, style = KargaTokenType.body.copy(color = KargaTokenColors.textPrimary))
-            if (detail != null) BasicText(
-                detail,
-                style = KargaTokenType.caption.copy(color = KargaTokenColors.textSecondary),
-                maxLines = detailMaxLines,
-                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-            )
+    BoxWithConstraints(modifier.fillMaxWidth()) {
+        val textMeasurer = rememberTextMeasurer()
+        val density = LocalDensity.current
+        // what the texts share, less the label's own line: the most a value may take
+        val valueMaxWidth = remember(label, maxWidth) {
+            val room = (maxWidth - SETTINGS_ROW_RESERVED_WIDTH).coerceAtLeast(0.dp)
+            val labelLine = with(density) { textMeasurer.measure(AnnotatedString(label), style = KargaTokenType.body, maxLines = 1).size.width.toDp() }
+            room - labelLine.coerceAtMost(room)
         }
-        when (end) {
-            is KargaSettingEnd.Value -> BasicText(end.text, style = KargaTokenType.body.copy(color = KargaTokenColors.textSecondary))
-            is KargaSettingEnd.Toggle -> KargaSwitch(on = end.on)
-            KargaSettingEnd.None -> Unit
-            KargaSettingEnd.Unknown -> BasicText(KargaSettingsCopy.NOT_REPORTED, style = KargaTokenType.caption.copy(color = KargaTokenColors.textSecondary))
-            KargaSettingEnd.Loading -> com.karga.android.ui.karga.kit.KargaSkeletonLine(width = 64.dp, height = 12.dp)
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .then(if (onClick != null) Modifier.clickable(role = Role.Button, onClick = onClick) else Modifier)
+                .padding(horizontal = 16.dp, vertical = 13.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            Image(painterResource(icon), null, Modifier.size(22.dp), colorFilter = ColorFilter.tint(KargaTokenColors.iconPrimary))
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                BasicText(label, style = KargaTokenType.body.copy(color = KargaTokenColors.textPrimary), maxLines = 1)
+                if (detail != null) BasicText(
+                    detail,
+                    style = KargaTokenType.caption.copy(color = KargaTokenColors.textSecondary),
+                    maxLines = detailMaxLines,
+                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                )
+            }
+            when (end) {
+                is KargaSettingEnd.Value -> BasicText(
+                    end.text,
+                    modifier = Modifier.widthIn(max = valueMaxWidth),
+                    style = KargaTokenType.body.copy(color = KargaTokenColors.textSecondary),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                is KargaSettingEnd.Toggle -> KargaSwitch(on = end.on)
+                KargaSettingEnd.None -> Unit
+                KargaSettingEnd.Unknown -> BasicText(KargaSettingsCopy.NOT_REPORTED, style = KargaTokenType.caption.copy(color = KargaTokenColors.textSecondary))
+                KargaSettingEnd.Loading -> com.karga.android.ui.karga.kit.KargaSkeletonLine(width = 64.dp, height = 12.dp)
+            }
         }
     }
 }
