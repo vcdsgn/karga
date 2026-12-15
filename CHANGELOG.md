@@ -3,6 +3,37 @@
 What changed in each release of the Android app and the server, newest first. The version is the app's
 `versionName`, with its Play `versionCode`. Decisions are numbered as in [docs/BRIEF.md](docs/BRIEF.md).
 
+## 0.1.13 (versionCode 15), 2026-12-15
+
+### Added
+
+- **A message typed while a reply runs waits as the next message (karga-dev #24, #21).** It used to
+  steer the reply, and several typed in a row reached the bot as one. Now it waits on the phone, in
+  order, shown as a paler bubble with "Queued · sends after this reply" and an Edit button, and it
+  goes as the next turn the moment no reply runs: two typed as two are two turns. A picture added
+  meanwhile stays on the phone and goes with its own message. Stop gives every waiting message back
+  to the composer; Edit gives one back. What waits is kept for its chat when you leave it or close
+  the app. A message typed while the bot waits on a question or a value is still its answer, sent at
+  once.
+
+### Fixed
+
+- **The open chat hears the server again after you return to the app (karga #23).** A reply could
+  stay on "Thinking" for good, and no question card reached the screen. A question the bot waits on
+  is still on screen after a reconnect (karga #22), and a reconnect that missed nothing no longer
+  reads the whole transcript, so a long chat returns at once.
+
+### Server
+
+- Every Hermes profile of the machine is a bot, listed automatically (karga-dev #20, K80). The bot
+  rail needs no `bots` line in `karga.toml` any more: the default bot first, then each profile Hermes
+  lists.
+- One socket per phone (karga #23): a phone's new socket ends its previous one, so two sockets of
+  one phone no longer follow the same chat at once.
+
+The waiting messages and the reconnect fixes are in the phone app: install the update on the phone.
+The server changes arrive with `karga update`, which follows release tags (K61).
+
 ## 0.1.12 (versionCode 14), 2026-12-14
 
 ### Fixed
