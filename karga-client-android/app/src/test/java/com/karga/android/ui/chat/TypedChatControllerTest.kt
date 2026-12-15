@@ -15,7 +15,7 @@ import org.junit.Test
 @OptIn(ExperimentalCoroutinesApi::class)
 class TypedChatControllerTest {
     @Test
-    fun `blank or busy does not send and terminal completes exactly one turn`() = runTest {
+    fun `blank does not send, a message typed while busy waits for the turn, and each turn completes once`() = runTest {
         val sent = mutableListOf<String>()
         val controller = TypedChatController(TypedChatPort {
             sent.add(it)
@@ -29,10 +29,18 @@ class TypedChatControllerTest {
         assertTrue(controller.state.value.busy)
         controller.edit("Next draft")
         controller.send()
+        // karga-dev #24, #21: typed while the reply runs, it waits as the next message and leaves the composer
+        assertEquals("Next draft", controller.state.value.waiting.single().text)
+        assertEquals("", controller.state.value.draft)
+        // and goes once that turn has ended
         runCurrent()
-        assertEquals(listOf("Check backup"), sent)
-        assertEquals("Next draft", controller.state.value.draft)
-        assertEquals(TypedChatTurn("Check backup", "The disk is full.", TypedChatTurn.Status.Complete), controller.state.value.turns.single())
+        assertEquals(listOf("Check backup", "Next draft"), sent)
+        assertEquals(emptyList<WaitingMessage>(), controller.state.value.waiting)
+        assertEquals(listOf("Check backup", "Next draft"), controller.state.value.turns.map { it.prompt })
+        assertEquals(
+            listOf(TypedChatTurn.Status.Complete, TypedChatTurn.Status.Complete),
+            controller.state.value.turns.map { it.status },
+        )
     }
 
     @Test

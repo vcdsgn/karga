@@ -27,10 +27,32 @@ import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.Saver
 
 /** One attachment staged for the next prompt (F19): its tile, and the reference the prompt carries once it is ready. */
-internal data class StagedAttachment(val id: Int, val attachment: KargaAttachment, val ref: String?)
+internal data class StagedAttachment(
+    val id: Int,
+    val attachment: KargaAttachment,
+    val ref: String?,
+    /** karga-dev #21: where the server keeps an attached picture. `image.detach` names it, so the chip's cross can take it off there too. */
+    val path: String? = null,
+    /**
+     * karga-dev #21: bytes that stayed on the phone. A picture is staged while a reply runs or a message waits, because
+     * the server hands whatever it holds to whichever turn starts next, and a reply that continues by itself claims
+     * them too. They go up right before their own message, so they travel with it and nothing else takes them.
+     */
+    val held: HeldAttachment? = null,
+)
 
-/** What the server returned for a staged attachment. [ref] is the text reference for a file, and null for an image. */
-internal data class AttachedRef(val ref: String?)
+/** What the server returned for a staged attachment. [ref] is the text reference for a file, and null for an image, whose place on the server is [path]. */
+internal data class AttachedRef(val ref: String?, val path: String? = null)
+
+/** A staged attachment's bytes, kept on the phone until its message goes (karga-dev #21). */
+internal data class HeldAttachment(val mime: String, val bytes: ByteArray)
+
+/**
+ * karga-dev #24, #21: a message typed while a reply ran or another message waited. It stays on the phone, in order,
+ * with what was staged with it, and goes as the next turn when nothing runs. So two typed as two reach the bot as
+ * two, and its pictures are attached right before it.
+ */
+internal data class WaitingMessage(val text: String, val source: PromptSource = PromptSource.Typed, val staged: List<StagedAttachment> = emptyList())
 
 /** The reason a refused attachment shows on its tile (F19.06). Copy pending Figma; a decision to confirm. */
 internal const val ATTACH_FAILED_REASON = "Could not attach. Try again."
@@ -219,6 +241,9 @@ internal fun interface TypedChatPort {
 
     /** Asks Hermes to stop the running turn (F06.04). False when the request could not be sent. */
     suspend fun interrupt(): Boolean = false
+
+    /** karga-dev #21: takes an attached picture off the server's session (`image.detach`). False when the server could not be told. */
+    suspend fun detach(path: String): Boolean = false
 
     /**
      * Steers the running turn with a message sent during it (F14): Hermes adds it after the next tool call, without
@@ -652,6 +677,8 @@ internal data class TypedChatState(
     val runningTurnId: String? = null,
     /** karga-dev #21: one sentence above the composer about the draft; it goes when the draft changes or a message leaves. */
     val composerNote: String? = null,
+    /** karga-dev #24, #21: messages typed while a reply ran or another waited, oldest first. Each goes as the next turn when nothing runs. */
+    val waiting: List<WaitingMessage> = emptyList(),
 ) {
     val busy: Boolean get() = turns.lastOrNull()?.status == TypedChatTurn.Status.Sending
 
@@ -734,6 +761,27 @@ internal data class TypedChatState(
     fun begin(): TypedChatState = if (canSend) {
         copy(draft = "", draftSource = PromptSource.Typed, composerNote = null, turns = turns + TypedChatTurn(draft, source = draftSource))
     } else this
+
+    /** karga-dev #24, #21: the draft and what is staged with it become the next waiting message; the composer is empty. */
+    fun held(): TypedChatState = copy(
+        waiting = waiting + WaitingMessage(draft.trim(), draftSource, staged),
+        draft = "",
+        draftSource = PromptSource.Typed,
+        staged = emptyList(),
+        composerNote = null,
+    )
+
+    /**
+     * The first waiting messages are back in the composer (karga-dev #24, #21): a message taken back, one whose picture
+     * could not be attached, or every one of them after a Stop. Their text comes before what is typed now.
+     */
+    fun givenBack(vararg messages: WaitingMessage, note: String? = null): TypedChatState = copy(
+        waiting = waiting.drop(messages.size),
+        draft = (messages.map { it.text } + draft.takeIf { it.isNotBlank() }).filterNotNull().joinToString("\n\n"),
+        draftSource = messages.firstOrNull()?.source ?: draftSource,
+        staged = messages.flatMap { it.staged } + staged,
+        composerNote = note,
+    )
 
     fun apply(update: TypedChatUpdate): TypedChatState {
         if (update is TypedChatUpdate.TurnStarted) return turnStarted(update)
@@ -906,7 +954,11 @@ internal open class TypedChatController(
         // turns of the open chat that this phone did not start, live (M2.0); a watch that fails ends quietly
         scope.launch {
             try {
-                port.watch().collect { update -> mutableState.value = mutableState.value.apply(update) }
+                port.watch().collect { update ->
+                    val was = mutableState.value
+                    mutableState.value = was.apply(update)
+                    ended(was)
+                }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: IOException) {
@@ -924,10 +976,12 @@ internal open class TypedChatController(
      * screen, turns the server has and the screen does not (a reply that ended while the stream was cut) are shown.
      */
     internal fun resync(update: ChatResync) {
+        val was = mutableState.value
         resyncTurns(update)
         // what the server still waits for goes on the running turn, whichever way the rows went (karga #22)
         val waiting = update.waiting ?: return
         mutableState.value = mutableState.value.awaiting(waiting)
+        ended(was)
     }
 
     private fun resyncTurns(update: ChatResync) {
@@ -1008,18 +1062,86 @@ internal open class TypedChatController(
         mutableState.value = mutableState.value.withDraft(value).copy(composerNote = null)
     }
 
+    private var releasing = false
+
     /**
-     * Sends the draft as a steer into the running reply. The draft is cleared only when the server queued it, so a
-     * refused steer keeps what was typed.
+     * karga-dev #24, #21: a reply ended (the state went from busy to not busy): the first message that waited goes as
+     * the next turn. Called wherever a turn can end: its stream, the live watch, a reconnect.
      */
-    private fun steerDraft(before: TypedChatState) {
-        val text = before.draft.trim()
-        if (text.isEmpty()) return
-        scope.launch {
-            if (port.steer(text) == SteerResult.Queued) {
-                mutableState.value = mutableState.value.steered(text).copy(composerNote = null)
+    private fun ended(before: TypedChatState) {
+        if (before.busy && !mutableState.value.busy) scope.launch { release() }
+    }
+
+    /**
+     * karga-dev #24, #21: the first message that waited goes as the next turn, once nothing runs. One at a time: the next
+     * goes when that turn has ended, so two typed as two are two turns. A picture that could not be attached brings
+     * its message back to the composer, and the line goes on.
+     */
+    private suspend fun release() {
+        if (releasing) return
+        releasing = true
+        try {
+            while (true) {
+                val head = mutableState.value.waiting.firstOrNull() ?: return
+                if (mutableState.value.busy) return
+                val attached = attachHeld(head.staged)
+                val live = mutableState.value
+                // a reply began while the pictures went up: nothing starts now, and they come off the server again
+                if (live.busy) {
+                    takeOff(attached)
+                    return
+                }
+                if (attached.any { it.attachment.state is KargaAttachState.Failed }) {
+                    mutableState.value = live.givenBack(head.copy(staged = attached), note = com.karga.android.ui.karga.chat.KargaChatCopy.ATTACH_FAILED_NOTE)
+                    continue
+                }
+                mutableState.value = live.copy(draft = head.text, draftSource = head.source, staged = attached, waiting = live.waiting.drop(1))
+                sendNow(mutableState.value)
+                return
             }
+        } finally {
+            releasing = false
         }
+    }
+
+    /**
+     * karga-dev #21: pictures that stayed on the phone go to the server now, for the message they belong to. One that
+     * could not go up comes back as it was, marked Failed with the reason.
+     */
+    private suspend fun attachHeld(items: List<StagedAttachment>): List<StagedAttachment> = items.map { item ->
+        val bytes = item.held ?: return@map item
+        if (item.attachment.state != KargaAttachState.Ready) return@map item
+        val attached = try {
+            port.attach(item.attachment.name, bytes.mime, bytes.bytes)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            null
+        }
+        if (attached == null) item.copy(attachment = item.attachment.copy(state = KargaAttachState.Failed(ATTACH_FAILED_REASON)))
+        else item.copy(held = null, ref = attached.ref, path = attached.path)
+    }
+
+    /** karga-dev #21: pictures put on the server a moment ago come off it again: their message could not go yet. */
+    private suspend fun takeOff(items: List<StagedAttachment>) {
+        items.forEach { item -> item.path?.let { path -> port.detach(path) }
+        }
+    }
+
+    /** karga-dev #24, #21: the cross on a waiting message: it goes back to the composer, its text before what is typed now. */
+    fun takeBack(index: Int) {
+        val current = mutableState.value
+        val message = current.waiting.getOrNull(index) ?: return
+        val rest = current.copy(waiting = current.waiting.filterIndexed { i, _ -> i != index })
+        mutableState.value = rest.givenBack(message)
+    }
+
+    /** karga-dev #24, #21: Stop stops everything: what waited goes back to the composer, and nothing is sent. */
+    private fun giveBackWaiting() {
+        val current = mutableState.value
+        if (current.waiting.isEmpty()) return
+        val messages = current.waiting.toTypedArray()
+        mutableState.value = current.copy(waiting = emptyList()).givenBack(*messages)
     }
 
     /**
@@ -1093,18 +1215,49 @@ internal open class TypedChatController(
         // karga-dev #24: a message typed while the bot waits on a question or a value is that card's answer, and
         // reaches the bot at once. A steer would wait for the card: Hermes delivers steers once the current tool
         // batch ends, and joins those typed meanwhile into one row.
-        if (before.busy && before.staged.isEmpty() && answerWithDraft(before)) return
-        if (before.busy) {
-            // karga-dev #21: never the text now and a picture that waits without a word. A picture goes only with its
-            // message, and no message starts while a reply runs: both stay in the composer, and one sentence says why.
-            if (before.staged.isNotEmpty()) {
-                mutableState.value = before.copy(composerNote = com.karga.android.ui.karga.chat.KargaChatCopy.PICTURES_WAIT)
+        if (before.busy || before.waiting.isNotEmpty()) {
+            // karga-dev #24: a message typed while the bot waits on a question or a value is that card's answer, and
+            // reaches the bot at once. A steer would wait for the card: Hermes delivers steers once the current tool
+            // batch ends, and joins those typed meanwhile into one row.
+            if (before.busy && before.staged.isEmpty() && answerWithDraft(before)) return
+            // karga-dev #21: a file still going up belongs to this message: nothing leaves before it is ready
+            if (before.staged.any { it.attachment.state is KargaAttachState.Uploading }) {
+                mutableState.value = before.copy(composerNote = com.karga.android.ui.karga.chat.KargaChatCopy.STILL_UPLOADING)
                 return
             }
-            // a message sent during a reply steers it (F14); it leaves the draft only once the server queued it
-            return steerDraft(before)
+            // karga-dev #24, #21: a message typed while a reply runs, or behind one that waits, waits as the next message,
+            // with what is staged with it, and goes when nothing runs (release). It used to be steered into the reply:
+            // Hermes delivers a steer only once the current tool batch ends, and joins those typed meanwhile into one row.
+            if (before.draft.isBlank()) return
+            mutableState.value = before.held()
+            return
         }
         if (!before.canSend) return
+        sendNow(mutableState.value)
+    }
+
+    /** The draft goes now, as a turn of its own (karga-dev #24, #21: the one road every message takes, a waiting one too). */
+    private fun sendNow(before: TypedChatState) {
+        // karga-dev #21: a picture that stayed on the phone goes to the server first, for this message alone
+        val held = before.staged.filter { it.held != null }
+        if (held.isNotEmpty()) {
+            scope.launch {
+                val attached = attachHeld(held)
+                val live = mutableState.value
+                val up = live.copy(staged = live.staged.map { item -> attached.firstOrNull { it.id == item.id } ?: item })
+                when {
+                    attached.any { it.attachment.state is KargaAttachState.Failed } ->
+                        mutableState.value = up.copy(composerNote = com.karga.android.ui.karga.chat.KargaChatCopy.ATTACH_FAILED_NOTE)
+                    // a reply began meanwhile: nothing starts now, and the pictures come off the server again, so that reply cannot take them
+                    live.busy -> {
+                        takeOff(attached)
+                        mutableState.value = live
+                    }
+                    else -> sendNow(up)
+                }
+            }
+            return
+        }
         val request = ++generation
         val begun = before.begin()
         val ready = before.staged.filter { it.attachment.state == KargaAttachState.Ready }
@@ -1129,14 +1282,20 @@ internal open class TypedChatController(
             try {
                 port.send(text, pictures).takeWhile { update ->
                     if (request != generation) return@takeWhile false
-                    mutableState.value = mutableState.value.apply(update)
+                    val was = mutableState.value
+                    mutableState.value = was.apply(update)
+                    ended(was)
                     // keep listening after Complete: Hermes sends its background review summary afterwards
                     true
                 }.collect()
             } catch (_: IOException) {
                 // Preserve the submitted text and any partial reply. Do not resend automatically.
             }
-            if (request == generation) mutableState.value = mutableState.value.streamEnded()
+            if (request == generation) {
+                val was = mutableState.value
+                mutableState.value = was.streamEnded()
+                ended(was)
+            }
         }
     }
 
@@ -1220,6 +1379,7 @@ internal open class TypedChatController(
             active?.cancel()
             mutableState.value = current.streamEnded()
         }
+        giveBackWaiting()
         scope.launch { port.interrupt() }
     }
 
@@ -1371,6 +1531,14 @@ internal open class TypedChatController(
             mutableState.value = mutableState.value.withStaged(id) { item ->
                 item.copy(attachment = item.attachment.copy(preview = preview))
             }
+            // karga-dev #21: while a reply runs, or a message waits, the picture stays on the phone: the server hands what it
+            // holds to whichever turn starts next. It goes up right before its own message.
+            if (mutableState.value.let { it.busy || it.waiting.isNotEmpty() }) {
+                mutableState.value = mutableState.value.withStaged(id) { item ->
+                    item.copy(attachment = item.attachment.copy(state = KargaAttachState.Ready), held = HeldAttachment(mime, bytes))
+                }
+                return@launch
+            }
             val attached = try {
                 port.attach(name, mime, bytes)
             } catch (cancelled: CancellationException) {
@@ -1382,7 +1550,7 @@ internal open class TypedChatController(
                 if (attached == null) {
                     item.copy(attachment = item.attachment.copy(state = KargaAttachState.Failed(ATTACH_FAILED_REASON)))
                 } else {
-                    item.copy(attachment = item.attachment.copy(state = KargaAttachState.Ready), ref = attached.ref)
+                    item.copy(attachment = item.attachment.copy(state = KargaAttachState.Ready), ref = attached.ref, path = attached.path)
                 }
             }
         }
@@ -1475,8 +1643,28 @@ internal open class TypedChatController(
     fun connection(): Flow<ConnectionNote> = port.connection()
 
     /** Drops a staged attachment from the draft. The server is not told yet: a file already staged there is not unstaged. */
+    /**
+     * karga-dev #21: the chip's cross removes the picture from the server as well as from the composer, and a line
+     * above the composer says so. One that stayed on the phone was never there, and says nothing. When the server
+     * could not be told, the line says it still holds the picture, since it would go with the next message.
+     */
     fun removeAttachment(id: Int) {
-        mutableState.value = mutableState.value.copy(staged = mutableState.value.staged.filter { it.id != id })
+        val current = mutableState.value
+        val item = current.staged.firstOrNull { it.id == id } ?: return
+        mutableState.value = current.copy(staged = current.staged.filter { it.id != id })
+        val path = item.path ?: return
+        scope.launch {
+            val off = try {
+                port.detach(path)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                false
+            }
+            mutableState.value = mutableState.value.copy(
+                composerNote = if (off) com.karga.android.ui.karga.chat.KargaChatCopy.ATTACH_REMOVED else com.karga.android.ui.karga.chat.KargaChatCopy.ATTACH_STILL_ON_SERVER,
+            )
+        }
     }
 
     open fun newChat() {

@@ -75,8 +75,16 @@ internal object KargaChatCopy {
     const val ASK = "Ask anything"
     /** karga-dev #24: under a message typed while the bot waits on the person. It is not sent until the bot can take it again. */
     const val STEER_WAITING = "Sends when the bot can take it"
-    /** karga-dev #21: above the composer, when Send is pressed with pictures during a reply. Both wait, and this says why. */
-    const val PICTURES_WAIT = "A picture goes with its message, so it waits for this reply to end."
+    /** karga-dev #21: the cross on a waiting message's bubble. */
+    const val TAKE_BACK = "Take the message back"
+    /** karga-dev #21: above the composer, when a file is still going up as Send is pressed. */
+    const val STILL_UPLOADING = "A file is still uploading. It goes with this message: send again in a moment."
+    /** karga-dev #21: a picture could not be attached as its message was about to go; the message is back in the composer. */
+    const val ATTACH_FAILED_NOTE = "A picture could not be attached. The message is back in the composer."
+    /** karga-dev #21: after the chip's cross, when all went well. */
+    const val ATTACH_REMOVED = "Removed here and on the server."
+    /** karga-dev #21: after the chip's cross, when the server could not be told. */
+    const val ATTACH_STILL_ON_SERVER = "Removed here. The server still holds that picture, so it goes with the next message."
     const val MENU = "Menu"
     const val NEW_CHAT = "New chat"
     const val COPY = "Copy"
@@ -443,11 +451,17 @@ fun KargaComposer(
 /**
  * A user turn: right-aligned bubble, at most 300 dp wide (Figma `Message / User`). A dictated turn
  * shows its [provenance] under the bubble, e.g. "Dictated · refined", so cleanup is never invisible.
- * A message steered while the bot waits on the person [waits] (karga-dev #24): it is drawn paler, with a line
- * that says it is not sent yet, until the bot can take it again.
+ * A message that [waits] for its turn (karga-dev #24, #21) is drawn paler, with a line that says it is not sent
+ * yet, and a cross that takes it back to the composer ([onTakeBack]).
  */
 @Composable
-fun KargaUserMessage(text: String, modifier: Modifier = Modifier, provenance: String? = null, waits: Boolean = false) {
+fun KargaUserMessage(
+    text: String,
+    modifier: Modifier = Modifier,
+    provenance: String? = null,
+    waits: Boolean = false,
+    onTakeBack: (() -> Unit)? = null,
+) {
     Column(modifier.fillMaxWidth(), horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(6.dp)) {
         // the message as typed, its addresses tappable, and selectable like a reply
         androidx.compose.foundation.text.selection.SelectionContainer {
@@ -465,7 +479,26 @@ fun KargaUserMessage(text: String, modifier: Modifier = Modifier, provenance: St
             )
         }
         if (waits) {
-            BasicText(KargaChatCopy.STEER_WAITING, style = KargaTokenType.caption.copy(color = KargaTokenColors.textSecondary))
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                onTakeBack?.let { takeBack ->
+                    // the chip's own cross: the same icon, the same touch target (KargaAttachmentStrip)
+                    Box(
+                        Modifier
+                            .size(48.dp)
+                            .clickable(role = Role.Button, onClick = takeBack)
+                            .semantics { contentDescription = KargaChatCopy.TAKE_BACK },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Image(
+                            painterResource(R.drawable.karga_icon_x),
+                            null,
+                            Modifier.size(16.dp),
+                            colorFilter = ColorFilter.tint(KargaTokenColors.textSecondary),
+                        )
+                    }
+                }
+                BasicText(KargaChatCopy.STEER_WAITING, style = KargaTokenType.caption.copy(color = KargaTokenColors.textSecondary))
+            }
         }
         provenance?.let { label ->
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {

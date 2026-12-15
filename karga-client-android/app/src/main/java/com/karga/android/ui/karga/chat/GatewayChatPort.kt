@@ -1280,7 +1280,9 @@ internal class GatewayChatPort(
         return try {
             withSessionRetry(client) { sessionId ->
                 if (mime.startsWith("image/")) {
-                    if (client.imageAttachBytes(sessionId, bytes, name).attached) AttachedRef(null) else null
+                    // karga-dev #21: the server's place for the picture is kept, so the chip's cross can take it off again
+                    val result = client.imageAttachBytes(sessionId, bytes, name)
+                    if (result.attached) AttachedRef(null, result.path) else null
                 } else {
                     val result = client.fileAttach(sessionId, bytes, name, mime)
                     if (result.attached) AttachedRef(result.refText) else null
@@ -1291,6 +1293,28 @@ internal class GatewayChatPort(
         } catch (failure: Exception) {
             android.util.Log.w(TAG, "attach: failed: ${failure.javaClass.simpleName}")
             null
+        }
+    }
+
+    /**
+     * karga-dev #21: takes an attached picture off the server's session (`image.detach`), so the chip's cross removes it
+     * there too. False when the server could not be told: the picture is still staged there.
+     */
+    override suspend fun detach(path: String): Boolean {
+        val client = awaitOnline() ?: return false
+        return try {
+            withSessionRetry(client) { sessionId ->
+                client.request("image.detach", buildJsonObject {
+                    put("session_id", sessionId)
+                    put("path", path)
+                })
+            }
+            true
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            android.util.Log.w(TAG, "detach: failed: ${failure.javaClass.simpleName}")
+            false
         }
     }
 

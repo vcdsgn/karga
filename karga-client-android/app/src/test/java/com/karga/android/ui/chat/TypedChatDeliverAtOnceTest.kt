@@ -16,7 +16,7 @@ import org.junit.Test
 /**
  * karga-dev #24: a message typed while the bot waits on a question or a value is that card's answer and reaches the
  * bot at once (a steer waits for the card, and Hermes joins the steers typed meanwhile into one row). While an
- * approval waits, a typed message still steers, and the turn says the bot cannot take it yet.
+ * approval waits, a typed message waits as the next message instead.
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 class TypedChatDeliverAtOnceTest {
@@ -109,7 +109,7 @@ class TypedChatDeliverAtOnceTest {
     }
 
     @Test
-    fun `a message typed once the question is answered takes the steer's road`() = runTest {
+    fun `a message typed once the question is answered waits as the next message`() = runTest {
         val port = Port(TypedChatUpdate.QuestionAsked(question))
         val controller = waitingOn(port)
         controller.edit("One")
@@ -121,12 +121,12 @@ class TypedChatDeliverAtOnceTest {
         runCurrent()
 
         assertEquals(listOf("srq-9" to "One"), port.answers)
-        assertEquals(listOf("and make it quick"), port.steers)
-        assertEquals(listOf("and make it quick"), controller.state.value.turns.last().steers)
+        assertEquals(emptyList<String>(), port.steers)
+        assertEquals("the bot is working on its answer: the next message waits for that turn to end", listOf("and make it quick"), controller.state.value.waiting.map { it.text })
     }
 
     @Test
-    fun `a message typed while an approval waits steers and the turn says the bot cannot take it yet`() = runTest {
+    fun `a message typed while an approval waits waits as the next message`() = runTest {
         val port = Port(TypedChatUpdate.ApprovalAsked(approval))
         val controller = waitingOn(port)
 
@@ -135,16 +135,18 @@ class TypedChatDeliverAtOnceTest {
         runCurrent()
 
         assertEquals(emptyList<Pair<String, String>>(), port.answers)
-        assertEquals(listOf("hold on"), port.steers)
-        assertTrue("an approval takes no typed answer: the steered message waits", controller.state.value.turns.last().waitingOnPerson)
+        assertEquals(emptyList<String>(), port.steers)
+        assertEquals(listOf("hold on"), controller.state.value.waiting.map { it.text })
+        assertTrue("an approval takes no typed answer", controller.state.value.turns.last().waitingOnPerson)
 
         controller.answerApproval(TurnApprovalAnswer.Once)
 
-        assertFalse("answered: the bot can take the steered message", controller.state.value.turns.last().waitingOnPerson)
+        assertFalse("answered", controller.state.value.turns.last().waitingOnPerson)
+        assertEquals("the reply still runs: the message goes when it ends", listOf("hold on"), controller.state.value.waiting.map { it.text })
     }
 
     @Test
-    fun `an answer the phone could not deliver falls back to a steer, which says it waits`() = runTest {
+    fun `an answer the phone could not deliver waits as the next message instead`() = runTest {
         val port = Port(TypedChatUpdate.QuestionAsked(question), deliversAnswers = false)
         val controller = waitingOn(port)
 
@@ -153,7 +155,8 @@ class TypedChatDeliverAtOnceTest {
         runCurrent()
 
         assertEquals(listOf("srq-9" to "One"), port.answers)
-        assertEquals(listOf("One"), port.steers)
+        assertEquals(emptyList<String>(), port.steers)
+        assertEquals(listOf("One"), controller.state.value.waiting.map { it.text })
         assertNull("the card is still waiting", controller.state.value.turns.last().question?.answer)
         assertTrue(controller.state.value.turns.last().waitingOnPerson)
     }

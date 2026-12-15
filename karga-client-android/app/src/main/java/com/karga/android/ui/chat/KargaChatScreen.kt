@@ -1,5 +1,6 @@
 package com.karga.android.ui.chat
 
+import com.karga.android.ui.karga.chat.KargaAttachState
 import com.karga.android.ui.karga.chat.shownReady
 import com.karga.android.ui.karga.kit.kargaPopIn
 import androidx.compose.animation.togetherWith
@@ -211,6 +212,8 @@ internal fun KargaChatScreen(
     onAttachFiles: () -> Unit = {},
     /** Removes a staged attachment from the draft (F19.04). */
     onAttachmentRemove: (Int) -> Unit = {},
+    /** karga-dev #24, #21: the cross on a waiting message puts it back in the composer. */
+    onTakeBack: (Int) -> Unit = {},
     /** The connection as the chat shows it (todo #134): a notice above the composer while it is not online. */
     connection: ConnectionNote = ConnectionNote.Online,
     /** The context banner text when the chat is near its limit (F21, DG6 section 28); null hides it. */
@@ -307,6 +310,17 @@ internal fun KargaChatScreen(
                     // newest-at-bottom: this item is drawn beneath the last turn (reverseLayout)
                     if (localNotice != null) {
                         item(key = "local-notice") { KargaLocalNotice(localNotice, localNoticeDetail, Modifier.fillMaxWidth()) }
+                    }
+                    // karga-dev #24, #21: messages typed while a reply ran wait here, newest at the bottom, and go as the next turn
+                    state.waiting.asReversed().forEachIndexed { position, message ->
+                        val index = state.waiting.lastIndex - position
+                        item(key = "waiting-${state.turns.size}-$index") {
+                            Column(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                                // what was staged with it sits on the user's side, above the text, as for a sent message (F19.05)
+                                message.staged.filter { it.attachment.state == KargaAttachState.Ready }.forEach { KargaSentAttachment(it.attachment) }
+                                KargaUserMessage(message.text, waits = true, onTakeBack = { onTakeBack(index) })
+                            }
+                        }
                     }
                     itemsIndexed(state.turns.asReversed()) { position, turn ->
                         val index = state.turns.lastIndex - position
