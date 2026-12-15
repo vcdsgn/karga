@@ -84,4 +84,14 @@ internal class KargaEffortState(private val scope: CoroutineScope, private val c
         pending = null
         notice = null
     }
+
+    /**
+     * Another bot is on screen (karga-dev #27): a bot's chats hold their own levels (A12), so the one last named
+     * belonged to the bot before. As [left], and nothing is named until the next read answers: the top bar and the
+     * sheet never show that bot's level beside this bot's model.
+     */
+    fun otherBot() {
+        left()
+        wire = null
+    }
 }

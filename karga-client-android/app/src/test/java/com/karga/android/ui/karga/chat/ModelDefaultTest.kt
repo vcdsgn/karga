@@ -119,11 +119,14 @@ class ModelSwitchFlowTest {
             return defaultModel
         }
 
+        /** karga-dev #27: the chat's reasoning level, as the bot on screen holds it. */
+        var sessionEffort = "medium"
+
         override suspend fun defaultReasoningEffort(): String {
             return defaultEffort
         }
         override suspend fun reasoningEffort(): String {
-            return "medium"
+            return sessionEffort
         }
         override suspend fun modelChoices(): ModelChoices {
             return ModelChoices(
@@ -231,22 +234,27 @@ class ModelSwitchFlowTest {
         show(port) { bot.value }
         await(topBarModelLabel(null, "glm-5.3", "medium"))
 
-        // ops runs another model, and its read is slow: the bar shows a placeholder meanwhile, never karga's model
+        // ops runs another model, and holds its chats at low; its model's read is slow: the bar shows a placeholder
+        // meanwhile, never karga's model
         port.defaultModel = "glm-4.6"
+        port.sessionEffort = "low"
         val gate = CompletableDeferred<Unit>()
         port.modelGate = gate
         bot.value = "ops"
         compose.waitForIdle()
         assertTrue("the bot before's model is not left on the bar", compose.onAllNodesWithText(topBarModelLabel(null, "glm-5.3", "medium")).fetchSemanticsNodes().isEmpty())
         assertTrue("and not 'Not shared' before the read has answered", compose.onAllNodesWithText(com.karga.android.ui.karga.kit.KARGA_NOT_SHARED).fetchSemanticsNodes().isEmpty())
+        // ops's level is read for it too, and karga's is never left beside its model
         gate.complete(Unit)
-        await(topBarModelLabel(null, "glm-4.6", "medium"))
+        await(topBarModelLabel(null, "glm-4.6", "low"))
+        assertTrue("the bot before's level is not left beside the new model", compose.onAllNodesWithText(topBarModelLabel(null, "glm-4.6", "medium")).fetchSemanticsNodes().isEmpty())
 
-        // back to karga: its model again, from a new read
+        // back to karga: its model and its level again, from new reads
         port.defaultModel = "glm-5.3"
+        port.sessionEffort = "medium"
         bot.value = "karga"
         await(topBarModelLabel(null, "glm-5.3", "medium"))
-        compose.waitUntil(5_000) { compose.onAllNodesWithText(topBarModelLabel(null, "glm-4.6", "medium")).fetchSemanticsNodes().isEmpty() }
+        compose.waitUntil(5_000) { compose.onAllNodesWithText(topBarModelLabel(null, "glm-4.6", "low")).fetchSemanticsNodes().isEmpty() }
     }
 }
 

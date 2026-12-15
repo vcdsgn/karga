@@ -293,9 +293,12 @@ internal fun KargaChatStage(
     }
     // The reasoning switch follows the server: read when a chat opens and again whenever the connection is back.
     // A toggle that got no answer goes out once more first, so the switch catches up without being touched again.
-    // The chat's effort level is read on the same occasions (K74), so the top bar and the sheet name it: a pick that got
-    // no answer is never sent again, the server's value settles it.
-    LaunchedEffect(openId, connection) {
+    // karga-dev #27: a bot's reasoning level is its own as well (A12): when the bot on screen changes, nothing of the
+    // bot before is named until this bot's level is read
+    LaunchedEffect(serverProfile) { effort.otherBot() }
+    // The chat's effort level is read on the same occasions, and on every bot switch (K74), so the top bar and the sheet
+    // name it: a pick that got no answer is never sent again, the server's value settles it.
+    LaunchedEffect(openId, serverProfile, connection) {
         if (connection == ConnectionNote.Online) {
             if (reasoningPending) sendReasoning(showReasoning, reasoningEpoch, tap = false)
             effort.read()

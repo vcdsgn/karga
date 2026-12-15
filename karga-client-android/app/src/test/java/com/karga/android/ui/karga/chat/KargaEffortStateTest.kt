@@ -76,6 +76,34 @@ class KargaEffortStateTest {
         assertEquals("xhigh", state.wire)
     }
 
+    /** karga-dev #27: a bot's chats hold their own levels; a switch names nothing of the bot before until this bot's is read. */
+    @Test
+    fun `another bot on screen blanks the last level, and a pick of the bot before never settles`() = runTest {
+        val port = Port()
+        val state = state(port, backgroundScope)
+        state.read()
+        assertEquals("medium", state.wire)
+
+        // a pick on its way belonged to the bot before
+        port.setGate = CompletableDeferred()
+        state.pick(KargaEffort.High)
+        runCurrent()
+        assertEquals(KargaEffort.High, state.pending)
+
+        state.otherBot()
+        assertEquals("nothing of the bot before is named", null, state.wire)
+        assertNull(state.level)
+        assertEquals("and its pick is no longer on its way", null, state.pending)
+
+        port.setGate!!.complete(Unit)
+        runCurrent()
+        assertEquals("the answer of the bot before does not settle here", null, state.wire)
+
+        port.level = "high"
+        state.read()
+        assertEquals("high", state.wire)
+    }
+
     @Test
     fun `a pick goes out as Hermes' own word and settles on its answer`() = runTest {
         val port = Port()
