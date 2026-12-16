@@ -100,8 +100,8 @@ android {
         applicationId = "com.karga.android"
         minSdk = 26
         targetSdk = 36
-        versionCode = 15
-        versionName = "0.1.13"
+        versionCode = 16
+        versionName = "0.1.14"
 
         // D4 (About row): the build's git sha — "0.1.0 (c72b2a0)". Best-effort:
         // outside a work tree (a source archive), or without git, it is

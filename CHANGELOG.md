@@ -3,6 +3,31 @@
 What changed in each release of the Android app and the server, newest first. The version is the app's
 `versionName`, with its Play `versionCode`. Decisions are numbered as in [docs/BRIEF.md](docs/BRIEF.md).
 
+## 0.1.14 (versionCode 16), 2026-12-16
+
+### Fixed
+
+- **The drawer lists the bot's chats from the store, not only the ones of this moment (karga-dev #26).** It asked
+  for fifty live sessions, so after an update of Hermes or of the server it read as a cleared history while every
+  chat sat in the store. It now pages through the bot's store. A stored chat the gateway refuses to replay is
+  forgotten, so one such chat no longer keeps the phone reconnecting for good.
+- **The top bar and the model sheets name the model and the reasoning level of the bot on screen, read again on
+  every switch (karga-dev #27).** They kept what they read once per connection, so after a switch the bar showed
+  the bot before's model or level. A stored chat's own level is read as its own.
+- **The cross on a picture's chip says what the server did (karga-dev #21).** It said "Removed here and on the
+  server." while the server still held the picture, which then went with the next message. Now it is removed
+  only when the server says so; otherwise the phone says the server still holds it.
+- **A long value in Settings cuts no word of its label (karga-dev #27).** The value ends in an ellipsis and the
+  label keeps its line.
+
+### Server
+
+- One observer per bot keeps its own marks (karga-dev #25). With several bots, each pass used to push every
+  tracked chat to every device, every few minutes.
+
+The fixes are in the phone app: install the update on the phone. The server change arrives with `karga update`,
+which follows release tags (K61).
+
 ## 0.1.13 (versionCode 15), 2026-12-15
 
 ### Added
