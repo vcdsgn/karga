@@ -86,11 +86,12 @@ internal class KargaEffortState(private val scope: CoroutineScope, private val c
     }
 
     /**
-     * Another bot is on screen (karga-dev #27): a bot's chats hold their own levels (A12), so the one last named
-     * belonged to the bot before. As [left], and nothing is named until the next read answers: the top bar and the
-     * sheet never show that bot's level beside this bot's model.
+     * Another chat is on screen, of this bot or another (karga-dev #27): a bot's chats hold their own levels (A12), so
+     * the one last named belonged to the chat before. As [left], and nothing is named until the next read answers: the
+     * top bar and the sheet never show that chat's level beside this chat's model, not even while a stored chat is
+     * still being opened, which is when its read waits for it.
      */
-    fun otherBot() {
+    fun anotherChat() {
         left()
         wire = null
     }

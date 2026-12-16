@@ -10,10 +10,12 @@ import com.karga.android.net.ScriptedTransport
 import com.karga.android.net.SessionStore
 import com.karga.android.net.TestFrames
 import com.karga.android.ui.chat.ChatResync
+import com.karga.android.ui.chat.SettingResult
 import com.karga.android.ui.chat.TypedChatController
 import com.karga.android.ui.chat.TypedChatTurn
 import com.karga.android.ui.chat.TypedChatUpdate
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.TestScope
@@ -1100,5 +1102,156 @@ class GatewayChatWatchTest {
             ),
             watched,
         )
+    }
+
+    /**
+     * karga-dev #27: the top bar's reads fire as a chat opens. A stored chat is resumed first, and only then is it the
+     * current chat. A read that went out meanwhile asked for the chat that was on screen before, or named no chat, and
+     * Hermes answered the bot's default: the phone showed `Max` over a chat set to Medium, until a reconnect made the
+     * app read again. A read for the chat on screen waits for the open, and asks for that chat.
+     */
+    @Test
+    fun `a read for the chat on screen waits for the chat being opened, and asks for that chat`() = wired { h ->
+        // a new chat of the bot was on screen: the phone holds no session
+        assertNull(h.sessions.own())
+        val opening = backgroundScope.async { h.port.openChat("stored-9") }
+        runCurrent()
+        assertEquals("the stored chat is resumed first", 1, h.frames("session.resume").size)
+
+        // its transcript is on its way, and the top bar reads the chat's level and its context now
+        val level = backgroundScope.async { h.port.reasoningEffort() }
+        val usage = backgroundScope.async { h.port.contextUsage() }
+        runCurrent()
+        assertEquals("nothing is asked about a chat that is not open yet: ${h.transport.sent.map { it.take(60) }}", 0, h.frames("config.get").size)
+        assertEquals(0, h.frames("session.usage").size)
+        assertFalse("the reads wait", level.isCompleted || usage.isCompleted)
+
+        h.answerLatest(
+            "session.resume",
+            resumed(running = false, "user" to "Hi", "assistant" to "Hello").replace("\"rt-1\"", "\"rt-9\"").replace("\"stored-1\"", "\"stored-9\""),
+        )
+        runCurrent()
+        opening.await()
+        assertEquals("stored-9", h.sessions.own()?.storedSessionId)
+        fun sessionOf(frame: JsonObject): String? = frame["params"]!!.jsonObject["session_id"]?.jsonPrimitive?.content
+        assertEquals("the level is asked for the chat that was opened", "rt-9", sessionOf(h.frames("config.get").single()))
+        assertEquals("and so is its context", "rt-9", sessionOf(h.frames("session.usage").single()))
+        h.answerLatest("config.get", """{"value":"medium"}""")
+        h.answerLatest("session.usage", """{"model":"m-9","context_used":10,"context_max":100,"context_percent":10}""")
+        runCurrent()
+        assertEquals("medium", level.await())
+        assertEquals("m-9", usage.await()?.model)
+    }
+
+    /**
+     * The same after a reconnect: the open chat is re-attached, and the server may give it another runtime id (it
+     * restarted while the phone was away). The reads that fire as the connection is back wait for that, and ask with
+     * the id the chat has now.
+     */
+    @Test
+    fun `a read for the chat on screen waits for its re-attach, and asks with the runtime id the chat has now`() = wired { h ->
+        h.sessions.save(SessionStore.OwnSession(storedSessionId = "stored-1", runtimeSessionId = "rt-1"))
+        // its follower is on, as it is while the chat is on screen
+        following(h)
+        h.answerLatest("session.resume", resumed(running = false, "user" to "Hi", "assistant" to "Hello"))
+        runCurrent()
+
+        // the app was in another app; its return built a new client, and nothing was missed
+        h.watermarks.setSeq("rt-1", 70)
+        org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofSeconds(6))
+        val wire = h.replaced()
+        wire.answerLatest("session.events.since", TestFrames.eventsSinceResult("e2", latestSeq = 70, truncated = false))
+        runCurrent()
+        assertEquals("the re-attach is asked for", 1, wire.sent.count { it.contains("\"session.resume\"") })
+
+        // the connection is back, so the top bar reads the chat's level again now
+        val level = backgroundScope.async { h.port.reasoningEffort() }
+        runCurrent()
+        assertEquals("nothing is asked until the chat is re-attached", 0, wire.sent.count { it.contains("\"config.get\"") })
+        assertFalse(level.isCompleted)
+
+        wire.answerLatest("session.resume", resumed(running = false, "user" to "Hi", "assistant" to "Hello").replace("\"rt-1\"", "\"rt-2\""))
+        settle()
+        val asked = Json.parseToJsonElement(wire.sent.single { it.contains("\"config.get\"") }).jsonObject
+        assertEquals("rt-2", asked["params"]!!.jsonObject["session_id"]!!.jsonPrimitive.content)
+        wire.answerLatest("config.get", """{"value":"medium"}""")
+        runCurrent()
+        assertEquals("medium", level.await())
+    }
+
+    /**
+     * karga-dev #27: a new chat after a stored one is a chat with no session: the record of the chat before is cleared
+     * a moment later, and until then it is not the new chat's. The phone showed the chat before's level over a new chat.
+     */
+    @Test
+    fun `a new chat after a stored one is asked about as no chat, never as the chat before`() = wired { h ->
+        val opening = backgroundScope.async { h.port.openChat("stored-9") }
+        runCurrent()
+        h.answerLatest(
+            "session.resume",
+            resumed(running = false, "user" to "Hi", "assistant" to "Hello").replace("\"rt-1\"", "\"rt-9\"").replace("\"stored-1\"", "\"stored-9\""),
+        )
+        runCurrent()
+        opening.await()
+        assertEquals("rt-9", h.sessions.own()?.runtimeSessionId)
+
+        // New chat: the screen has left the chat; its record is cleared in the background, and is still there now
+        h.port.leaveChat()
+        val level = backgroundScope.async { h.port.reasoningEffort() }
+        runCurrent()
+        val asked = h.frames("config.get").single()["params"]!!.jsonObject
+        assertFalse("asked about no chat: $asked", asked.containsKey("session_id"))
+        h.answerLatest("config.get", """{"value":"max"}""")
+        runCurrent()
+        assertEquals("the bot's default, the level a new chat runs at", "max", level.await())
+    }
+
+    /** The same for a pick on a new chat: it opens a session of its own, never the chat before's. */
+    @Test
+    fun `a pick on a new chat opens a session of its own, never the chat before's`() = wired { h ->
+        val opening = backgroundScope.async { h.port.openChat("stored-9") }
+        runCurrent()
+        h.answerLatest(
+            "session.resume",
+            resumed(running = false, "user" to "Hi", "assistant" to "Hello").replace("\"rt-1\"", "\"rt-9\"").replace("\"stored-1\"", "\"stored-9\""),
+        )
+        runCurrent()
+        opening.await()
+
+        h.port.leaveChat()
+        val pick = backgroundScope.async { h.port.setReasoningEffort("low") }
+        runCurrent()
+        assertEquals("a session is opened for the new chat", 1, h.frames("session.create").size)
+        assertTrue("nothing is set on the chat before", h.frames("config.set").isEmpty())
+        h.answerLatest("session.create", """{"session_id":"rt-12","stored_session_id":"stored-12","message_count":0,"messages":[],"info":{}}""")
+        runCurrent()
+        assertEquals("rt-12", h.frames("config.set").single()["params"]!!.jsonObject["session_id"]!!.jsonPrimitive.content)
+        h.answerLatest("config.set", """{"key":"reasoning","value":"low"}""")
+        runCurrent()
+        assertEquals(SettingResult.Taken, pick.await())
+    }
+
+    /**
+     * The launch restore is settled the same way: the app starts on the last chat, the top bar reads as the screen
+     * comes up, and the server may give the chat another runtime id than the one the phone remembers. The read waits
+     * for the restore, and asks with the id the chat has now.
+     */
+    @Test
+    fun `a read at a launch waits for the chat's restore, and asks with the runtime id the chat has now`() = wired { h ->
+        h.sessions.save(SessionStore.OwnSession(storedSessionId = "stored-1", runtimeSessionId = "rt-old"))
+        val restoring = backgroundScope.async { h.port.history() }
+        val level = backgroundScope.async { h.port.reasoningEffort() }
+        runCurrent()
+        assertEquals("the last chat is resumed first", 1, h.frames("session.resume").size)
+        assertEquals("nothing is asked until it is restored: ${h.transport.sent.map { it.take(60) }}", 0, h.frames("config.get").size)
+
+        h.answerLatest("session.resume", resumed(running = false, "user" to "Hi", "assistant" to "Hello"))
+        runCurrent()
+        restoring.await()
+        fun sessionOf(frame: JsonObject): String? = frame["params"]!!.jsonObject["session_id"]?.jsonPrimitive?.content
+        assertEquals("asked for the chat as the server holds it now", "rt-1", sessionOf(h.frames("config.get").single()))
+        h.answerLatest("config.get", """{"value":"medium"}""")
+        runCurrent()
+        assertEquals("medium", level.await())
     }
 }

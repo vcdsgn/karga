@@ -458,6 +458,13 @@ internal fun interface TypedChatPort {
     /** The earlier turns of the stored chat, oldest first, so a restart shows the conversation again (F06). */
     suspend fun history(): List<TypedChatTurn> = emptyList()
 
+    /**
+     * The screen has left its chat for a new one: from this moment no chat is current, until one is opened or a send
+     * opens one. Synchronous, and called before the screen shows the new chat: a read for the chat on screen that
+     * fires then finds no session, while [forgetSession]'s clearing of the last chat's record is still on its way.
+     */
+    fun leaveChat() {}
+
     /** Forgets the stored chat, so the next send starts a new one. */
     suspend fun forgetSession() {}
 }
@@ -1498,6 +1505,24 @@ internal open class TypedChatController(
 
     private var historyLoaded = false
 
+    /**
+     * How many chats have been shown on this screen: a new chat, one opened from the list, a bot's chat, or the last one
+     * a launch restored. The screen reads a chat's model and level again whenever it changes: the restored chat is on
+     * screen with no chat id of its own, so New chat over it changed nothing the screen reads by (karga-dev #27: the
+     * new chat kept the restored chat's level).
+     */
+    private val shown = MutableStateFlow(0)
+    val chatsShown = shown.asStateFlow()
+
+    /**
+     * No chat is current from this moment, before the screen shows a new one: a read for the new chat must not find the
+     * chat before's session while its record is still being forgotten (karga-dev #27).
+     */
+    private fun leaveForNewChat() {
+        port.leaveChat()
+        scope.launch { port.forgetSession() }
+    }
+
     /** The turn the port marked as running in a transcript it read: none when the server has nothing in flight. */
     private fun runningId(turns: List<TypedChatTurn>): String? = turns.lastOrNull { it.turnId != null && it.status == TypedChatTurn.Status.Sending }?.turnId
 
@@ -1514,12 +1539,14 @@ internal open class TypedChatController(
             } catch (failure: Exception) {
                 emptyList()
             }
-            mutableState.value = if (turns.isNotEmpty() && mutableState.value.turns.isEmpty()) {
+            val restored = turns.isNotEmpty() && mutableState.value.turns.isEmpty()
+            mutableState.value = if (restored) {
                 // a turn the server has running as the chat is read is shown in flight, and followed (M2.0)
                 mutableState.value.copy(turns = turns, loadingChat = false, runningTurnId = runningId(turns))
             } else {
                 mutableState.value.copy(loadingChat = false)
             }
+            if (restored) shown.value++
         }
     }
 
@@ -1549,6 +1576,7 @@ internal open class TypedChatController(
     fun openChat(id: String): Boolean {
         if (mutableState.value.busy && !opensWhileBusy) return false
         generation++
+        shown.value++
         val before = mutableState.value
         // the chat being opened shows placeholders at once, not the previous chat and not the empty greeting
         mutableState.value = TypedChatState(draft = before.draft, loadingChat = true)
@@ -1573,11 +1601,12 @@ internal open class TypedChatController(
      */
     fun switchBot(id: String?, draft: String) {
         generation++
+        shown.value++
         val mine = generation
         active?.cancel()
         if (id == null) {
+            leaveForNewChat()
             mutableState.value = TypedChatState(draft = draft)
-            scope.launch { port.forgetSession() }
             return
         }
         mutableState.value = TypedChatState(draft = draft, loadingChat = true)
@@ -1592,6 +1621,7 @@ internal open class TypedChatController(
             if (generation != mine) return@launch
             val typed = mutableState.value.draft
             if (turns.isEmpty()) {
+                port.leaveChat()
                 port.forgetSession()
                 mutableState.value = TypedChatState(draft = typed)
             } else {
@@ -1783,8 +1813,9 @@ internal open class TypedChatController(
 
     open fun newChat() {
         generation++
+        shown.value++
         active?.cancel()
+        leaveForNewChat()
         mutableState.value = TypedChatState()
-        scope.launch { port.forgetSession() }
     }
 }

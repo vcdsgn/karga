@@ -6,8 +6,10 @@ import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onLast
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import com.karga.android.ClientRuntime
 import com.karga.android.audio.VoiceCapture
 import com.karga.android.debug.FrameHostActivity
 import com.karga.android.domain.ModelPicker
@@ -15,17 +17,22 @@ import com.karga.android.net.SttSettings
 import com.karga.android.stt.SttController
 import com.karga.android.stt.StubEngine
 import com.karga.android.ui.chat.ChatSummary
+import com.karga.android.ui.chat.ContextUsage
 import com.karga.android.ui.chat.ModelChoiceProvider
 import com.karga.android.ui.chat.ModelChoiceRow
 import com.karga.android.ui.chat.ModelChoices
 import com.karga.android.ui.chat.ModelSwitch
 import com.karga.android.ui.chat.TypedChatPort
+import com.karga.android.ui.chat.TypedChatTurn
 import com.karga.android.ui.chat.TypedChatUpdate
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.emptyFlow
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -126,7 +133,32 @@ class ModelSwitchFlowTest {
             return defaultEffort
         }
         override suspend fun reasoningEffort(): String {
-            return sessionEffort
+            effortGate?.await()
+            return restored ?: sessionEffort
+        }
+
+        /** karga-dev #27: the chat a launch restores, with its own level while it is the chat on screen; null: none. */
+        var restored: String? = null
+
+        override suspend fun history() =
+            restored?.let { listOf(TypedChatTurn(prompt = "Hi", status = TypedChatTurn.Status.Complete)) } ?: emptyList()
+
+        override fun leaveChat() {
+            restored = null
+        }
+
+        /** karga-dev #27: while set, a read of the chat's level waits on it, as a chat that is still being opened does. */
+        var effortGate: CompletableDeferred<Unit>? = null
+
+        /** A stored chat opens, with one turn. */
+        override suspend fun openChat(id: String) = listOf(TypedChatTurn(prompt = "Hi", status = TypedChatTurn.Status.Complete))
+
+        /** The context counters of the chat on screen, read after the same wait; null unless a test sets them. */
+        var usage: ContextUsage? = null
+
+        override suspend fun contextUsage(): ContextUsage? {
+            effortGate?.await()
+            return usage
         }
         override suspend fun modelChoices(): ModelChoices {
             return ModelChoices(
@@ -154,14 +186,14 @@ class ModelSwitchFlowTest {
         }
     }
 
-    private fun show(port: Port, bot: () -> String = { "karga" }) {
+    private fun show(port: Port, bots: KargaBotsPort = KargaBotsPort.None, opens: Flow<ClientRuntime.BotOpenRequest>? = null, bot: () -> String = { "karga" }) {
         val mic = object : VoiceCapture {
             override val frames = emptyFlow<VoiceCapture.Frame>()
             override fun start() = Unit
             override fun stop() = Unit
         }
         val live = KargaLiveChat(scope, SttController(mic, StubEngine(), scope, hasMicrophonePermission = { false }), { SttSettings() }, port)
-        compose.setContent { KargaChatRoute(live, dictationOn = false, serverHost = "studio", serverProfile = bot()) }
+        compose.setContent { KargaChatRoute(live, dictationOn = false, serverHost = "studio", serverProfile = bot(), bots = bots, botOpenRequests = opens) }
     }
 
     private fun await(text: String) {
@@ -255,6 +287,66 @@ class ModelSwitchFlowTest {
         bot.value = "karga"
         await(topBarModelLabel(null, "glm-5.3", "medium"))
         compose.waitUntil(5_000) { compose.onAllNodesWithText(topBarModelLabel(null, "glm-4.6", "low")).fetchSemanticsNodes().isEmpty() }
+    }
+
+    /**
+     * karga-dev #27: a stored chat is read for itself once it is open (the port waits for the open). Until that read
+     * answers, the top bar names nothing of the chat before, neither its level nor its context (which names its
+     * model): V's phone showed `Max`, the chat before's level, over a chat set to Medium for as long as that chat took
+     * to load.
+     */
+    @Test
+    fun `a chat that opens names nothing of the chat before, and then its own`() {
+        val port = Port()
+        val row = KargaBotRow(name = "karga", isDefault = true)
+        val bots = object : KargaBotsPort by KargaBotsPort.None {
+            override val ui = MutableStateFlow<KargaBotsUi?>(KargaBotsUi(server = "studio", active = "karga", rail = listOf(row), all = listOf(row)))
+        }
+        val opens = MutableSharedFlow<ClientRuntime.BotOpenRequest>(extraBufferCapacity = 1)
+        // the chat before runs glm-4.6 by its own pick, at medium: the bar names both
+        port.usage = ContextUsage(model = "glm-4.6", used = 10L, max = 100L, percent = 10, compressions = 0)
+        show(port, bots = bots, opens = opens)
+        await(topBarModelLabel("glm-4.6", null, "medium"))
+
+        // a stored chat of the same bot opens, as a notice's tap opens it: its transcript and then its level and its
+        // context are on their way
+        port.sessionEffort = "low"
+        port.usage = ContextUsage(model = "glm-5.3", used = 10L, max = 100L, percent = 10, compressions = 0)
+        val gate = CompletableDeferred<Unit>()
+        port.effortGate = gate
+        opens.tryEmit(ClientRuntime.BotOpenRequest(bot = "karga", storedId = "stored-9"))
+        compose.waitForIdle()
+        assertTrue("the chat before's level is not left on the bar", compose.onAllNodesWithText(topBarModelLabel("glm-4.6", null, "medium")).fetchSemanticsNodes().isEmpty())
+        assertTrue("nor beside the bot's own model", compose.onAllNodesWithText(topBarModelLabel(null, "glm-5.3", "medium")).fetchSemanticsNodes().isEmpty())
+        assertTrue("nor its context, which would name the chat before's model", compose.onAllNodesWithText("glm-4.6").fetchSemanticsNodes().isEmpty())
+
+        // the chat is open and read: its own model and level
+        gate.complete(Unit)
+        await(topBarModelLabel("glm-5.3", null, "low"))
+    }
+
+    /**
+     * karga-dev #27: the chat a launch restores is on screen with no chat id of its own in the route, so New chat over
+     * it changed no chat id and the top bar kept the restored chat's level over the new chat on V's phone. The
+     * controller counts the chats it shows, that one included, and the bar is read again for the new chat.
+     */
+    @Test
+    fun `a new chat over the chat a launch restored names the new chat's level, not the restored chat's`() {
+        val port = Port().apply { restored = "high" }
+        show(port)
+        // the launch restores the last chat: its transcript, and its own level on the bar
+        await("Hi")
+        await(topBarModelLabel(null, "glm-5.3", "high"))
+
+        // New chat over it: the new chat's level is on its way, and the restored chat's is not left on the bar meanwhile
+        val gate = CompletableDeferred<Unit>()
+        port.effortGate = gate
+        compose.onNodeWithContentDescription("New chat").performClick()
+        compose.waitForIdle()
+        assertTrue("the restored chat's level is not left on the bar", compose.onAllNodesWithText(topBarModelLabel(null, "glm-5.3", "high")).fetchSemanticsNodes().isEmpty())
+        gate.complete(Unit)
+        await(topBarModelLabel(null, "glm-5.3", "medium"))
+        assertTrue("the transcript of the chat before is gone with it", compose.onAllNodesWithText("Hi").fetchSemanticsNodes().isEmpty())
     }
 }
 

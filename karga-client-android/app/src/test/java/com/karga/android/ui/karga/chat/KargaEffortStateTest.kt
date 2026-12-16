@@ -90,7 +90,7 @@ class KargaEffortStateTest {
         runCurrent()
         assertEquals(KargaEffort.High, state.pending)
 
-        state.otherBot()
+        state.anotherChat()
         assertEquals("nothing of the bot before is named", null, state.wire)
         assertNull(state.level)
         assertEquals("and its pick is no longer on its way", null, state.pending)

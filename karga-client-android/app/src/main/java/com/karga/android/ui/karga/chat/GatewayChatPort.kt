@@ -96,6 +96,8 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
 import com.karga.android.contract.generated.ClarifyQuestion
 import kotlinx.coroutines.CoroutineScope
@@ -184,25 +186,29 @@ internal class GatewayChatPort(
         val routerRuns = runningTurnId != null || ownRunning
         try {
             val askedAt = System.nanoTime()
-            var deferred = whole
-            var resumed = client.sessionResume(SessionResumeParams(sessionId = stored, source = "karga", deferHistory = deferred))
-            // the router and the server disagree on what runs: the turn's start or its end never reached the
-            // screen, and the transcript has it
-            if (deferred && (resumed.running == true) != routerRuns) {
-                deferred = false
-                resumed = client.sessionResume(SessionResumeParams(sessionId = stored, source = "karga"))
+            // under [settling] from the resume on: a read for the chat on screen that fires as the connection is back
+            // waits for this, and asks with the runtime id the server gives the chat now, not with the one it had before
+            val settled = settling.withLock {
+                val deferred = whole
+                val first = client.sessionResume(SessionResumeParams(sessionId = stored, source = "karga", deferHistory = deferred))
+                // the router and the server disagree on what runs: the turn's start or its end never reached the
+                // screen, and the transcript has it
+                val kept = deferred && (first.running == true) == routerRuns
+                val resumed = if (deferred && !kept) client.sessionResume(SessionResumeParams(sessionId = stored, source = "karga")) else first
+                if (resumed.sessionId != own.runtimeSessionId) {
+                    remember(own.copy(runtimeSessionId = resumed.sessionId))
+                    if (runningSession == own.runtimeSessionId) runningSession = resumed.sessionId
+                }
+                openChat.value = stored
+                ownStored.value = openChat.value
+                openRuntime = resumed.sessionId
+                // without the transcript the screen's turns are left as the replay left them
+                (deferred && kept) to resumed
             }
-            // without the transcript the screen's turns are left as the replay left them
-            val turns = if (deferred) null else rowsOf(resumed, stored, runningTurnId ?: JOINED_TURN_ID)
-            if (resumed.sessionId != own.runtimeSessionId) {
-                sessions.save(own.copy(runtimeSessionId = resumed.sessionId))
-                if (runningSession == own.runtimeSessionId) runningSession = resumed.sessionId
-            }
+            val (replayed, resumed) = settled
+            val turns = if (replayed) null else rowsOf(resumed, stored, runningTurnId ?: JOINED_TURN_ID)
             // the reply's end may have been sent while no socket was attached: the transcript has it either way
             val running = resumed.running == true
-            openChat.value = stored
-            ownStored.value = openChat.value
-            openRuntime = resumed.sessionId
             if (running) runningTurnId = runningTurnId ?: JOINED_TURN_ID
             chatResyncs.tryEmit(
                 ChatResync(
@@ -355,6 +361,22 @@ internal class GatewayChatPort(
     /** The open chat's runtime id on the server; a reconnect can give it another one. */
     @Volatile
     private var openRuntime: String? = null
+
+    /**
+     * Held while the chat on screen is settled on the server: opened from the list ([openChat]), restored by a launch
+     * ([history]) or re-attached after a reconnect ([reattach]). Until that is done the session it has there is not
+     * known, and the record still names the chat that was on screen before. A call that speaks for the chat on screen therefore takes its session through
+     * [settledSession], and never asks for the chat before (karga-dev #27: a stored chat's own level was read as the
+     * bot's default, because the read fired as the chat opened and went out without the chat's session).
+     */
+    private val settling = Mutex()
+
+    /**
+     * True from [leaveChat] until a chat is the current one again ([remember]). The screen has left its chat for a
+     * new one, and until [forgetSession] has cleared the last chat's record a read would still find it (karga-dev #27:
+     * a new chat read the chat before's level). No chat is current meanwhile, so nothing is asked or sent for one.
+     */
+    private val leftForNew = MutableStateFlow(false)
 
     /** The watcher's channel, open while the chat is followed; the router runs while it is. */
     @Volatile
@@ -764,11 +786,23 @@ internal class GatewayChatPort(
         resumed ?: return
         openRuntime = resumed.sessionId
         val own = sessions.own() ?: return
-        if (own.runtimeSessionId != resumed.sessionId) sessions.save(own.copy(runtimeSessionId = resumed.sessionId))
+        if (own.runtimeSessionId != resumed.sessionId) remember(own.copy(runtimeSessionId = resumed.sessionId))
         if (runningSession == own.runtimeSessionId) runningSession = resumed.sessionId
     }
 
     private fun isOpenChat(id: String?): Boolean = id != null && (id == openRuntime || id == runningSession)
+
+    /**
+     * The record of the chat on screen, once the chat being settled is: an open or a re-attach in flight is waited for.
+     * Null when no chat is current: a new chat before its first send, or the screen has left its chat for a new one
+     * and the last chat's record is still being forgotten ([leaveChat]).
+     */
+    private suspend fun settledSession(): SessionStore.OwnSession? = settling.withLock { sessions.own()?.takeUnless { leftForNew.value } }
+
+    /** Waits for the chat being opened or re-attached, so that what is set for the chat on screen lands on it, not on the chat before. */
+    private suspend fun awaitSettled() {
+        settling.withLock { }
+    }
 
     private fun resetTurn() {
         reasoningStarted = null
@@ -1247,18 +1281,24 @@ internal class GatewayChatPort(
     override suspend fun openChat(id: String): List<TypedChatTurn> {
         val client = awaitOnline() ?: return emptyList()
         return try {
-            val resumed = client.sessionResume(SessionResumeParams(sessionId = id, source = "karga"))
+            // under [settling] from the resume on: a read for the chat on screen that fires now waits for it, and then
+            // asks for this chat's session, not for the chat that was on screen before
+            val resumed = settling.withLock {
+                val resumed = client.sessionResume(SessionResumeParams(sessionId = id, source = "karga"))
+                val stored = resumed.storedSessionId ?: id
+                remember(
+                    SessionStore.OwnSession(
+                        storedSessionId = stored,
+                        runtimeSessionId = resumed.sessionId,
+                        mintedShell = false,
+                    ),
+                )
+                openChat.value = stored
+                ownStored.value = openChat.value
+                openRuntime = resumed.sessionId
+                resumed
+            }
             val stored = resumed.storedSessionId ?: id
-            sessions.save(
-                SessionStore.OwnSession(
-                    storedSessionId = stored,
-                    runtimeSessionId = resumed.sessionId,
-                    mintedShell = false,
-                ),
-            )
-            openChat.value = stored
-            ownStored.value = openChat.value
-            openRuntime = resumed.sessionId
             if (resumed.running == true) positionStream(resumed.inflight?.assistant)
             // the pictures this phone kept for the chat's rows go back on their messages (F19.05, issue #4)
             rowsOf(resumed, stored, JOINED_TURN_ID)
@@ -1446,7 +1486,7 @@ internal class GatewayChatPort(
     /** The models the server can use (F18.02, model.options), with the model this chat uses now. Null when they cannot be read. */
     override suspend fun modelChoices(): ModelChoices? {
         val client = awaitOnline() ?: return null
-        val sessionId = sessions.own()?.runtimeSessionId
+        val sessionId = settledSession()?.runtimeSessionId
         return try {
             // the same listing Telegram's picker is built from: the providers the user logged in to or set up in Hermes
             val options = client.request("model.options", KargaModelMenu.optionsParams(sessionId))
@@ -1767,7 +1807,7 @@ internal class GatewayChatPort(
     /** The reasoning effort this chat uses (config.get reasoning), read only. Null when unknown. */
     override suspend fun reasoningEffort(): String? {
         val client = awaitOnline() ?: return null
-        val sessionId = sessions.own()?.runtimeSessionId
+        val sessionId = settledSession()?.runtimeSessionId
         return try {
             val result = client.request("config.get", buildJsonObject {
                 put("key", "reasoning")
@@ -1806,6 +1846,8 @@ internal class GatewayChatPort(
      * once if the runtime id went stale after a server restart.
      */
     override suspend fun setReasoningEffort(effort: String): SettingResult = settingChange("setReasoningEffort") { client ->
+        // a pick made as the chat opens is this chat's, not the chat before's
+        awaitSettled()
         withSessionRetry(client) { sessionId ->
             val response = client.request("config.set", buildJsonObject {
                 put("key", "reasoning")
@@ -1817,7 +1859,7 @@ internal class GatewayChatPort(
         }
     }
 
-    override suspend fun mediaSessionId(): String? = sessions.own()?.let { it.storedSessionId ?: it.runtimeSessionId }
+    override suspend fun mediaSessionId(): String? = settledSession()?.let { it.storedSessionId ?: it.runtimeSessionId }
 
     /**
      * Hermes only streams reasoning to clients when `display.show_reasoning` is on (agent_callbacks
@@ -1843,7 +1885,7 @@ internal class GatewayChatPort(
     /** `config.set reasoning show|hide`, as Hermes Desktop's /reasoning does; this chat follows at once. */
     override suspend fun setShowReasoning(show: Boolean): SettingResult = settingChange("setShowReasoning") { client ->
         val value = if (show) "show" else "hide"
-        val currentSession = sessions.own()?.runtimeSessionId
+        val currentSession = settledSession()?.runtimeSessionId
         if (currentSession == null) {
             client.request("config.set", buildJsonObject {
                 put("key", "reasoning")
@@ -1865,7 +1907,7 @@ internal class GatewayChatPort(
     /** The context counters for this chat (F21, session.usage). Null when they cannot be read; nothing is guessed. */
     override suspend fun contextUsage(): ContextUsage? {
         val client = awaitOnline() ?: return null
-        val sessionId = sessions.own()?.runtimeSessionId ?: return null
+        val sessionId = settledSession()?.runtimeSessionId ?: return null
         return try {
             val result = client.request("session.usage", buildJsonObject { put("session_id", sessionId) }).frame.result?.jsonObject
                 ?: return null
@@ -1887,7 +1929,7 @@ internal class GatewayChatPort(
     /** Compresses the older turns of this idle chat (F21.03, session.compress). Null when it was not compressed. */
     override suspend fun compressContext(): ContextCompressed? {
         val client = awaitOnline() ?: return null
-        val sessionId = sessions.own()?.runtimeSessionId ?: return null
+        val sessionId = settledSession()?.runtimeSessionId ?: return null
         return try {
             val result = client.request("session.compress", buildJsonObject { put("session_id", sessionId) }).frame.result?.jsonObject
                 ?: return null
@@ -1917,7 +1959,7 @@ internal class GatewayChatPort(
         return try {
             val result = client.request("complete.slash", buildJsonObject {
                 put("text", text)
-                sessions.own()?.runtimeSessionId?.let { put("session_id", it) }
+                settledSession()?.runtimeSessionId?.let { put("session_id", it) }
             }).frame.result?.jsonObject ?: return emptyList()
             val items = result["items"]?.jsonArray ?: return emptyList()
             items.mapNotNull { element ->
@@ -1995,7 +2037,7 @@ internal class GatewayChatPort(
     override suspend fun goalStatus(): String? {
         val client = awaitOnline() ?: return null
         // a chat without a session has no goal, and none is created just to ask
-        val sessionId = sessions.own()?.runtimeSessionId ?: return null
+        val sessionId = settledSession()?.runtimeSessionId ?: return null
         return try {
             client.request("slash.exec", buildJsonObject {
                 put("session_id", sessionId)
@@ -2288,9 +2330,21 @@ internal class GatewayChatPort(
         }
     }
 
+    override fun leaveChat() {
+        leftForNew.value = true
+        ownStored.value = null
+        openRuntime = null
+    }
+
     override suspend fun forgetSession() {
         ownStored.value = null
-        sessions.clear()
+        settling.withLock { sessions.clear() }
+    }
+
+    /** Makes [session] the current chat's record: a chat is current again after the screen left the one before. */
+    private suspend fun remember(session: SessionStore.OwnSession) {
+        sessions.save(session)
+        leftForNew.value = false
     }
 
     /**
@@ -2313,22 +2367,27 @@ internal class GatewayChatPort(
             val params = SessionResumeParams(sessionId = stored.storedSessionId, source = "karga")
             // Hermes builds the chat's agent inside session.resume (a long chat on a slow provider can take more than
             // the request's 30 s): a resume it did not answer in time is asked once more before the chat shows empty
-            val resumed = try {
-                client.sessionResume(params)
-            } catch (slow: com.karga.android.net.RpcTimeoutException) {
-                android.util.Log.w(TAG, "history: resume not answered in time, asking again")
-                client.sessionResume(params)
+            // under [settling] from the resume on, as an open is: a read that fires meanwhile asks for the chat as the
+            // server holds it now
+            val resumed = settling.withLock {
+                val resumed = try {
+                    client.sessionResume(params)
+                } catch (slow: com.karga.android.net.RpcTimeoutException) {
+                    android.util.Log.w(TAG, "history: resume not answered in time, asking again")
+                    client.sessionResume(params)
+                }
+                remember(
+                    stored.copy(
+                        storedSessionId = resumed.storedSessionId ?: stored.storedSessionId,
+                        runtimeSessionId = resumed.sessionId,
+                        mintedShell = false,
+                    ),
+                )
+                openChat.value = resumed.storedSessionId ?: stored.storedSessionId
+                ownStored.value = openChat.value
+                openRuntime = resumed.sessionId
+                resumed
             }
-            sessions.save(
-                stored.copy(
-                    storedSessionId = resumed.storedSessionId ?: stored.storedSessionId,
-                    runtimeSessionId = resumed.sessionId,
-                    mintedShell = false,
-                ),
-            )
-            openChat.value = resumed.storedSessionId ?: stored.storedSessionId
-            ownStored.value = openChat.value
-            openRuntime = resumed.sessionId
             android.util.Log.i(TAG, "history: resumed messages=${resumed.messages.size}")
             // the chat's turn that runs is shown from these rows: a piece that streams next continues from their end
             if (resumed.running == true) positionStream(resumed.inflight?.assistant)
@@ -2338,9 +2397,11 @@ internal class GatewayChatPort(
         } catch (rejected: RpcException) {
             // diagnostics carry the exception class and message only, never chat content
             android.util.Log.w(TAG, "history: resume rejected: ${rejected.javaClass.simpleName}: ${rejected.message}")
-            sessions.clear()
-            openChat.value = null
-            ownStored.value = openChat.value
+            settling.withLock {
+                sessions.clear()
+                openChat.value = null
+                ownStored.value = openChat.value
+            }
             emptyList()
         } catch (failure: Exception) {
             android.util.Log.w(TAG, "history: failed: ${failure.javaClass.simpleName}: ${failure.message}")
@@ -2507,7 +2568,7 @@ internal class GatewayChatPort(
         if (own != null) {
             val nextStored = stored ?: own.storedSessionId
             if (own.runtimeSessionId != runtime || own.storedSessionId != nextStored) {
-                sessions.save(own.copy(storedSessionId = nextStored, runtimeSessionId = runtime))
+                remember(own.copy(storedSessionId = nextStored, runtimeSessionId = runtime))
             }
             if (runningSession == own.runtimeSessionId) runningSession = runtime
         }
@@ -2549,14 +2610,14 @@ internal class GatewayChatPort(
     }
 
     private suspend fun sessionFor(client: GatewayClient): String {
-        sessions.own()?.let {
+        settledSession()?.let {
             openChat.value = it.storedSessionId
             ownStored.value = openChat.value
             openRuntime = it.runtimeSessionId
             return it.runtimeSessionId
         }
         val created = client.sessionCreate(SessionCreateParams(source = "karga"))
-        sessions.save(
+        remember(
             SessionStore.OwnSession(
                 storedSessionId = created.storedSessionId,
                 runtimeSessionId = created.sessionId,

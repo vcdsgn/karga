@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
@@ -282,23 +283,30 @@ internal fun KargaChatStage(
             modelsLoading = false
         }
     }
-    // a chat that is opened or started fresh shows its own model again
-    LaunchedEffect(openId) {
+    // karga-dev #27: the chat a launch restores is on screen with no chat id of its own, so New chat over it leaves
+    // [openId] as it was; the controller counts the chats it shows, that one included, and the screen follows the count
+    val chatsShown by karga.chat.chatsShown.collectAsState()
+    // a chat that is opened, started fresh or restored by a launch shows its own model again
+    LaunchedEffect(openId, chatsShown) {
         chatModel = null
-        // an effort pick still on its way belonged to the chat that was left; its answer must not settle on this one
-        effort.left()
+        // an effort pick still on its way belonged to the chat that was left; its answer must not settle on this one.
+        // The level and the context are read for this chat, a stored chat once it is open (the port waits for that),
+        // and nothing of the chat before is named until then (karga-dev #27: a large chat's load showed the chat
+        // before's level over it)
+        effort.anotherChat()
         // K58: the demo answers the context for the chat on screen, so it is told which one before the read
         demo?.showing(openId)
+        usage = null
         usage = karga.chat.contextUsage()
     }
     // The reasoning switch follows the server: read when a chat opens and again whenever the connection is back.
     // A toggle that got no answer goes out once more first, so the switch catches up without being touched again.
     // karga-dev #27: a bot's reasoning level is its own as well (A12): when the bot on screen changes, nothing of the
     // bot before is named until this bot's level is read
-    LaunchedEffect(serverProfile) { effort.otherBot() }
+    LaunchedEffect(serverProfile) { effort.anotherChat() }
     // The chat's effort level is read on the same occasions, and on every bot switch (K74), so the top bar and the sheet
     // name it: a pick that got no answer is never sent again, the server's value settles it.
-    LaunchedEffect(openId, serverProfile, connection) {
+    LaunchedEffect(openId, chatsShown, serverProfile, connection) {
         if (connection == ConnectionNote.Online) {
             if (reasoningPending) sendReasoning(showReasoning, reasoningEpoch, tap = false)
             effort.read()
@@ -381,8 +389,8 @@ internal fun KargaChatStage(
     }
     LaunchedEffect(Unit) { runner.watchGoalLines() }
     // another chat on screen is another goal; a returning connection only reads the same one again
-    LaunchedEffect(openId) { runner.forgetGoal() }
-    LaunchedEffect(openId, connection) {
+    LaunchedEffect(openId, chatsShown) { runner.forgetGoal() }
+    LaunchedEffect(openId, chatsShown, connection) {
         if (connection == ConnectionNote.Online) runner.hydrate()
     }
     // karga-dev #24: what waits is kept for the chat it was typed in, so that it is there again when the chat is reopened
