@@ -1405,20 +1405,27 @@ internal class GatewayChatPort(
 
     /**
      * karga-dev #21: takes an attached picture off the server's session (`image.detach`), so the chip's cross removes it
-     * there too. False when the server could not be told: the picture is still staged there.
+     * there too. True only on an answer that says so: Hermes answers `ok` with `detached` true or false, and `4001
+     * session not found` for a chat it no longer holds in memory (a quiet one: a session that is not mid-turn is
+     * dropped shortly after its socket goes or its last call). An error is thrown here, so [withSessionRetry] resumes
+     * the chat and asks again; a refusal that stays is false, and the picture is still staged: it goes with the next
+     * message, as the notice then says.
      */
     override suspend fun detach(path: String): Boolean {
         val client = awaitOnline() ?: return false
         return try {
-            withSessionRetry(client) { sessionId ->
-                client.request("image.detach", buildJsonObject {
+            val gone = withSessionRetry(client) { sessionId ->
+                val response = client.request("image.detach", buildJsonObject {
                     put("session_id", sessionId)
                     put("path", path)
                 })
-                Unit
+                response.frame.error?.let { throw RpcException(it.code, it.message, it.data) }
+                val detached = (response.frame.result as? JsonObject)?.get("detached")?.jsonPrimitive?.booleanOrNull
+                if (detached != true) android.util.Log.w(TAG, "detach: the server did not confirm it: detached=$detached")
+                detached == true
             }
-            stagedPictures.remove(path)
-            true
+            if (gone) stagedPictures.remove(path)
+            gone
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (failure: Exception) {
