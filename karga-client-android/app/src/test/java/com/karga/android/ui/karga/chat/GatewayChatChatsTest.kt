@@ -16,7 +16,9 @@ import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -26,8 +28,9 @@ import org.robolectric.annotation.Config
 
 /**
  * The drawer's chats through the real port over a scripted socket (karga-dev #26): on Hermes 1.0.0's wire the
- * bot's store is read page by page, whatever is live; a gateway that refuses a page is asked another way; a
- * server on an older wire is asked as before. The ids are synthetic.
+ * bot's store is read from both its feeds, the open chats first and the stored pages after (karga-dev #30); a
+ * gateway that refuses a page is asked another way; a server on an older wire is asked as before. The ids are
+ * synthetic.
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
@@ -46,7 +49,22 @@ class GatewayChatChatsTest {
         val clients = MutableStateFlow<GatewayClient?>(client)
         val port = GatewayChatPort(clients, InMemorySessionStore(), scope = scope.backgroundScope)
 
-        fun runCurrent() = scope.runCurrent()
+        /** What a request of the live feed is answered with when the test does not answer it (karga-dev #30); null leaves it to the test. */
+        var liveAnswer: String? = """{"sessions":[],"scope":"live"}"""
+
+        private val answeredLive = HashSet<String>()
+
+        /** Runs the port, then answers a live-feed request it sent with [liveAnswer], and runs it again. */
+        fun runCurrent() {
+            scope.runCurrent()
+            liveAnswer?.let { result ->
+                for (request in liveFrames()) {
+                    val id = Json.parseToJsonElement(request).jsonObject["id"].toString()
+                    if (answeredLive.add(id)) transport.frame(TestFrames.respondTo(request, result))
+                }
+            }
+            scope.runCurrent()
+        }
 
         fun start() {
             client.start()
@@ -63,8 +81,26 @@ class GatewayChatChatsTest {
             assertTrue("the socket is up", client.status.value is com.karga.android.net.TransportStatus.Online)
         }
 
-        fun listings(): List<JsonObject> =
+        /** Every `session.list` the port sent, stored pages and live feed alike. */
+        fun allListings(): List<JsonObject> =
             transport.sent.filter { it.contains("\"session.list\"") }.map { Json.parseToJsonElement(it).jsonObject }
+
+        private fun isLive(request: JsonObject): Boolean =
+            request["params"]!!.jsonObject["scope"]?.jsonPrimitive?.contentOrNull == "live"
+
+        /** The stored pages' requests (karga-dev #26). */
+        fun listings(): List<JsonObject> = allListings().filterNot(::isLive)
+
+        /** The live feed's requests (karga-dev #30). */
+        fun liveListings(): List<JsonObject> = allListings().filter(::isLive)
+
+        private fun liveFrames(): List<String> =
+            transport.sent.filter { it.contains("\"session.list\"") && isLive(Json.parseToJsonElement(it).jsonObject) }
+
+        /** The newest request of the live feed is refused. */
+        fun refuseLive(code: Int = -32602, message: String = "invalid_params") {
+            transport.frame(TestFrames.respondErrorTo(liveFrames().last(), code, message))
+        }
 
         /** The newest request's params. */
         fun asked(): JsonObject = listings().last()["params"]!!.jsonObject
@@ -174,6 +210,44 @@ class GatewayChatChatsTest {
         runCurrent()
         assertEquals(StoredChats.MAX_PAGES, listings().size)
         assertEquals((0 until StoredChats.MAX_PAGES).map { "k-$it" }, read.await().map { it.id })
+    }
+
+    @Test
+    fun `a chat the phone has just had is listed from the live feed, first, and not twice`() = wired {
+        // the live feed: a chat opened today, a chat the stored pages list too, and another platform's
+        liveAnswer = """{"sessions":[${row("o-new", "local", title = "Started today")},${row("k-old", "karga")},${row("t-9", "telegram")}],"scope":"live"}"""
+        val read = scope.async { port.chats() }
+        runCurrent()
+        answer(page(row("k-old", "karga") + "," + row("k-closed", "local")))
+        runCurrent()
+        assertEquals(1, liveListings().size)
+        assertEquals("""{"scope":"live","limit":200,"picker":true}""", liveListings().single()["params"].toString())
+        assertEquals("the open chats first, then the stored pages, each chat once", listOf("o-new", "k-old", "k-closed"), read.await().map { it.id })
+    }
+
+    @Test
+    fun `a live feed that is refused leaves the stored chats`() = wired {
+        liveAnswer = null
+        val read = scope.async { port.chats() }
+        runCurrent()
+        answer(page(row("k-closed", "karga")))
+        runCurrent()
+        refuseLive()
+        runCurrent()
+        assertEquals("""{"scope":"live","limit":200}""", liveListings().last()["params"].toString())
+        refuseLive()
+        runCurrent()
+        assertEquals(listOf("k-closed"), read.await().map { it.id })
+    }
+
+    @Test
+    fun `an open chat Hermes has not named yet is not listed`() = wired {
+        liveAnswer = """{"sessions":[${row("o-unnamed", "local", title = null)}],"scope":"live"}"""
+        val read = scope.async { port.chats() }
+        runCurrent()
+        answer(page(row("k-closed", "karga")))
+        runCurrent()
+        assertEquals(listOf("k-closed"), read.await().map { it.id })
     }
 
     @Test

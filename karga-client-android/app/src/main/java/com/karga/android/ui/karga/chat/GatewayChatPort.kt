@@ -1326,7 +1326,7 @@ internal class GatewayChatPort(
             }
             if (clients.value !== client) return emptyList()
             if (listed != null) return listed
-            if (client.isSessionAuthority) storedChats(client) else liveChats(client)
+            if (client.isSessionAuthority) storedAndOpenChats(client) else liveChats(client)
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (failure: Exception) {
@@ -1346,8 +1346,45 @@ internal class GatewayChatPort(
             .filter { it.title.isNotBlank() }
 
     /**
-     * The bot's store, page by page behind `next_cursor` (karga-dev #26): what the drawer lists, whatever is live on
-     * the server. Each page is asked for with its picker fields, which carry a chat's last activity and its first
+     * karga-dev #30: what the drawer lists on Hermes 1.0.0, from the two feeds that together are the bot's store. The
+     * stored pages ([storedChats]) list a chat of the phone's only once its last viewer has closed it, or when it is a
+     * row from before 1.0.0: a chat this phone has just had is not among them until Hermes closes it, hours later by
+     * its idle timeout or at its next start. Such a chat is open, and the open sessions the phone may read are the
+     * live feed ([openChats]). So both are read: the open chats first, then the stored pages, each chat once. A feed
+     * that fails leaves the other's chats.
+     */
+    private suspend fun storedAndOpenChats(client: GatewayClient): List<ChatSummary> {
+        val stored = storedChats(client)
+        if (clients.value !== client) return emptyList()
+        val open = openChats(client)
+        val seen = open.mapTo(HashSet()) { it.id }
+        return open + stored.filter { seen.add(it.id) }
+    }
+
+    /** The live feed's chats, one page of 200 (karga-dev #30): asked without the picker fields when those are refused. */
+    private suspend fun openChats(client: GatewayClient): List<ChatSummary> {
+        for (picker in listOf(true, false)) {
+            val response = try {
+                client.request("session.list", StoredChats.liveParams(picker))
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                android.util.Log.w(TAG, "chats: live page failed: ${failure.javaClass.simpleName}")
+                return emptyList()
+            }
+            val refusal = response.frame.error
+            if (refusal == null) {
+                val result = response.frame.result ?: return emptyList()
+                return StoredChats.listed(listOf(StoredChats.rows(result)))
+            }
+            android.util.Log.w(TAG, "chats: live page refused: ${refusal.code}")
+        }
+        return emptyList()
+    }
+
+    /**
+     * The bot's store, page by page behind `next_cursor` (karga-dev #26): the stored half of the drawer's list
+     * (karga-dev #30). Each page is asked for with its picker fields, which carry a chat's last activity and its first
      * prompt; a gateway that refuses them is asked again without, and one that refuses the stored scope altogether
      * gets the older call. A page that fails after the first ends the listing with the pages read so far.
      */
