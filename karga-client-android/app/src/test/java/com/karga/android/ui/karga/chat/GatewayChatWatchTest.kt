@@ -17,6 +17,7 @@ import com.karga.android.ui.chat.TypedChatUpdate
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
@@ -25,6 +26,7 @@ import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.jsonObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -73,7 +75,9 @@ class GatewayChatWatchTest {
         /** The socket of the client built in the first one's place, once there is one. */
         var laterTransport: ScriptedTransport? = null
         val sessions = InMemorySessionStore()
-        val port = GatewayChatPort(clients, sessions, scope = scope.backgroundScope)
+        /** karga #29: the app back in the foreground, as MainActivity.onStart says it through the runtime. */
+        val returns = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
+        val port = GatewayChatPort(clients, sessions, scope = scope.backgroundScope, returns = returns)
 
         fun start() {
             client.start()
@@ -177,6 +181,20 @@ class GatewayChatWatchTest {
         return watched to resyncs
     }
 
+    /**
+     * karga #29: the app returns to the foreground with the socket it had (K53 keeps it warm for three minutes, and a
+     * live turn holds it), a while after anything else asked about the chat: past the port's re-attach throttle.
+     */
+    private suspend fun TestScope.returning(h: Harness) {
+        org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofSeconds(6))
+        h.returns.emit(Unit)
+        runCurrent()
+    }
+
+    /** Whether a `session.resume` the phone sent leaves the transcript out (`defer_history`). */
+    private fun leavesTranscriptOut(frame: JsonObject): Boolean =
+        frame["params"]?.jsonObject?.get("defer_history")?.jsonPrimitive?.booleanOrNull == true
+
     @Test
     fun `joining a chat whose turn runs shows it from the server's rows and follows it`() = wired { h ->
         h.sessions.save(SessionStore.OwnSession(storedSessionId = "stored-1", runtimeSessionId = "rt-1"))
@@ -204,6 +222,8 @@ class GatewayChatWatchTest {
                 TypedChatUpdate.TurnStarted("joined", "From the Mac", "Look", own = false),
                 // the server's offset travels with the text: the screen is told where the piece continues from (TypedChat)
                 TypedChatUpdate.Delta("ing", 4),
+                // the complete carries the reply as the server finished it; a turn that streamed takes none of it (TypedChat)
+                TypedChatUpdate.Reply("done"),
                 TypedChatUpdate.Complete,
             ),
             watched,
@@ -361,7 +381,7 @@ class GatewayChatWatchTest {
         h.transport.frame(complete("rt-1", 74))
         settle()
         assertEquals(
-            listOf(TypedChatUpdate.TurnStarted("t2", "Count", "One", own = false), TypedChatUpdate.Complete),
+            listOf(TypedChatUpdate.TurnStarted("t2", "Count", "One", own = false), TypedChatUpdate.Reply("done"), TypedChatUpdate.Complete),
             watched,
         )
         assertEquals("the rows are read when the turn ends", 3, h.frames("session.resume").size)
@@ -420,8 +440,11 @@ class GatewayChatWatchTest {
         h.transport.frame(complete("rt-1", 36))
         settle()
         assertEquals(TypedChatUpdate.Delta(" reply"), own[1])
-        assertEquals(TypedChatUpdate.Complete, own[2])
-        assertEquals("the watcher heard none of the phone's own turn", 2, watched.size)
+        // the complete carries the reply as the server finished it (the fixture's "done"), then the end
+        assertEquals(TypedChatUpdate.Reply("done"), own[2])
+        assertEquals(TypedChatUpdate.Complete, own[3])
+        // the watcher heard the other device's turn only (its start, the text its complete carried, its end)
+        assertEquals("the watcher heard none of the phone's own turn", 3, watched.size)
     }
 
     @Test
@@ -479,7 +502,9 @@ class GatewayChatWatchTest {
         )
         runCurrent()
         assertEquals(listOf(TypedChatUpdate.TurnStarted("t2", "From the Mac", "The Mac's reply", own = false)), watched)
-        assertEquals("the phone's own send heard nothing of another device's turn", 2, own.size)
+        // the complete carries the reply as the server finished it (the fixture's "done"), then the end
+        assertEquals("the phone's own send heard nothing of another device's turn", 3, own.size)
+        assertTrue(own.last() is TypedChatUpdate.Complete)
     }
 
     @Test
@@ -506,7 +531,10 @@ class GatewayChatWatchTest {
         runCurrent()
         h.transport.frame(complete("rt-1", 3))
         settle()
-        assertEquals(listOf(TypedChatUpdate.TurnStarted("t1", "Hi", "", own = true), TypedChatUpdate.Delta("Hello"), TypedChatUpdate.Complete), own)
+        assertEquals(
+            listOf(TypedChatUpdate.TurnStarted("t1", "Hi", "", own = true), TypedChatUpdate.Delta("Hello"), TypedChatUpdate.Reply("done"), TypedChatUpdate.Complete),
+            own,
+        )
         assertTrue(watched.isEmpty())
     }
 
@@ -780,6 +808,13 @@ class GatewayChatWatchTest {
     private fun deferred(running: Boolean, inflightUser: String? = null, inflightAssistant: String = "") =
         """{"session_id":"rt-1","stored_session_id":"stored-1","message_count":2,"messages":[],"hydrating":false,"running":$running,"info":{}""" +
             (if (running) ""","inflight":{"user":${if (inflightUser == null) "null" else "\"$inflightUser\""},"assistant":"$inflightAssistant","streaming":true}""" else "") + "}"
+
+    /**
+     * `session.resume`'s answer with the rows as raw JSON: a notice row carries its `display_kind`, as Hermes writes it
+     * (`auto_continue`); [inflight] is the inflight member, empty when nothing runs.
+     */
+    private fun resumedRows(running: Boolean, rows: String, inflight: String = "") =
+        """{"session_id":"rt-1","stored_session_id":"stored-1","message_count":0,"messages":[$rows],"running":$running,"info":{}$inflight}"""
 
     /** The phone's own turn with the first piece of its reply on screen, on the first socket; what the screen was shown. */
     private suspend fun TestScope.ownTurnStarted(h: Harness): MutableList<TypedChatUpdate> {
@@ -1253,5 +1288,204 @@ class GatewayChatWatchTest {
         h.answerLatest("config.get", """{"value":"medium"}""")
         runCurrent()
         assertEquals("medium", level.await())
+    }
+
+    // ── karga #29: back in the app with the socket up ───────────────────────────────────────────────
+
+    /**
+     * karga #29: the app went to the background while the bot wrote, and came back on the notification with the socket
+     * it had (K53 keeps it warm; a live turn holds it). No reconnect came to re-attach the chat, the reply's end never
+     * reached the router, and the screen sat on "Thinking" while the server had been idle for minutes. The return asks
+     * the server about the chat without the transcript; told that nothing runs, it reads the transcript for the end.
+     */
+    @Test
+    fun `back in the app with the socket up, a reply the server finished is ended from its rows`() = wired { h ->
+        val own = ownTurnStarted(h)
+        val (_, resyncs) = following(h)
+        // the harness follows the chat a second time for the resyncs; that follower's join is answered, nothing running
+        // that it need show. The phone's own turn is the router's, untouched
+        h.answerLatest("session.resume", resumed(running = false, "user" to "Hi", "assistant" to "Hello"))
+        runCurrent()
+        // the server finished the turn, but its end never reached this phone: the router and the screen still show it running
+        val asked = h.frames("session.resume").size
+        returning(h)
+        assertEquals("asked about once", asked + 1, h.frames("session.resume").size)
+        assertTrue("without the transcript: ${h.frames("session.resume").last()}", leavesTranscriptOut(h.frames("session.resume").last()))
+        h.answerLatest("session.resume", deferred(running = false))
+        runCurrent()
+        assertEquals("the server says nothing runs, as the router shows a reply: the transcript is read for its end", asked + 2, h.frames("session.resume").size)
+        assertFalse("read with its transcript: ${h.frames("session.resume").last()}", leavesTranscriptOut(h.frames("session.resume").last()))
+        h.answerLatest(
+            "session.resume",
+            resumed(running = false, "user" to "Hi", "assistant" to "Hello", "user" to "Look this up", "assistant" to "Hello there"),
+        )
+        settle()
+        assertFalse(resyncs.last().running)
+        assertEquals("the reply's end, as the server holds it", TypedChatTurn("Look this up", "Hello there", TypedChatTurn.Status.Complete), resyncs.last().turns?.last())
+        assertTrue("nothing of the settle goes down the send's flow", own.size == 2)
+    }
+
+    /** The reply on screen is the one the server streams: it is left to its stream, and nothing is read (karga #23). */
+    @Test
+    fun `back in the app while the reply on screen still streams on the server, the transcript is not read`() = wired { h ->
+        val own = ownTurnStarted(h)
+        val (_, resyncs) = following(h)
+        h.answerLatest("session.resume", resumed(running = false, "user" to "Hi", "assistant" to "Hello"))
+        runCurrent()
+        val asked = h.frames("session.resume").size
+        returning(h)
+        h.answerLatest("session.resume", deferred(running = true, inflightUser = "Look this up", inflightAssistant = "Hello"))
+        runCurrent()
+        assertEquals("the transcript is not read: the screen's turns are left as they are", asked + 1, h.frames("session.resume").size)
+        assertNull(resyncs.last().turns)
+        assertTrue(resyncs.last().running)
+        // and the reply goes on
+        h.transport.frame(plainDelta("rt-1", 82, " there"))
+        settle()
+        assertEquals(TypedChatUpdate.Delta(" there"), own.last())
+    }
+
+    /** An idle chat, back in the app: one small ask, and nothing read. */
+    @Test
+    fun `back in an idle chat, the server is asked about once and nothing is read`() = wired { h ->
+        h.sessions.save(SessionStore.OwnSession(storedSessionId = "stored-1", runtimeSessionId = "rt-1"))
+        val (_, resyncs) = following(h)
+        h.answerLatest("session.resume", resumed(running = false, "user" to "Hi", "assistant" to "Hello"))
+        runCurrent()
+        val asked = h.frames("session.resume").size
+        returning(h)
+        assertEquals(asked + 1, h.frames("session.resume").size)
+        h.answerLatest("session.resume", deferred(running = false))
+        settle()
+        assertEquals("nothing is read for a chat where nothing runs", asked + 1, h.frames("session.resume").size)
+        assertTrue("and nothing is said about it", resyncs.isEmpty())
+    }
+
+    /**
+     * karga #29: a turn the server started that the router never saw (its start went by while the app was away): on the
+     * return the server says one runs, the transcript is read, and the screen is shown the turn from its rows.
+     */
+    @Test
+    fun `back in the app, a turn the server started meanwhile is shown from its rows`() = wired { h ->
+        h.sessions.save(SessionStore.OwnSession(storedSessionId = "stored-1", runtimeSessionId = "rt-1"))
+        val (_, resyncs) = following(h)
+        h.answerLatest("session.resume", resumed(running = false, "user" to "Hi", "assistant" to "Hello"))
+        runCurrent()
+        val asked = h.frames("session.resume").size
+        returning(h)
+        h.answerLatest("session.resume", deferred(running = true, inflightUser = "From the Mac", inflightAssistant = "Working"))
+        runCurrent()
+        assertEquals("the transcript is read for the turn's row", asked + 2, h.frames("session.resume").size)
+        h.answerLatest(
+            "session.resume",
+            resumed(running = true, "user" to "Hi", "assistant" to "Hello", "user" to "From the Mac", inflightUser = "From the Mac", inflightAssistant = "Working"),
+        )
+        settle()
+        assertTrue(resyncs.last().running)
+        assertEquals(TypedChatTurn("From the Mac", "Working", TypedChatTurn.Status.Sending, turnId = "joined"), resyncs.last().turns?.last())
+    }
+
+    /**
+     * karga #29: a turn the bot starts on its own can go out as one final message, with no piece before it (the gateway
+     * logged `streamed=False`). The complete carries the text; the screen shows it from there, before the rows are read.
+     */
+    @Test
+    fun `a turn that streamed nothing shows the text its complete carries`() = wired { h ->
+        h.sessions.save(SessionStore.OwnSession(storedSessionId = "stored-1", runtimeSessionId = "rt-1"))
+        val controller = TypedChatController(h.port, backgroundScope)
+        controller.loadHistory()
+        settle()
+        val idle = resumed(running = false, "user" to "Hi", "assistant" to "Hello")
+        answerRequest(h, 2, idle)
+        answerRequest(h, 3, idle)
+        settle()
+        assertEquals(1, controller.state.value.turns.size)
+
+        // another device's turn starts; nothing of its reply is ever streamed
+        h.transport.frame(start("rt-1", 90, "t9"))
+        settle()
+        answerRequest(h, 4, resumed(running = true, "user" to "Hi", "assistant" to "Hello", "user" to "From the Mac", inflightUser = "From the Mac"))
+        settle()
+        assertTrue(controller.state.value.busy)
+        assertEquals("", controller.state.value.turns.last().reply)
+        h.transport.frame(
+            """{"jsonrpc":"2.0","method":"event","params":{"type":"message.complete","session_id":"rt-1","seq":91,""" +
+                """"payload":{"text":"Done: the backups are fine.","status":"complete"}}}""",
+        )
+        settle()
+        val state = controller.state.value
+        assertFalse("the turn ended on the phone", state.busy)
+        assertEquals("Done: the backups are fine.", state.turns.last().reply)
+        assertEquals(TypedChatTurn("From the Mac", "Done: the backups are fine.", TypedChatTurn.Status.Complete), state.turns.last().copy(turnId = null))
+        // the rows are read once more, as after any turn the phone did not stream from its start: the chat's load, the
+        // follower's join, the ask at the turn's start, and this one
+        assertEquals("the rows are read at its end", 4, h.frames("session.resume").size)
+    }
+
+    /**
+     * karga #29: the bot goes on by itself (a finished background job, a continuation): Hermes stamps the turn
+     * `auto_continue` and keeps the original prompt on its record. The screen showed that prompt again as a new bubble
+     * under the reply it already had. The turn is the one before it, writing again; its new part streams onto it.
+     */
+    @Test
+    fun `a turn the bot starts on its own writes on the turn before it, and its prompt is not drawn again`() = wired { h ->
+        h.sessions.save(SessionStore.OwnSession(storedSessionId = "stored-1", runtimeSessionId = "rt-1"))
+        val controller = TypedChatController(h.port, backgroundScope)
+        controller.loadHistory()
+        settle()
+        answerRequest(
+            h, 2,
+            resumedRows(running = false, """{"role":"user","text":"Hi"},{"role":"assistant","text":"Hello"},{"role":"user","text":"Check the backups"},{"role":"assistant","text":"First part."}"""),
+        )
+        answerRequest(
+            h, 3,
+            resumedRows(running = false, """{"role":"user","text":"Hi"},{"role":"assistant","text":"Hello"},{"role":"user","text":"Check the backups"},{"role":"assistant","text":"First part."}"""),
+        )
+        settle()
+        assertEquals(2, controller.state.value.turns.size)
+        assertFalse(controller.state.value.busy)
+
+        // the bot continues on its own; a first piece arrives before the server's answer about the turn
+        h.transport.frame(startOf("rt-1", 90))
+        h.transport.frame(delta("rt-1", 91, "joined:1", 0, "Mo"))
+        settle()
+        answerRequest(
+            h, 4,
+            resumedRows(
+                running = true,
+                """{"role":"user","text":"Hi"},{"role":"assistant","text":"Hello"},{"role":"user","text":"Check the backups"},{"role":"assistant","text":"First part."},{"role":"user","text":"[Continuing]","display_kind":"auto_continue"}""",
+                ""","inflight":{"user":"Check the backups","assistant":"Mo","display_kind":"auto_continue","streaming":true}""",
+            ),
+        )
+        settle()
+        var state = controller.state.value
+        assertEquals("the turn before writes again: no second bubble of its prompt", listOf("Hi", "Check the backups"), state.turns.map { it.prompt })
+        // with the notice row the transcript keeps under it, and the piece that arrived before the answer already streamed onto it
+        assertEquals(
+            TypedChatTurn("Check the backups", "First part.Mo", TypedChatTurn.Status.Sending, notices = listOf("[Continuing]"), turnId = "joined:1"),
+            state.turns.last(),
+        )
+
+        // the new part streams onto it
+        h.transport.frame(delta("rt-1", 92, "joined:1", 2, "re", segment = 0))
+        settle()
+        assertEquals("First part.More", controller.state.value.turns.last().reply)
+
+        // the turn ends: the rows fold the notice into the turn, with the whole reply
+        h.transport.frame(complete("rt-1", 93))
+        settle()
+        assertEquals("the rows are read at its end", 4, h.frames("session.resume").size)
+        answerRequest(
+            h, 5,
+            resumedRows(
+                running = false,
+                """{"role":"user","text":"Hi"},{"role":"assistant","text":"Hello"},{"role":"user","text":"Check the backups"},{"role":"assistant","text":"First part."},{"role":"user","text":"[Continuing]","display_kind":"auto_continue"},{"role":"assistant","text":"More"}""",
+            ),
+        )
+        settle()
+        state = controller.state.value
+        assertFalse(state.busy)
+        assertEquals(listOf("Hi", "Check the backups"), state.turns.map { it.prompt })
+        assertEquals(TypedChatTurn("Check the backups", "First part.\n\nMore", TypedChatTurn.Status.Complete, notices = listOf("[Continuing]")), state.turns.last())
     }
 }

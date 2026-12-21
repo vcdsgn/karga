@@ -497,6 +497,13 @@ internal enum class SteerResult { Queued, NotRunning, Failed }
 internal sealed interface TypedChatUpdate {
     /** Reply text as it streams. [offset] is the text's place in the whole reply when the server says so (M2.0). */
     data class Delta(val text: String, val offset: Int? = null) : TypedChatUpdate
+    /**
+     * The reply as the server finished it (`message.complete`'s text; karga #29), for a turn that streamed none of
+     * it: a turn the bot started on its own can go out as one final send, with no piece before it. It goes before
+     * [Complete], and is taken only by a running turn whose reply is empty: a reply that streamed is whole already,
+     * and the text of a turn with commentary beside tool calls is its last part alone.
+     */
+    data class Reply(val text: String) : TypedChatUpdate
     data object Complete : TypedChatUpdate
     /**
      * The turn ended in an error (karga-dev #13): Hermes gave up retrying its provider, or something else failed.
@@ -891,6 +898,8 @@ internal data class TypedChatState(
                     null, reply.length -> copy(reply = reply + update.text, waiting = null)
                     else -> this
                 }
+                // karga #29: the server's final text, when nothing streamed onto this turn; a reply on screen is left whole
+                is TypedChatUpdate.Reply -> if (reply.isEmpty()) copy(reply = update.text, waiting = null) else this
                 TypedChatUpdate.Complete ->
                     copy(status = TypedChatTurn.Status.Complete, tools = tools.map { it.endedWithTurn() }, waiting = null).withoutOpenRequests()
                 is TypedChatUpdate.Failed ->
@@ -1092,6 +1101,10 @@ internal open class TypedChatController(
                     mutableState.value = current.copy(turns = server, runningTurnId = null)
                 // the prompt ran and ended while this phone was not listening: the server's rows replace the screen's
                 server != null && server.endsWith(last.prompt) -> endOwn(current.copy(turns = server, runningTurnId = null))
+                // the same, and another turn followed it on the server: its row is behind the turns the screen shows before
+                // it, so it is not kept as a second bubble of the same message under that turn's reply (karga #29)
+                server != null && server.holdsAfter(current.turns.dropLast(1), last.prompt) ->
+                    endOwn(current.copy(turns = server, runningTurnId = null))
                 // the prompt the server never received ends as interrupted and keeps its text for Retry
                 else -> {
                     val before = server
@@ -1131,10 +1144,28 @@ internal open class TypedChatController(
     }
 
     /** Whether the last of these turns is the prompt [prompt] (the server's copy may carry attachment refs after it). */
-    private fun List<TypedChatTurn>.endsWith(prompt: String): Boolean {
+    private fun List<TypedChatTurn>.endsWith(prompt: String): Boolean = lastOrNull()?.asks(prompt) == true
+
+    /** Whether this turn is the prompt [prompt] (the server's copy may carry attachment refs after it). */
+    private fun TypedChatTurn.asks(prompt: String): Boolean {
         val text = prompt.trim()
-        val theirs = lastOrNull()?.prompt?.trim() ?: return false
-        return text.isNotEmpty() && (theirs == text || theirs.startsWith(text))
+        val mine = this.prompt.trim()
+        return text.isNotEmpty() && (mine == text || mine.startsWith(text))
+    }
+
+    /** A turn that is over: complete, interrupted or failed, never the one the rows show as running or a prompt in the queue. */
+    private val TypedChatTurn.ended: Boolean get() = status != TypedChatTurn.Status.Sending
+
+    /**
+     * Whether these rows hold [prompt] as a finished turn after [these]: the screen's turns before one it shows as
+     * running. The row of a prompt that ran is where the screen shows it, or after it. A prompt the server never
+     * received has no row there, and an earlier turn that asked the same thing is not taken for it: "yes" and "go
+     * on" repeat in a chat (karga #29: a turn the screen showed as running came back as a second bubble of its prompt).
+     */
+    private fun List<TypedChatTurn>.holdsAfter(these: List<TypedChatTurn>, prompt: String): Boolean {
+        val previous = these.lastOrNull() ?: return any { it.ended && it.asks(prompt) }
+        val lastBefore = indexOfLast { it.ended && it.asks(previous.prompt) }
+        return drop(lastBefore + 1).any { it.ended && it.asks(prompt) }
     }
 
     fun edit(value: String) {

@@ -183,6 +183,9 @@ The executable specification is the fixture set in `testdata/contracts/` (regene
 - **Replay:** the client keeps `latest_seq` and `epoch` per session.
   - After a reconnect it calls `session.events.since`.
   - On `truncated` or a new epoch, it drops its local view and refetches `session.history`.
+  - **Back in the app with the socket up (karga #29):** a reconnect re-attaches the open chat, but K53's warm socket (three minutes; a live turn holds it) means a return to the app brings none. Each return asks `session.resume` once with `defer_history: true` (what runs, no transcript); the transcript is read only when the router and the server disagree on what runs, so a reply that streams on is left to its stream (karga #23). A turn the screen still shows as running and the server does not is ended from the rows, and is not kept as a second bubble when another turn followed it.
+  - **A turn that streamed nothing:** `message.complete`'s `text` fills the running turn's reply when no piece reached it (a turn the bot started on its own goes out as one final send). A reply that streamed is left whole: that text is the last part alone beside commentary and tool calls.
+  - **A turn the bot started on its own** (a finished background job's notice, a continuation Hermes stamps `auto_continue`) is never a prompt bubble: it is the turn before it, writing again, and its pieces stream onto that turn's reply from the rows' end.
 - **Sends:** `prompt.submit` has no idempotency key. A send that got no response is retried only after replay shows the user row is absent.
 
 **Dictation (K50):**

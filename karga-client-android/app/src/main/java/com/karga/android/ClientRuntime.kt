@@ -401,6 +401,14 @@ class ClientRuntime(
         )
     }
 
+    /**
+     * karga #29: the app back in the foreground, as the chat port hears it. MainActivity.onStart tells the tracker, the
+     * tracker tells its listeners; each return asks the open chat what the server holds now (GatewayChatPort).
+     */
+    private val foregroundReturns = kotlinx.coroutines.flow.MutableSharedFlow<Unit>(extraBufferCapacity = 1).also { returns ->
+        foregroundTracker.onForegroundGained { returns.tryEmit(Unit) }
+    }
+
     /** The Karga chat host (todo #82): the real speech controller and the stored speech settings. */
     internal val karga: com.karga.android.ui.karga.chat.KargaLiveChat by lazy {
         val latestStt = kotlinx.coroutines.flow.MutableStateFlow(com.karga.android.net.SttSettings())
@@ -422,6 +430,8 @@ class ClientRuntime(
                 sentPictures = com.karga.android.net.FileSentImageStore.fromContext(appContext),
                 profile = { bots.activeName() ?: gatewayProfile.value },
                 onDefaultBot = { bots.activeName().let { it == null || it == bots.roster.value?.defaultName } },
+                // karga #29: back in the app, the open chat is asked what the server holds now, socket up or not
+                returns = foregroundReturns,
             ).also { port ->
                 chatPort = port
                 // A5: the chat last open in each bot is where a switch back opens

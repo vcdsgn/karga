@@ -199,5 +199,90 @@ class TypedChatResyncTest {
         assertFalse(controller.state.value.busy)
         assertEquals(null, controller.state.value.turns.last().approval)
     }
+
+    // ── karga #29: a message is drawn once ───────────────────────────────────────────────────────────
+
+    /**
+     * karga #29: the prompt ran and ended while this phone was not listening, and another turn followed it on the
+     * server. The screen showed the prompt a second time, as interrupted, under the turn that took its place.
+     */
+    @Test
+    fun `a prompt the server finished, with a turn after it, is not kept as a second bubble`() = runTest {
+        val controller = sending("Build the landing page")
+        resyncs.emit(
+            ChatResync(
+                listOf(done("Hi", "Hello"), done("Build the landing page", "The draft is ready."), done("From the Mac", "Ship it")),
+                running = false,
+                askedAt = System.nanoTime(),
+            ),
+        )
+        runCurrent()
+        val state = controller.state.value
+        assertFalse(state.busy)
+        assertEquals(listOf("Hi", "Build the landing page", "From the Mac"), state.turns.map { it.prompt })
+        assertEquals("the reply is the server's, ended", "The draft is ready.", state.turns[1].reply)
+        assertEquals(TypedChatTurn.Status.Complete, state.turns[1].status)
+    }
+
+    /** The guard stays: "yes" and "go on" repeat in a chat, and a prompt the server never received keeps its bubble for Retry. */
+    @Test
+    fun `a prompt the server never received is kept when an earlier turn asked the same`() = runTest {
+        val controller = TypedChatController(port, backgroundScope)
+        runCurrent()
+        resyncs.emit(ChatResync(listOf(done("yes", "Done")), running = false, askedAt = System.nanoTime()))
+        runCurrent()
+        controller.edit("yes")
+        controller.send()
+        runCurrent()
+        assertTrue(controller.state.value.busy)
+        resyncs.emit(ChatResync(listOf(done("yes", "Done"), done("From the Mac", "Later")), running = false, askedAt = System.nanoTime()))
+        runCurrent()
+        val state = controller.state.value
+        assertFalse(state.busy)
+        assertEquals("the prompt never received stays for Retry", listOf("yes", "From the Mac", "yes"), state.turns.map { it.prompt })
+        assertEquals(TypedChatTurn.Status.Interrupted, state.turns.last().status)
+    }
+
+    /** karga #29: a turn that streamed nothing (one the bot sent as one final message) shows the text its complete carries. */
+    @Test
+    fun `a turn that streamed nothing shows the text its complete carries`() = runTest {
+        val updates = MutableSharedFlow<TypedChatUpdate>(extraBufferCapacity = 8)
+        val controller = TypedChatController(object : TypedChatPort {
+            override fun send(text: String): Flow<TypedChatUpdate> = updates
+            override val resyncs: Flow<ChatResync> = this@TypedChatResyncTest.resyncs
+        }, backgroundScope)
+        runCurrent()
+        controller.edit("Status?")
+        controller.send()
+        runCurrent()
+        updates.emit(TypedChatUpdate.TurnStarted("t5", "Status?", "", own = true))
+        updates.emit(TypedChatUpdate.Reply("All good."))
+        runCurrent()
+        assertEquals("All good.", controller.state.value.turns.last().reply)
+        assertTrue("the turn runs until its end says otherwise", controller.state.value.busy)
+        updates.emit(TypedChatUpdate.Complete)
+        runCurrent()
+        assertEquals(TypedChatTurn("Status?", "All good.", TypedChatTurn.Status.Complete, turnId = "t5"), controller.state.value.turns.last())
+    }
+
+    /** A reply that streamed is whole already (the complete's text is the last part alone when commentary came first). */
+    @Test
+    fun `a reply that streamed keeps its own text when the complete carries it`() = runTest {
+        val updates = MutableSharedFlow<TypedChatUpdate>(extraBufferCapacity = 8)
+        val controller = TypedChatController(object : TypedChatPort {
+            override fun send(text: String): Flow<TypedChatUpdate> = updates
+            override val resyncs: Flow<ChatResync> = this@TypedChatResyncTest.resyncs
+        }, backgroundScope)
+        runCurrent()
+        controller.edit("Status?")
+        controller.send()
+        runCurrent()
+        updates.emit(TypedChatUpdate.TurnStarted("t6", "Status?", "", own = true))
+        updates.emit(TypedChatUpdate.Delta("Let me check.The ans"))
+        updates.emit(TypedChatUpdate.Reply("The answer is fine."))
+        updates.emit(TypedChatUpdate.Complete)
+        runCurrent()
+        assertEquals("Let me check.The ans", controller.state.value.turns.last().reply)
+    }
 }
 

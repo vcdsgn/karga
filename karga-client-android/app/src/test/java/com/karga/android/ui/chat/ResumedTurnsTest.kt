@@ -91,4 +91,56 @@ class ResumedTurnsTest {
         assertEquals("the queue has no turn yet", null, turns[2].turnId)
         assertEquals(TypedChatTurn.Status.Sending, turns[2].status)
     }
+
+    // ── karga #29: a turn the bot started on its own ──────────────────────────────────────────────────
+
+    /**
+     * karga #29: the bot goes on by itself (a finished background job's notice, a continuation Hermes stamps
+     * `auto_continue`, whose record keeps the original prompt). The screen drew that prompt again, as a new bubble
+     * under the reply. The turn is the one before it, writing again, with the reply the rows hold of it.
+     */
+    @Test
+    fun `a turn the bot started on its own is the turn before it, writing again`() {
+        val turns = resumedTurns(
+            resumed(
+                row("user", "Check the backups"), row("assistant", "First part."),
+                inflight = InflightTurn(user = "Check the backups", assistant = "", displayKind = "auto_continue"),
+            ),
+            "t7",
+        )
+        assertEquals(listOf(TypedChatTurn("Check the backups", "First part.", TypedChatTurn.Status.Sending, turnId = "t7")), turns)
+    }
+
+    /** The same when the record's prompt is the notice itself, by how it opens (before Hermes stamped display kinds). */
+    @Test
+    fun `a turn the bot started on its own whose record is a notice is the turn before it too`() {
+        val turns = resumedTurns(
+            resumed(
+                row("user", "Hi"), row("assistant", "Hello"),
+                inflight = InflightTurn(user = "[System: the job is done]", assistant = "More"),
+            ),
+            "t8",
+        )
+        assertEquals(listOf(TypedChatTurn("Hi", "Hello", TypedChatTurn.Status.Sending, turnId = "t8")), turns)
+    }
+
+    /** Another device's turn is its own, even one that asks what the turn before asked: the person may well ask again. */
+    @Test
+    fun `a turn another device started is its own turn, even when it asks what the turn before asked`() {
+        val turns = resumedTurns(
+            resumed(row("user", "Hi"), row("assistant", "Hello"), row("user", "Again"), row("assistant", "First"), inflight = InflightTurn(user = "Again", assistant = "Second")),
+            "t9",
+        )
+        assertEquals(listOf("Hi", "Again", "Again"), turns.map { it.prompt })
+        assertEquals("Second", turns[2].reply)
+        assertEquals("t9", turns[2].turnId)
+        assertEquals(TypedChatTurn.Status.Complete, turns[1].status)
+    }
+
+    /** With no turn before it, the notice is shown as it is: the transcript keeps such a notice for the first message too. */
+    @Test
+    fun `a turn the bot started on its own before any message is a turn of its own`() {
+        val turns = resumedTurns(resumed(inflight = InflightTurn(user = "[Cronjob \"x\"] ran", assistant = "Done", displayKind = "internal_notification")), "t10")
+        assertEquals(listOf(TypedChatTurn("[Cronjob \"x\"] ran", "Done", TypedChatTurn.Status.Sending, turnId = "t10")), turns)
+    }
 }
