@@ -137,10 +137,67 @@ class ResumedTurnsTest {
         assertEquals(TypedChatTurn.Status.Complete, turns[1].status)
     }
 
-    /** With no turn before it, the notice is shown as it is: the transcript keeps such a notice for the first message too. */
+    /** With no turn before it, the notice is a running turn of its own, and no prompt bubble: the notice is not the user's words. */
     @Test
-    fun `a turn the bot started on its own before any message is a turn of its own`() {
+    fun `a turn the bot started on its own before any message is a running turn of no prompt`() {
         val turns = resumedTurns(resumed(inflight = InflightTurn(user = "[Cronjob \"x\"] ran", assistant = "Done", displayKind = "internal_notification")), "t10")
-        assertEquals(listOf(TypedChatTurn("[Cronjob \"x\"] ran", "Done", TypedChatTurn.Status.Sending, turnId = "t10")), turns)
+        assertEquals(listOf(TypedChatTurn("", "Done", TypedChatTurn.Status.Sending, turnId = "t10")), turns)
+    }
+
+    // ── BL-04: which row is the running turn ───────────────────────────────────────────────────────
+
+    /**
+     * BL-04: Hermes files the prompt's row as the turn starts, and tool calls and commentary as they come, so the rows
+     * of a running turn hold a reply and tools already. The last turn was taken for the running one only while its
+     * reply was empty, and a turn with commentary was shown twice.
+     */
+    @Test
+    fun `a running turn whose rows hold commentary and a tool already is the last turn, shown once`() {
+        val turns = resumedTurns(
+            resumed(
+                row("user", "Hi"), row("assistant", "Hello"), row("user", "From the Mac"), row("assistant", "Let me check."),
+                TranscriptMessage(role = "tool", name = "bash", content = kotlinx.serialization.json.JsonPrimitive("ok")),
+                inflight = InflightTurn(user = "From the Mac", assistant = ""),
+            ),
+            "t11",
+        )
+        assertEquals(listOf("Hi", "From the Mac"), turns.map { it.prompt })
+        assertEquals("the commentary the rows hold, as the text so far", TypedChatTurn("From the Mac", "Let me check.", TypedChatTurn.Status.Sending, turnId = "t11"), turns.last())
+    }
+
+    /** BL-04: a finished turn that happens to ask what the running one asks is not taken for it. */
+    @Test
+    fun `a finished turn that asked what the running one asks is not taken for it`() {
+        val turns = resumedTurns(resumed(row("user", "Hi"), row("assistant", "Hello"), inflight = InflightTurn(user = "Hi", assistant = "")), "t12")
+        assertEquals(
+            listOf(TypedChatTurn("Hi", "Hello", TypedChatTurn.Status.Complete), TypedChatTurn("Hi", "", TypedChatTurn.Status.Sending, turnId = "t12")),
+            turns,
+        )
+    }
+
+    /**
+     * BL-04: while a tool runs, Hermes' last row is the assistant's commentary beside its call (`finish_reason:
+     * "tool_calls"`, `tool_calls` named): the tool's row is filed only when the call ends. Read as a finished reply, the
+     * prompt was shown twice. [calling] is what the raw answer's last row says; a gateway that names neither key
+     * leaves the row a finished reply, as before.
+     */
+    @Test
+    fun `a turn whose last row is commentary beside a tool call still running is the running turn`() {
+        val rows = resumed(row("user", "Hi"), row("assistant", "Hello"), row("user", "From the Mac"), row("assistant", "I will run it."), inflight = InflightTurn(user = "From the Mac", assistant = ""))
+        assertEquals(listOf("Hi", "From the Mac"), resumedTurns(rows, "t14", calling = true).map { it.prompt })
+        assertEquals(TypedChatTurn("From the Mac", "I will run it.", TypedChatTurn.Status.Sending, turnId = "t14"), resumedTurns(rows, "t14", calling = true).last())
+        // a row that names no call, or a gateway that names neither key: a finished reply, and the running turn is its own
+        assertEquals(3, resumedTurns(rows, "t14", calling = false).size)
+        assertEquals(3, resumedTurns(rows, "t14").size)
+    }
+
+    /** BL-04: `running: true` with no `inflight` is a turn of unknown prompt: shown as running, with no prompt bubble. */
+    @Test
+    fun `a chat that runs with no turn named shows a running turn of no prompt`() {
+        val turns = resumedTurns(resumed(row("user", "Hi"), row("assistant", "Hello"), running = true), "t13")
+        assertEquals(
+            listOf(TypedChatTurn("Hi", "Hello", TypedChatTurn.Status.Complete), TypedChatTurn("", "", TypedChatTurn.Status.Sending, turnId = "t13")),
+            turns,
+        )
     }
 }

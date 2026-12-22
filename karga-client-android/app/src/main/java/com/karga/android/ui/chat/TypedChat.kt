@@ -1165,8 +1165,8 @@ internal open class TypedChatController(
         val was = mutableState.value
         resyncTurns(update)
         // what the server still waits for goes on the running turn, whichever way the rows went (karga #22)
-        val waiting = update.waiting ?: return
-        mutableState.write { it.awaiting(waiting) }
+        update.waiting?.let { waiting -> mutableState.write { it.awaiting(waiting) } }
+        // a reply the rows ended lets the message that waited behind it go, whether or not the answer says what waits (BL-03)
         ended(was)
     }
 

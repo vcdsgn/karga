@@ -348,7 +348,10 @@ class ModelSwitchMutationTest {
         runCurrent()
         h.transport.frame(h.canonicalReady("e3"))
         runCurrent()
-        h.transport.frame(TestFrames.respondTo(h.transport.sent.last(), """{"server_requests":[]}"""))
+        // BL-03: a new gateway epoch is a restarted backend, and the stored chat survives that on Hermes 1.0: the port
+        // re-attaches the open chat, so its resume goes out beside the capabilities. Each is answered by name
+        h.transport.frame(TestFrames.respondTo(h.transport.sent.last { it.contains("\"client.capabilities\"") }, """{"server_requests":[]}"""))
+        h.answerLatest("session.resume", """{"session_id":"s-1","stored_session_id":"s-1","message_count":0,"messages":[],"info":{}}""")
         runCurrent()
         assertTrue("reconnected", h.client.status.value is com.karga.android.net.TransportStatus.Online)
 

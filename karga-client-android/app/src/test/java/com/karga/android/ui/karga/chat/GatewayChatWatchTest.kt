@@ -44,6 +44,8 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import com.karga.android.ui.chat.TurnApproval
 import com.karga.android.ui.chat.TurnApprovalAnswer
+import com.karga.android.ui.chat.TurnMark
+import com.karga.android.ui.chat.TurnQuestion
 import java.io.IOException
 import kotlinx.serialization.json.jsonPrimitive
 
@@ -2283,5 +2285,581 @@ class GatewayChatWatchTest {
         wire.answerLatest("session.resume", resumed(running = true, "user" to "Hi", "assistant" to "Hello", "user" to "From the Mac", inflightUser = "From the Mac"))
         settle()
         assertEquals(TypedChatUpdate.TurnStarted("t3", "From the Mac", "", own = false), watched.last())
+    }
+
+    // ── BL-16: the next question of a set after a reconnect ─────────────────────────────────────
+
+    /** A clarify set Hermes asks on the open chat's session: two questions under one request id; [answers] as a replay lists the locks. */
+    private fun clarifySet(srq: String, answers: String? = null) =
+        "{\"jsonrpc\":\"2.0\",\"id\":\"$srq\",\"method\":\"clarify\",\"params\":{\"session_id\":\"rt-1\"," +
+            (answers?.let { "\"answers\":$it," } ?: "") +
+            "\"questions\":[{\"qid\":\"q1\",\"question\":\"Which colour?\",\"choices\":[\"Blue\",\"Green\"]},{\"qid\":\"q2\",\"question\":\"Where to save it?\",\"choices\":null}]}}"
+
+    private fun firstQuestion(position: Int) = TurnQuestion("srq-91", "Which colour?", listOf("Blue", "Green"), position = position, total = 2)
+
+    private fun secondQuestion(position: Int) = TurnQuestion("srq-91", "Where to save it?", emptyList(), position = position, total = 2)
+
+    /** The request the answer lists as still open, beside any others: the entry whole, as `open_requests` carries it. */
+    private fun String.lists(entry: String): String = removeSuffix("}") + ""","open_requests":[$entry]}"""
+
+    /** The answer says the server waits for nothing: `open_requests` is there, and empty. */
+    private fun String.listsNothing(): String = removeSuffix("}") + ""","open_requests":[]}"""
+
+    /** The approval [srq] as `open_requests` carries it, in the contract's shape. */
+    private fun approvalEntry(srq: String, approvalId: String): String {
+        val params = approvalAsked(srq, approvalId).substringAfter("\"params\":").removeSuffix("}")
+        return """{"id":"$srq","method":"approval","params":$params}"""
+    }
+
+    private fun clarifyEntry(srq: String, answers: String? = null): String {
+        val params = clarifySet(srq, answers).substringAfter("\"params\":").removeSuffix("}")
+        return """{"id":"$srq","method":"clarify","params":$params}"""
+    }
+
+    /** Another device's turn, joined from the server's rows, with a set of two questions asked in it: the card shows the first. */
+    private suspend fun TestScope.setAskedOnJoinedTurn(h: Harness): MutableList<TypedChatUpdate> {
+        h.sessions.save(SessionStore.OwnSession(storedSessionId = "stored-1", runtimeSessionId = "rt-1"))
+        val (watched, _) = following(h)
+        h.answerLatest("session.resume", deferred(running = true, inflightUser = "From the Mac"))
+        runCurrent()
+        h.answerLatest("session.resume", resumed(running = true, "user" to "Hi", "assistant" to "Hello", "user" to "From the Mac", inflightUser = "From the Mac"))
+        settle()
+        h.transport.frame(clarifySet("srq-91"))
+        settle()
+        assertEquals(listOf(TypedChatUpdate.TurnStarted("joined", "From the Mac", "", own = false), TypedChatUpdate.QuestionAsked(firstQuestion(1))), watched)
+        return watched
+    }
+
+    /** The `question_id` of the newest `clarify.lock` the phone sent. */
+    private fun Harness.lockedQuestion(): String? =
+        (laterTransport ?: transport).sent.last { it.contains("\"clarify.lock\"") }.let { Json.parseToJsonElement(it).jsonObject["params"]!!.jsonObject["question_id"]!!.jsonPrimitive.content }
+
+    /**
+     * BL-16, the probe: a set asked in a turn the phone joined. The first answer locked, and the second question was
+     * sent to the phone's own send, which a joined turn does not have: it never showed, and the bot waited for its timeout.
+     */
+    @Test
+    fun `two questions asked on a joined turn are both asked`() = wired { h ->
+        val watched = setAskedOnJoinedTurn(h)
+
+        assertTrue(h.port.answerQuestion("srq-91", "Blue"))
+        runCurrent()
+        assertEquals("q1", h.lockedQuestion())
+        h.answerLatest("clarify.lock", """{"status":"ok"}""")
+        settle()
+        assertEquals("the second question takes the card's place on the turn that asks it", TypedChatUpdate.QuestionAsked(secondQuestion(2)), watched.last())
+
+        assertTrue(h.port.answerQuestion("srq-91", "Documents"))
+        runCurrent()
+        assertEquals("q2", h.lockedQuestion())
+        h.answerLatest("clarify.lock", """{"status":"ok"}""")
+        settle()
+        assertEquals("each question once", 2, watched.count { it is TypedChatUpdate.QuestionAsked })
+    }
+
+    /**
+     * BL-16: a set is asked live, then the socket drops, and the first question is answered on the Mac meanwhile. The
+     * request comes back listed with its locked answers: the card goes on at the first question without one, not at the
+     * one answered already.
+     */
+    @Test
+    fun `after a reconnect in the middle of a set the card goes on at the first question without an answer`() = wired { h ->
+        h.sessions.save(SessionStore.OwnSession(storedSessionId = "stored-1", runtimeSessionId = "rt-1"))
+        val (_, resyncs) = following(h)
+        h.answerLatest("session.resume", deferred(running = true, inflightUser = "From the Mac"))
+        runCurrent()
+        h.answerLatest("session.resume", resumed(running = true, "user" to "Hi", "assistant" to "Hello", "user" to "From the Mac", inflightUser = "From the Mac"))
+        settle()
+        h.transport.frame(clarifySet("srq-91"))
+        settle()
+
+        // the socket drops; the new client's catch-up lists the request with the first answer locked
+        h.watermarks.setSeq("rt-1", 80)
+        org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofSeconds(6))
+        val wire = h.replaced()
+        wire.answerLatest(
+            "session.events.since",
+            TestFrames.eventsSinceResult("e2", latestSeq = 81, truncated = false, openRequestsJson = "[${clarifyEntry("srq-91", answers = """{"q1":"Green"}""")}]"),
+        )
+        runCurrent()
+        wire.answerLatest("session.resume", deferred(running = true, inflightUser = "From the Mac").lists(clarifyEntry("srq-91", answers = """{"q1":"Green"}""")))
+        settle()
+        assertEquals(listOf(TypedChatUpdate.QuestionAsked(secondQuestion(2))), resyncs.last().waiting)
+    }
+
+    /** BL-16: the wait ended while the card was up: the card comes down, on a joined turn too, and nothing is answered. */
+    @Test
+    fun `a lock that expired takes the card down on a joined turn`() = wired { h ->
+        val watched = setAskedOnJoinedTurn(h)
+
+        assertTrue(h.port.answerQuestion("srq-91", "Blue"))
+        runCurrent()
+        h.answerLatest("clarify.lock", """{"status":"expired"}""")
+        settle()
+        assertEquals(TypedChatUpdate.Withdrawn("srq-91"), watched.last())
+        assertFalse("the card is gone: its answer is not taken", h.port.answerQuestion("srq-91", "Green"))
+        assertEquals("and no lock went out for it", 1, h.transport.sent.count { it.contains("\"clarify.lock\"") })
+    }
+
+    // ── BL-03: what waits is on screen however the phone came to the chat ────────────────────────
+
+    /**
+     * BL-03: a card after a cold open and after a reconnect, once, on the running turn, with the newest answer's list
+     * (the join's, not the transcript read before it), and answered once.
+     */
+    @Test
+    fun `a card is on the running turn once after a cold open and once after a reconnect`() = wired { h ->
+        h.sessions.save(SessionStore.OwnSession(storedSessionId = "stored-1", runtimeSessionId = "rt-1"))
+        val controller = TypedChatController(h.port, backgroundScope)
+        controller.loadHistory()
+        settle()
+        // the join's ask went out first (id 2), the launch's read of the rows second (id 3); the newest list is the
+        // join's, and it alone lists the request: the transcript read before it knew nothing of it
+        answerRequest(h, 3, resumed(running = true, "user" to "Hi", "assistant" to "Hello", "user" to "From the Mac", inflightUser = "From the Mac"))
+        runCurrent()
+        answerRequest(h, 2, withOpenRequests(deferred(running = true, inflightUser = "From the Mac"), "srq-71", "apr-71"))
+        settle()
+        assertEquals("the card is on the running turn", approvalOf("srq-71").approval, controller.state.value.turns.last().approval)
+        assertEquals("From the Mac", controller.state.value.turns.last().prompt)
+        assertTrue(controller.state.value.busy)
+
+        // the socket drops and comes back: the catch-up and the re-attach list it again
+        h.watermarks.setSeq("rt-1", 70)
+        org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofSeconds(6))
+        val wire = h.replaced()
+        wire.answerLatest(
+            "session.events.since",
+            TestFrames.eventsSinceResult("e2", latestSeq = 70, truncated = false, openRequestsJson = "[${approvalEntry("srq-71", "apr-71")}]"),
+        )
+        runCurrent()
+        wire.answerLatest("session.resume", deferred(running = true, inflightUser = "From the Mac").lists(approvalEntry("srq-71", "apr-71")))
+        settle()
+        assertEquals(approvalOf("srq-71").approval, controller.state.value.turns.last().approval)
+        assertTrue(controller.state.value.busy)
+        assertTrue(h.port.answer("srq-71", TurnApprovalAnswer.Once))
+        settle()
+        assertEquals("answered once, on the socket of the moment", 1, wire.sent.count { it.contains("\"approval.respond\"") })
+    }
+
+    /**
+     * BL-03: an approval the phone knew, answered on the Mac while the socket was down. The re-attach's answer does
+     * not list it: the card leaves, as a `request.cancel` makes it leave, and nothing waits for it on the phone.
+     */
+    @Test
+    fun `a request the server no longer lists is withdrawn as a request cancel withdraws it`() = wired { h ->
+        h.sessions.save(SessionStore.OwnSession(storedSessionId = "stored-1", runtimeSessionId = "rt-1"))
+        val (watched, _) = following(h)
+        h.answerLatest("session.resume", withOpenRequests(deferred(running = true, inflightUser = "From the Mac"), "srq-71", "apr-71"))
+        runCurrent()
+        h.answerLatest(
+            "session.resume",
+            withOpenRequests(resumed(running = true, "user" to "Hi", "assistant" to "Hello", "user" to "From the Mac", inflightUser = "From the Mac"), "srq-71", "apr-71"),
+        )
+        settle()
+        assertEquals(approvalOf("srq-71"), watched.last())
+
+        h.watermarks.setSeq("rt-1", 70)
+        org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofSeconds(6))
+        val wire = h.replaced()
+        // the new client learns the request from its catch-up, and the re-attach's answer no longer lists it
+        wire.answerLatest(
+            "session.events.since",
+            TestFrames.eventsSinceResult("e2", latestSeq = 70, truncated = false, openRequestsJson = "[${approvalEntry("srq-71", "apr-71")}]"),
+        )
+        runCurrent()
+        wire.answerLatest("session.resume", deferred(running = true, inflightUser = "From the Mac").listsNothing())
+        settle()
+        assertEquals(TypedChatUpdate.Withdrawn("srq-71"), watched.last())
+        assertTrue("nothing waits for it on the phone", h.clients.value!!.openPrompts().none { it.srqId == "srq-71" })
+        assertFalse("and nothing can be answered", h.port.answer("srq-71", TurnApprovalAnswer.Once))
+    }
+
+    /** BL-03: a request Hermes asks while the resume is on its way is not in its answer, and is kept: the answer is older than the ask. */
+    @Test
+    fun `a request asked while the resume was on its way stays`() = wired { h ->
+        h.sessions.save(SessionStore.OwnSession(storedSessionId = "stored-1", runtimeSessionId = "rt-1"))
+        val (watched, _) = following(h)
+        h.answerLatest("session.resume", withOpenRequests(deferred(running = true, inflightUser = "From the Mac"), "srq-71", "apr-71"))
+        runCurrent()
+        h.answerLatest(
+            "session.resume",
+            withOpenRequests(resumed(running = true, "user" to "Hi", "assistant" to "Hello", "user" to "From the Mac", inflightUser = "From the Mac"), "srq-71", "apr-71"),
+        )
+        settle()
+        assertEquals(approvalOf("srq-71"), watched.last())
+
+        h.watermarks.setSeq("rt-1", 70)
+        org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofSeconds(6))
+        val wire = h.replaced()
+        wire.answerLatest(
+            "session.events.since",
+            TestFrames.eventsSinceResult("e2", latestSeq = 70, truncated = false, openRequestsJson = "[${approvalEntry("srq-71", "apr-71")}]"),
+        )
+        runCurrent()
+        assertEquals("the re-attach's ask is out", 1, wire.sent.count { it.contains("\"session.resume\"") })
+        // Hermes asks another approval while that answer is on its way
+        wire.frame(approvalAsked("srq-72", "apr-72"))
+        runCurrent()
+        // the answer was made before that ask: it lists the first alone
+        wire.answerLatest("session.resume", deferred(running = true, inflightUser = "From the Mac").lists(approvalEntry("srq-71", "apr-71")))
+        settle()
+        assertEquals(listOf(approvalOf("srq-71"), approvalOf("srq-72")), watched.filter { it is TypedChatUpdate.ApprovalAsked })
+        assertTrue("no card is withdrawn", watched.none { it is TypedChatUpdate.Withdrawn })
+        assertTrue("and the new one is answered", h.port.answer("srq-72", TurnApprovalAnswer.Once))
+    }
+
+    // ── BL-04: a chat opened while the bot works ──────────────────────────────────────────────────
+
+    /** `session.resume`'s answer as karga-core gives it for a chat that runs with no admission of its own: `running`, no `inflight`. */
+    private fun runningNameless() =
+        """{"session_id":"rt-1","stored_session_id":"stored-1","message_count":2,"messages":[],"hydrating":false,"running":true,"info":{}}"""
+
+    /**
+     * BL-04: a chat that runs with no turn named (`running: true`, no `inflight`: karga-core guesses nothing) is shown
+     * as running, with the working line and Stop, and its end reads the rows as for any turn the phone did not start.
+     */
+    @Test
+    fun `a chat that runs with no turn named shows a running turn of unknown prompt`() = wired { h ->
+        h.sessions.save(SessionStore.OwnSession(storedSessionId = "stored-1", runtimeSessionId = "rt-1"))
+        val controller = TypedChatController(h.port, backgroundScope)
+        controller.loadHistory()
+        settle()
+        answerRequest(h, 3, resumedRows(running = true, """{"role":"user","text":"Hi"},{"role":"assistant","text":"Hello"}"""))
+        answerRequest(h, 2, runningNameless())
+        settle()
+        val state = controller.state.value
+        assertTrue("the working line and Stop", state.busy)
+        assertEquals("a running turn, its prompt not known", listOf(TypedChatTurn("Hi", "Hello", TypedChatTurn.Status.Complete), TypedChatTurn("", "", TypedChatTurn.Status.Sending, turnId = "joined")), state.turns)
+
+        // the turn ends: the rows are read for what it said, as after any turn the phone did not start
+        val asked = h.frames("session.resume").size
+        h.transport.frame(complete("rt-1", 30))
+        settle()
+        assertEquals("the rows are read at its end", asked + 1, h.frames("session.resume").size)
+        answerRequest(h, 4, resumedRows(running = false, """{"role":"user","text":"Hi"},{"role":"assistant","text":"Hello"},{"role":"assistant","text":"Done"}"""))
+        settle()
+        assertFalse(controller.state.value.busy)
+    }
+
+    /** `session.resume`'s answer as Hermes 1.0 gives it: the session's `replay_epoch` and its newest `seq` beside the rest. */
+    private fun stamped(answer: String, epoch: String, last: Long): String =
+        answer.removeSuffix("}") + ",\"replay_epoch\":\"$epoch\",\"last_sequence\":$last}"
+
+    /** A piece of the running turn's reply, as Hermes 1.0 stamps it live: the epoch beside the seq, the segment and offset in the payload. */
+    private fun piece(session: String, seq: Long, epoch: String, segment: Int, offset: Int, text: String) =
+        """{"jsonrpc":"2.0","method":"event","params":{"type":"message.delta","session_id":"$session","seq":$seq,"replay_epoch":"$epoch",""" +
+            """"payload":{"offset":$offset,"segment":$segment,"text":"$text","turn_id":"t9"}}}"""
+
+    /**
+     * BL-04: the turn's events as the ring holds them, oldest first, from its start: a tool call, then the commentary
+     * (segment 0), its seal, and the answer (segment 1). [upTo] is the last seq the ring holds.
+     */
+    private fun turnEvents(upTo: Long): String {
+        val all = listOf(
+            """{"type":"message.start","session_id":"rt-1","seq":90,"payload":{"turn_id":"t9"}}""",
+            """{"type":"tool.start","session_id":"rt-1","seq":91,"payload":{"tool_id":"tc1","name":"bash","context":"df -h"}}""",
+            """{"type":"tool.complete","session_id":"rt-1","seq":92,"payload":{"tool_id":"tc1","name":"bash","duration_s":1.5,"result":"ok"}}""",
+            params(piece("rt-1", 93, "p1", 0, 0, "Let me ")),
+            params(piece("rt-1", 94, "p1", 0, 7, "check.")),
+            """{"type":"message.interim","session_id":"rt-1","seq":95,"payload":{"text":"Let me check.","already_streamed":true,"turn_id":"t9","segment":0}}""",
+            params(piece("rt-1", 96, "p1", 1, 0, "The backups")),
+            params(piece("rt-1", 97, "p1", 1, 11, " are")),
+            params(piece("rt-1", 98, "p1", 1, 15, " fine")),
+            params(piece("rt-1", 99, "p1", 1, 20, ".")),
+            params(piece("rt-1", 100, "p1", 1, 21, "!")),
+        )
+        return all.filter { it.substringAfter("\"seq\":").substringBefore(',').toLong() <= upTo }.joinToString(",", "[", "]")
+    }
+
+    /** The rows of the running turn as Hermes files them by seq 98: its prompt's row, the commentary, and the tool's row after it. */
+    private val runningRows =
+        """{"role":"user","text":"Hi"},{"role":"assistant","text":"Hello"},{"role":"user","text":"From the Mac"},""" +
+            """{"role":"assistant","text":"Let me check."},{"role":"tool","name":"bash","tool_call_id":"tc1","content":"ok"}"""
+
+    /** A cold open mid-turn on Hermes 1.0: the launch's rows (id 3) are answered, then the join's ask (id 2), both stamped; the join asks for the turn's events. */
+    private suspend fun TestScope.openedMidTurn(h: Harness): TypedChatController {
+        h.sessions.save(SessionStore.OwnSession(storedSessionId = "stored-1", runtimeSessionId = "rt-1"))
+        val controller = TypedChatController(h.port, backgroundScope)
+        controller.loadHistory()
+        settle()
+        answerRequest(h, 3, stamped(resumedRows(running = true, runningRows, ""","inflight":{"user":"From the Mac","assistant":"","streaming":true}"""), epoch = "p1", last = 98))
+        runCurrent()
+        // the bot goes on writing while the join's ask waits: held
+        h.transport.frame(piece("rt-1", 99, "p1", 1, 20, "."))
+        settle()
+        answerRequest(h, 2, stamped(deferred(running = true, inflightUser = "From the Mac"), epoch = "p1", last = 99))
+        runCurrent()
+        assertEquals("the turn's events are asked for once, under its epoch, from well behind its start", 1, h.frames("session.events.since").size)
+        val asked = h.frames("session.events.since").single()["params"]!!.jsonObject
+        assertEquals("rt-1", asked["session_id"]!!.jsonPrimitive.content)
+        assertEquals("the session's epoch", "p1", asked["replay_epoch"]!!.jsonPrimitive.content)
+        assertEquals(0L, asked["last_seen"]!!.jsonPrimitive.content.toLong())
+        return controller
+    }
+
+    /**
+     * BL-04: a cold open mid-turn. `inflight.assistant` is empty on Hermes 1.0, and the rows hold only what Hermes
+     * filed so far: the reply showed from the rows' end and the first piece on, its first words missing. The turn is
+     * rebuilt from its events, from the first word, across its segments and with its tool, and the pieces that streamed
+     * meanwhile are neither repeated nor lost.
+     */
+    @Test
+    fun `a cold open mid-turn shows the text from its first word and goes on without a gap or a repeat`() = wired(authority = true) { h ->
+        val controller = openedMidTurn(h)
+        // another piece arrives while the ask is on its way: held too, and after the answer's newest seq
+        h.transport.frame(piece("rt-1", 101, "p1", 1, 22, " All"))
+        runCurrent()
+        h.answerLatest("session.events.since", TestFrames.eventsSinceResult("p1", latestSeq = 100, truncated = false, eventsJson = turnEvents(upTo = 100)))
+        settle()
+        val turn = controller.state.value.turns.last()
+        assertEquals(TypedChatTurn("From the Mac", "Let me check.The backups are fine.! All", TypedChatTurn.Status.Sending, turnId = "joined"), turn.copy(tools = emptyList(), timeline = emptyList()))
+        assertEquals("the tool, finished, as if the turn had been followed from its start", listOf("tc1"), turn.tools.map { it.id })
+        assertTrue(turn.tools.none { it.running })
+        assertEquals(listOf(TurnMark(0, toolId = "tc1")), turn.timeline)
+        assertEquals(listOf("Hi", "From the Mac"), controller.state.value.turns.map { it.prompt })
+
+        // and the reply goes on from the next piece
+        h.transport.frame(piece("rt-1", 102, "p1", 1, 26, " right"))
+        settle()
+        assertEquals("Let me check.The backups are fine.! All right", controller.state.value.turns.last().reply)
+    }
+
+    /** BL-04: a catch-up the server had to cut says nothing about the turn's start: the rows are shown as before, the first live piece continues from their end, and a hole is left to the rows. */
+    @Test
+    fun `a cut catch-up leaves the turn to the rows and the next piece`() = wired(authority = true) { h ->
+        val controller = openedMidTurn(h)
+        h.answerLatest("session.events.since", TestFrames.eventsSinceResult("p1", latestSeq = 99, truncated = true))
+        settle()
+        // the piece held before the answer (seq 99) lands inside the answer's segment, at the rows' end: placed, as before
+        assertEquals(TypedChatTurn("From the Mac", "Let me check..", TypedChatTurn.Status.Sending, turnId = "joined"), controller.state.value.turns.last().copy(tools = emptyList(), timeline = emptyList()))
+        assertTrue("and no tool is shown: the rows hold none, and nothing was rebuilt", controller.state.value.turns.last().tools.isEmpty())
+        h.transport.frame(piece("rt-1", 100, "p1", 1, 21, "!"))
+        h.transport.frame(piece("rt-1", 102, "p1", 1, 27, " skipped"))
+        settle()
+        assertEquals("the next piece continues; one that leaves a hole is left to the rows", "Let me check..!", controller.state.value.turns.last().reply)
+    }
+
+    // ── BL-03: a restarted backend keeps the stored chat ──────────────────────────────────────────
+
+    /**
+     * BL-03: the backend restarted (the gateway's epoch changed). The stored chat survives that on Hermes 1.0: the
+     * open chat is re-attached and its rows are read, as after a reconnect, under the runtime id the server gives it now.
+     */
+    @Test
+    fun `a restarted backend re-attaches the open chat and reads its rows`() = wired { h ->
+        h.sessions.save(SessionStore.OwnSession(storedSessionId = "stored-1", runtimeSessionId = "rt-1"))
+        val (_, resyncs) = following(h)
+        h.answerLatest("session.resume", resumed(running = false, "user" to "Hi", "assistant" to "Hello"))
+        runCurrent()
+        restored(h)
+
+        h.watermarks.setEpoch("e1")
+        org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofSeconds(6))
+        val wire = h.replaced()
+        assertEquals("the open chat is asked for with its rows, once", 1, wire.resumesReadingRows())
+        wire.answerLatest("session.resume", resumed(running = false, "user" to "Hi", "assistant" to "Hello").replace("\"rt-1\"", "\"rt-2\""))
+        settle()
+        assertEquals("attached again under the id the server gives it now", "rt-2", h.sessions.own()?.runtimeSessionId)
+        assertEquals(listOf(TypedChatTurn("Hi", "Hello", TypedChatTurn.Status.Complete)), resyncs.last().turns)
+        assertFalse(resyncs.last().running)
+    }
+
+    // ── review: the bot's own turn over the turn before, joined late ──────────────────────────
+
+    /** The rows of a chat whose bot went on by itself: the turn before, with its reply; the part that runs has no row yet. */
+    private val continuationRows = """{"role":"user","text":"Check the backups"},{"role":"assistant","text":"First part."}"""
+
+    /** karga #29: the bot's own turn (a continuation Hermes stamps `auto_continue`) over the turn before. */
+    private val continuation = ""","inflight":{"user":"Check the backups","assistant":"","streaming":true,"display_kind":"auto_continue"}"""
+
+    /** The events of the part the bot went on with, from its start: two pieces of segment 0, as the ring holds them. */
+    private val newPartEvents =
+        listOf(
+            """{"type":"message.start","session_id":"rt-1","seq":90,"payload":{"turn_id":"t9"}}""",
+            params(piece("rt-1", 91, "p1", 0, 0, "Second ")),
+            params(piece("rt-1", 92, "p1", 0, 7, "part.")),
+        ).joinToString(",", "[", "]")
+
+    /** The running turn on screen: the turn before, writing again, with the new part streamed onto its reply. */
+    private fun continuedTurn(reply: String) = TypedChatTurn("Check the backups", reply, TypedChatTurn.Status.Sending, turnId = "joined")
+
+    /** The chat on screen through a controller, as a launch leaves it: its rows read, nothing running, the follower joined. */
+    private suspend fun TestScope.launched(h: Harness): TypedChatController {
+        h.sessions.save(SessionStore.OwnSession(storedSessionId = "stored-1", runtimeSessionId = "rt-1"))
+        val controller = TypedChatController(h.port, backgroundScope)
+        controller.loadHistory()
+        settle()
+        return controller
+    }
+
+    /**
+     * The bot's own turn over the turn before (karga #29): the running turn on screen is the turn before, with its
+     * reply. A late join rebuilt the turn from its events and blanked that reply: it was gone until the turn ended. The
+     * rows keep it, the stream is placed at their end, and the new part's pieces follow onto it, at a join, after a
+     * reconnect and on a return alike.
+     */
+    @Test
+    fun `the bot's own turn over the turn before, joined late, keeps that reply and goes on onto it`() = wired(authority = true) { h ->
+        val controller = launched(h)
+        answerRequest(h, 3, stamped(resumedRows(running = true, continuationRows, continuation), epoch = "p1", last = 92))
+        runCurrent()
+        answerRequest(h, 2, stamped(deferred(running = true, inflightUser = "Check the backups"), epoch = "p1", last = 92))
+        runCurrent()
+        assertEquals("the turn's events are asked for", 1, h.frames("session.events.since").size)
+        h.answerLatest("session.events.since", TestFrames.eventsSinceResult("p1", latestSeq = 92, truncated = false, eventsJson = newPartEvents))
+        settle()
+        assertEquals(listOf("Check the backups"), controller.state.value.turns.map { it.prompt })
+        assertEquals(continuedTurn("First part.Second part."), controller.state.value.turns.last())
+        assertTrue(controller.state.value.busy)
+
+        // and the next piece goes on onto it
+        h.transport.frame(piece("rt-1", 93, "p1", 0, 12, " Done"))
+        settle()
+        assertEquals(continuedTurn("First part.Second part. Done"), controller.state.value.turns.last())
+    }
+
+    /** The same after a reconnect: the bot went on by itself while the socket was down, and the re-attach rebuilds the new part. */
+    @Test
+    fun `the bot's own turn over the turn before, re-attached after a reconnect, keeps that reply`() = wired(authority = true) { h ->
+        val controller = launched(h)
+        answerRequest(h, 3, resumedRows(running = false, continuationRows))
+        answerRequest(h, 2, deferred(running = false))
+        settle()
+        assertEquals(listOf(TypedChatTurn("Check the backups", "First part.", TypedChatTurn.Status.Complete)), controller.state.value.turns)
+
+        val wire = droppedAndReplaced(h)
+        wire.answerReplayOf("rt-1", 81, truncated = false)
+        runCurrent()
+        // the whole replay brought nothing of the turn (it started on the server after the socket dropped): the screen
+        // shows nothing running, the server does, so the transcript is read
+        wire.answerLatest("session.resume", stamped(deferred(running = true, inflightUser = "Check the backups"), epoch = "p1", last = 92))
+        runCurrent()
+        wire.answerLatest("session.resume", stamped(resumedRows(running = true, continuationRows, continuation), epoch = "p1", last = 92))
+        runCurrent()
+        wire.answerLatest("session.events.since", TestFrames.eventsSinceResult("p1", latestSeq = 92, truncated = false, eventsJson = newPartEvents))
+        settle()
+        assertEquals(continuedTurn("First part.Second part."), controller.state.value.turns.last())
+        assertEquals(listOf("Check the backups"), controller.state.value.turns.map { it.prompt })
+    }
+
+    /** The same on a return to the app with the socket up: the bot went on by itself meanwhile. */
+    @Test
+    fun `the bot's own turn over the turn before, on a return, keeps that reply`() = wired(authority = true) { h ->
+        val controller = launched(h)
+        answerRequest(h, 3, resumedRows(running = false, continuationRows))
+        answerRequest(h, 2, deferred(running = false))
+        settle()
+        assertFalse(controller.state.value.busy)
+
+        returning(h)
+        h.answerLatest("session.resume", deferred(running = true, inflightUser = "Check the backups"))
+        runCurrent()
+        h.answerLatest("session.resume", stamped(resumedRows(running = true, continuationRows, continuation), epoch = "p1", last = 92))
+        runCurrent()
+        h.answerLatest("session.events.since", TestFrames.eventsSinceResult("p1", latestSeq = 92, truncated = false, eventsJson = newPartEvents))
+        settle()
+        assertEquals(continuedTurn("First part.Second part."), controller.state.value.turns.last())
+        assertEquals(listOf("Check the backups"), controller.state.value.turns.map { it.prompt })
+    }
+
+    // ── review: the rows while a tool runs ──────────────────────────────────────────────────────
+
+    /**
+     * Hermes 1.0 while a tool runs: the last row is the assistant's commentary beside its call, and the tool's row is
+     * filed only when the call ends.
+     */
+    private fun commentaryBesideCall(finishReason: String, calls: String) =
+        """{"role":"assistant","content":"I will run it.","tool_calls":$calls,"finish_reason":"$finishReason"}"""
+
+    private val callingRow = commentaryBesideCall("tool_calls", """[{"id":"tc1","type":"function","function":{"name":"bash","arguments":"{}"}}]""")
+
+    /**
+     * BL-04: a turn whose last row is commentary beside a tool call still running was read as a finished reply, and
+     * its prompt was shown twice. The answer's last row says the turn is open (`finish_reason: "tool_calls"`). The
+     * rows are the transcript read's, and what they say about the turn is that read's too: a later answer's rows are not
+     * taken for them.
+     */
+    @Test
+    fun `a turn whose rows end in commentary beside a tool call still running is shown once`() = wired(authority = true) { h ->
+        val controller = launched(h)
+        answerRequest(h, 3, stamped(resumedRows(running = true, """{"role":"user","text":"Hi"},{"role":"assistant","text":"Hello"},{"role":"user","text":"From the Mac"},$callingRow""", ""","inflight":{"user":"From the Mac","assistant":"","streaming":true}"""), epoch = "p1", last = 95))
+        runCurrent()
+        // the join's ask, answered with rows of its own (a gateway that leaves them in although asked not to): their
+        // last row names no call, and is not the transcript read's
+        answerRequest(
+            h, 2,
+            stamped(resumedRows(running = true, """{"role":"user","text":"Hi"},{"role":"assistant","text":"Hello"},{"role":"user","text":"From the Mac"},${commentaryBesideCall("stop", "[]")}""", ""","inflight":{"user":"From the Mac","assistant":"","streaming":true}"""), epoch = "p1", last = 95),
+        )
+        runCurrent()
+        h.answerLatest("session.events.since", TestFrames.eventsSinceResult("p1", latestSeq = 95, truncated = true))
+        settle()
+        assertEquals("the running turn's row is its own, shown once", listOf("Hi", "From the Mac"), controller.state.value.turns.map { it.prompt })
+        assertEquals("with the commentary the rows hold of it", "I will run it.", controller.state.value.turns.last().reply)
+        assertTrue(controller.state.value.busy)
+    }
+
+    // ── review: a tool's place in a turn joined late ────────────────────────────────────────────
+
+    /** A tool call, started, as Hermes sends it live. */
+    private fun toolStart(session: String, seq: Long, toolId: String) =
+        """{"jsonrpc":"2.0","method":"event","params":{"type":"tool.start","session_id":"$session","seq":$seq,""" +
+            """"payload":{"tool_id":"$toolId","name":"bash","context":"df -h"}}}"""
+
+    /** The same call, ended. */
+    private fun toolComplete(session: String, seq: Long, toolId: String) =
+        """{"jsonrpc":"2.0","method":"event","params":{"type":"tool.complete","session_id":"$session","seq":$seq,""" +
+            """"payload":{"tool_id":"$toolId","name":"bash","duration_s":1.5,"result":"ok"}}}"""
+
+    /** Commentary, a tool, more text: the turn's events from its start, as a turn followed live gets them. */
+    private val toolBetweenText = listOf(
+        start("rt-1", 80, "t80"),
+        delta("rt-1", 81, "t80", 0, "Let me check."),
+        interim("rt-1", 82, "t80", 0, "Let me check."),
+        toolStart("rt-1", 83, "tc1"),
+        toolComplete("rt-1", 84, "tc1"),
+        delta("rt-1", 85, "t80", 0, "All good.", segment = 1),
+    )
+
+    /** The rows of that turn as Hermes files them by its end: commentary, the tool's row, the answer. */
+    private val toolBetweenRows =
+        """{"role":"user","text":"Hi"},{"role":"assistant","text":"Hello"},{"role":"user","text":"From the Mac"},""" +
+            """{"role":"assistant","text":"Let me check."},{"role":"tool","name":"bash","tool_call_id":"tc1","content":"ok"},{"role":"assistant","text":"All good."}"""
+
+    /**
+     * BL-04: a turn joined late is rebuilt from its events as one followed from its start: the tool comes at its place
+     * in the reply, with its mark, as in a turn followed live (the phone's own here). What the rows hold of the
+     * running turn — its reply, its tools and their marks, its reasoning — goes, and the events bring each again.
+     */
+    @Test
+    fun `a turn joined late shows its tool where a turn followed live shows it`() {
+        var live: TypedChatTurn? = null
+        var joined: TypedChatTurn? = null
+        wired { h ->
+            val controller = launched(h)
+            answerRequest(h, 3, resumed(running = false, "user" to "Hi", "assistant" to "Hello"))
+            answerRequest(h, 2, deferred(running = false))
+            settle()
+            // followed live: the phone's own turn
+            controller.edit("From the Mac")
+            controller.send()
+            runCurrent()
+            h.answerLatest("prompt.submit", """{"status":"streaming","user_row_id":5}""")
+            runCurrent()
+            toolBetweenText.forEach { h.transport.frame(it) }
+            settle()
+            live = controller.state.value.turns.last()
+            assertEquals("Let me check.All good.", live!!.reply)
+        }
+        wired(authority = true) { h ->
+            val controller = launched(h)
+            answerRequest(h, 3, stamped(resumedRows(running = true, toolBetweenRows, ""","inflight":{"user":"From the Mac","assistant":"","streaming":true}"""), epoch = "p1", last = 85))
+            runCurrent()
+            answerRequest(h, 2, stamped(deferred(running = true, inflightUser = "From the Mac"), epoch = "p1", last = 85))
+            runCurrent()
+            h.answerLatest("session.events.since", TestFrames.eventsSinceResult("p1", latestSeq = 85, truncated = false, eventsJson = toolBetweenText.joinToString(",", "[", "]") { params(it) }))
+            settle()
+            joined = controller.state.value.turns.last()
+        }
+        assertEquals("the same turn as followed live, tool and mark in place", live?.copy(turnId = null), joined?.copy(turnId = null))
     }
 }

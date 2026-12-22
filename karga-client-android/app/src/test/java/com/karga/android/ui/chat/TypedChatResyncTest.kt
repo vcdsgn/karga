@@ -284,5 +284,45 @@ class TypedChatResyncTest {
         runCurrent()
         assertEquals("Let me check.The ans", controller.state.value.turns.last().reply)
     }
+
+    /**
+     * BL-03: a resync that ends the reply on screen (the server's rows say it is over) lets the message that waited
+     * behind it go, whether or not the answer says what the server still waits for. The release was made only with a
+     * list of waiting cards, and a resync without one left the waiting message on the phone until something else ended
+     * a turn.
+     */
+    @Test
+    fun `a resync that ends the reply lets the next waiting message go, with no word of what waits`() = runTest {
+        val port = object : TypedChatPort {
+            val sent = mutableListOf<String>()
+            override fun send(text: String): Flow<TypedChatUpdate> = flow {
+                sent += text
+                emit(TypedChatUpdate.TurnStarted(text, text, "", own = true))
+                awaitCancellation()
+            }
+
+            override val resyncs: Flow<ChatResync> = this@TypedChatResyncTest.resyncs
+        }
+        val controller = TypedChatController(port, backgroundScope)
+        runCurrent()
+        controller.edit("First")
+        controller.send()
+        runCurrent()
+        controller.edit("Second")
+        controller.send()
+        runCurrent()
+        assertEquals(listOf("Second"), controller.state.value.waiting.map { it.text })
+
+        resyncs.emit(ChatResync(listOf(done("First", "Done.")), running = false, askedAt = System.nanoTime()))
+        runCurrent()
+        assertEquals("the waiting message went as the next turn", listOf("First", "Second"), port.sent)
+        assertEquals("the server's rows ended the one before", done("First", "Done."), controller.state.value.turns.first())
+        assertTrue("the second runs", controller.state.value.busy)
+        // and a message typed behind the second waits for it, as before
+        controller.edit("Third")
+        controller.send()
+        runCurrent()
+        assertEquals(listOf("Third"), controller.state.value.waiting.map { it.text })
+    }
 }
 

@@ -155,7 +155,7 @@ Written 2026-12-22 from a read of the whole repository at `a2ff4516`, the open i
 | Lane | Files | Order |
 | --- | --- | --- |
 | Server push | `C/observer.rs` | BL-05 |
-| Chat core | `A/ui/karga/chat/GatewayChatPort.kt`, `A/ui/chat/TypedChat.kt` | BL-16, BL-03, BL-11, BL-12, BL-54, BL-56, BL-40, BL-31, BL-32 |
+| Chat core | `A/ui/karga/chat/GatewayChatPort.kt`, `A/ui/chat/TypedChat.kt` | BL-11, BL-12, BL-54, BL-56, BL-40, BL-31, BL-32 |
 | Notices | `A/notify/`, `A/ClientRuntime.kt`, `A/MainActivity.kt` | BL-14, BL-15, BL-35, BL-33 |
 | Screens | `A/ui/chat/KargaChatScreen.kt`, `KargaChatStage.kt`, `KargaChatsHost.kt` | BL-20 to BL-27, then BL-36, BL-37, BL-46 |
 | Mac | `karga-client-macos/` | BL-50, BL-51, BL-52 |
@@ -164,33 +164,6 @@ Written 2026-12-22 from a read of the whole repository at `a2ff4516`, the open i
 **Release gates.** The app is ready for people other than V when stages 1 and 2 are done, BL-30's numbers are recorded and BL-42's scenarios pass on a device. Stage 3 and 4 items that are left then are known and listed, not discovered by users.
 
 ### Stage 1: nothing is lost, and every answer arrives
-
-#### BL-03 A question that waits is on screen after a reload or a reconnect
-Lane: chat core · Size M · Priority 1 · Closes #22 · With the app half of BL-04 · *Proven* · The server half is built
-
-karga-core lists the approvals and questions that wait in `open_requests`, the field the phone shows cards from, in the answers to `session.resume` and to a replay.
-
-**Change**
-1. App: `waitingCards` and `joinOpenChat` (`GatewayChatPort`) must put the card up when the resume says a turn runs, on a cold start, a reopened chat and a reconnect, and take down one the server no longer lists: a replay carries `approval.settled` and `clarify.settled` as they came, which the app does not read.
-2. While a card waits the line does not read "Thinking" (`waitingOnPerson` already does this once the card is there).
-
-**Tests.** `GatewayChatWatchTest`: the card is on the running turn after a cold open and after a reconnect, once, and leaves when settled elsewhere.
-
-**Done.** `scripts/qa-karga-device.py question-after-kill` and `question-offline` pass, and Hermes' record says `answered`.
-
-#### BL-04 A chat opened while the bot works says so
-Lane: chat core, with BL-03 · Size S · Priority 1 · Part of #22 and #23 · *Read* · The server half is built
-
-karga-core fills in `inflight` and `queued` from Hermes' admissions, so a chat opened mid-turn shows its prompt, the working line and Stop, also with the installed app. `inflight.assistant` is always empty: Hermes does not say what the reply holds so far.
-
-**Change**
-1. App: treat `running: true` without `inflight` as a turn of unknown prompt, never as nothing running.
-2. Text streamed before the phone joined: read it once with `session.events.since` from the turn's start if the ring still has it; otherwise the rows at the turn's end fill it in, as they do now.
-3. The bot's own turn in a chat with no row before it is no prompt bubble (`resumedTurns` falls to its last branch).
-
-**Tests.** `GatewayChatWatchTest`: a cold open mid-turn shows the text so far and follows the stream; `running` without `inflight` shows the working line and Stop.
-
-**Done.** `scripts/qa-karga-device.py join-mid-turn` passes, and the reply is whole from its first word before it ends.
 
 #### BL-05 A sleeping phone is woken for an approval and a question
 Lane: server push · Size M · Priority 1 · New · Built; the device step is open
@@ -258,19 +231,6 @@ Lane: notices · Size S · Priority 2 · D4 · *Read*
 **Tests.** A wake with growth in a muted bot only: no notice, the mark set. In a muted and an unmuted bot: one notice, the unmuted one's.
 
 **Done.** On a device with one bot muted, a finished turn there leaves the shade empty.
-
-#### BL-16 The next question of a set appears after a reconnect
-Lane: chat core · Size S · Priority 2 · New · *Proven*
-
-**Why.** `lockAnswer` sends the next question of a set to `turnChannel`, the phone's own send. On a turn the phone joined (a reconnect, another device's turn) the watcher owns the screen, so the first answer is taken and the second question never shows. The bot waits for its timeout.
-
-**Change**
-1. Send it to `target()`, as every other card. The same for the refusal and the expiry of a lock, which today say nothing.
-2. After a reconnect in the middle of a set, continue at the first question without an answer (Hermes lists the locked ones as `answers`).
-
-**Tests.** The probe that failed: two questions on a joined turn, both asked. A reconnect after the first answer shows the second.
-
-**Done.** A set of three questions answered on a device, with flight mode on and off in between.
 
 #### BL-17 The fixes of #29 and #30 are proven on a device and released
 Lane: release · Size S · Priority 1 · Closes #29, #30 · *Reported*, fixed in `ef77acfe` and `a2ff4516`, both unpushed

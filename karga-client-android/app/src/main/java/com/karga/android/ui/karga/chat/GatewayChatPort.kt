@@ -2,10 +2,13 @@ package com.karga.android.ui.karga.chat
 
 import com.karga.android.contract.Gateway
 import com.karga.android.contract.GatewayFrame
+import com.karga.android.contract.GatewayJson
 import com.karga.android.contract.RpcException
 import com.karga.android.contract.generated.ApprovalChoice
+import com.karga.android.contract.generated.GatewayEventParams
 import com.karga.android.contract.generated.GatewayEvents
 import com.karga.android.contract.generated.MessageCompletePayload
+import com.karga.android.contract.generated.RpcEvent
 import com.karga.android.contract.generated.SessionCreateParams
 import com.karga.android.contract.generated.SessionListParams
 import com.karga.android.contract.generated.ReviewSummaryPayload
@@ -49,7 +52,8 @@ import com.karga.android.ui.chat.ModelSwitch
 import com.karga.android.ui.chat.SettingResult
 import com.karga.android.ui.chat.SteerResult
 import com.karga.android.ui.chat.promptOf
-import com.karga.android.ui.chat.resumedTurns
+import com.karga.android.ui.chat.ResumedRows
+import com.karga.android.ui.chat.resumedRows
 import com.karga.android.ui.chat.isNoticeTurn
 import com.karga.android.ui.chat.sentAttachments
 import com.karga.android.ui.chat.ChatBranchResult
@@ -195,22 +199,24 @@ internal class GatewayChatPort(
     @Volatile private var lastReattach = 0L
 
     private suspend fun reattach(signal: com.karga.android.net.ResyncSignal) {
-        // a restarted backend lost the runtime session and any reply it was running; the next prompt resumes the
-        // stored chat under the id the server gives it now (send, BL-07). A reply on screen would otherwise spin forever:
-        // say it is not running.
+        // a restarted backend lost the runtime session and any reply it was running. A reply on screen would otherwise
+        // spin forever: say it is not running. BL-03: the stored chat survives that on Hermes 1.0, so the open chat is
+        // then re-attached and its rows read as after any reconnect, below (a chat the server no longer has is refused
+        // there, and the next prompt opens a new one, BL-07). No replay verdict comes for a restart, so its transcript is read
         if (signal is com.karga.android.net.ResyncSignal.Full) {
             // the numbers start over with the epoch (karga #23)
             passedOn.clear()
+            caughtUp = null
             // whatever the router still held as running is gone with the backend
             logTurn()
             endTurn()
             chatResyncs.tryEmit(ChatResync(turns = null, running = false, askedAt = System.nanoTime()))
+        } else if (signal !is com.karga.android.net.ResyncSignal.Settled) {
+            // BL-10 r2: one signal per connection, once its replays are over. A chat's own Replayed said nothing about the
+            // open chat: the first to come was acted on, of whatever chat, so its `truncated` was another chat's (a whole
+            // replay of the open chat was read again, and a cut one was trusted)
             return
         }
-        // BL-10 r2: one signal per connection, once its replays are over. A chat's own Replayed said nothing about the
-        // open chat: the first to come was acted on, of whatever chat, so its `truncated` was another chat's (a whole
-        // replay of the open chat was read again, and a cut one was trusted)
-        if (signal !is com.karga.android.net.ResyncSignal.Settled) return
         // BL-10 r2: an open under way, or one that answered NotConnected and is still wanted, attaches the chat itself:
         // the controller asks again as soon as the connection is up, and that resume attaches the chat. A re-attach
         // here read the transcript a second time on a cold start
@@ -225,8 +231,8 @@ internal class GatewayChatPort(
         // every return to the app). The answer still re-attaches the chat on the server, and says what runs there
         // and what it waits for. Read before the running turn is named below: this is what the router says runs.
         // BL-10 r2: whole is the open chat's own verdict, on this connection, by its runtime id or its stored id;
-        // without one (no watermark, or a replay refused) the transcript is read
-        val verdict = signal.verdicts[own.runtimeSessionId] ?: signal.verdicts[stored]
+        // without one (no watermark, a replay refused, a restarted backend) the transcript is read
+        val verdict = (signal as? com.karga.android.net.ResyncSignal.Settled)?.let { it.verdicts[own.runtimeSessionId] ?: it.verdicts[stored] }
         val whole = verdict != null && !verdict.truncated
         val routerRuns = runningTurnId != null || ownRunning
         try {
@@ -270,7 +276,19 @@ internal class GatewayChatPort(
                 val running = resumed.running == true
                 if (running) runningTurnId = runningTurnId ?: JOINED_TURN_ID else endTurn()
                 // with the transcript, the rows go to the screen and the stream is placed from their end, as a join places it
-                if (replayed) resyncWith(resumed, null, askedAt) else sendRows(resumed, askedAt, running)
+                if (replayed) {
+                    resyncWith(resumed, null, askedAt)
+                } else {
+                    // BL-04: a turn the router never named is one the screen did not see start: rebuilt from its events where the ring holds them
+                    val events = if (running && !routerRuns) eventsOfTurn(client, resumed) else null
+                    if (events != null) {
+                        // as a turn's start: the reasoning's clock begins with the turn
+                        resetTurn()
+                        heldInRows = -1
+                    }
+                    sendRows(resumed, askedAt, running, fromStart = events != null)
+                    events?.forEach { dispatch(scope, client, it, listening = true) }
+                }
                 android.util.Log.i(TAG, "reconnect: chat re-attached running=$running messages=${resumed.messages.size}")
             }
         } catch (cancelled: CancellationException) {
@@ -345,7 +363,15 @@ internal class GatewayChatPort(
                         logTurn()
                         endTurn()
                     }
-                    sendRows(resumed, askedAt, running = resumed.running == true)
+                    // BL-04: a turn the router never named is one the screen did not see start: rebuilt from its events where the ring holds them
+                    val events = if (resumed.running == true && !routerRuns) eventsOfTurn(client, resumed) else null
+                    if (events != null) {
+                        // as a turn's start: the reasoning's clock begins with the turn
+                        resetTurn()
+                        heldInRows = -1
+                    }
+                    sendRows(resumed, askedAt, running = resumed.running == true, fromStart = events != null)
+                    events?.forEach { dispatch(scope, client, it, listening = true) }
                     android.util.Log.i(TAG, "return: chat settled running=${resumed.running == true} messages=${resumed.messages.size}")
                 }
             }
@@ -762,7 +788,7 @@ internal class GatewayChatPort(
                 launch(start = CoroutineStart.UNDISPATCHED) {
                     clients.collectLatest { live -> if (live != null) listen(scope, this, live) }
                 }
-                joinOpenChat(client, stored)
+                joinOpenChat(scope, client, stored)
                 replayHeld(scope, client)
                 awaitCancellation()
             }
@@ -775,6 +801,7 @@ internal class GatewayChatPort(
                 heldForTurn = -1
                 held.clear()
                 heldGeneration++
+                caughtUp = null
             }
         }
     }
@@ -790,7 +817,14 @@ internal class GatewayChatPort(
      */
     private val passedOn = ConcurrentHashMap<String, Passed>()
 
-    private data class Passed(val seq: Long, val epoch: String?)
+    private data class Passed(val seq: Long, val epoch: String?) {
+        /** Whether this bound holds [event]: numbered up to it, in its epoch (a frame that names no epoch counts in it). */
+        fun holds(event: GatewayFrame.Event): Boolean {
+            val seq = event.frame.params.seq ?: return false
+            val another = event.replayEpoch != null && epoch != null && event.replayEpoch != epoch
+            return !another && seq <= this.seq
+        }
+    }
 
     /** Whether the router passed this event on already, by its number in its epoch; one without a number is never held back. */
     private fun passedOnAlready(event: GatewayFrame.Event): Boolean {
@@ -888,6 +922,13 @@ internal class GatewayChatPort(
         /** The held list's generation at the answer: a count of a list emptied since names other items. */
         var generation = 0L
 
+        /**
+         * BL-04: what the answer's last row says of the turn that runs (the raw rows', not the decoded ones'), kept as
+         * the client learned it of this answer: the join maps these rows again later, and an answer heard meanwhile
+         * must not speak for them.
+         */
+        var calling: Boolean? = null
+
         /** Counted as the answer arrives, before its rows are decoded off this thread (BL-06). */
         val answered: () -> Unit = {
             followed = holding
@@ -899,7 +940,7 @@ internal class GatewayChatPort(
     private var transcriptRead: TranscriptRead? = null
 
     /** A turn that runs on the server as the phone joins it is shown from the server's rows and followed from here. */
-    private suspend fun joinOpenChat(client: GatewayClient, stored: String) {
+    private suspend fun joinOpenChat(scope: CoroutineScope, client: GatewayClient, stored: String) {
         // the screen has left this chat for a new one while the follower waited for the connection (BL-08): there is
         // no chat to join, and nothing of this one may become current again
         if (leftForNew.value) return
@@ -938,15 +979,16 @@ internal class GatewayChatPort(
         // these rows show). Then they are the join's rows, and the count of what they hold is theirs: of the list as it
         // was then, or none once that list was emptied (a replay, a watcher's end). Otherwise the rows are read once here
         val read = transcriptRead?.takeIf { it.stored == stored && it.resumed.running == true }
-        var mapped: List<TypedChatTurn>? = null
+        var mapped: ResumedRows? = null
         var resumed: SessionResumeResult? = null
         if (read != null) {
-            val turns = rowsOf(read.resumed, stored, JOINED_TURN_ID)
+            val rows = rowsOf(read.resumed, stored, JOINED_TURN_ID, calling = read.calling)
+            val turns = rows.turns
             val shown = replyOfRunning(turns)
             val sameHeld = read.generation == heldGeneration
             if ((sameHeld && read.followed) || (shown != null && shown == about.inflight?.assistant.orEmpty())) {
                 resumed = read.resumed
-                mapped = turns
+                mapped = rows
                 // the count belongs to the ask whose rows are used
                 heldInRows = if (sameHeld) read.heldBefore else -1
             }
@@ -962,14 +1004,74 @@ internal class GatewayChatPort(
             }
             heldInRows = beforeAnswer
         }
-        val inflight = resumed.inflight ?: return
+        val inflight = resumed.inflight
         resetTurn()
         runningTurnId = JOINED_TURN_ID
         ownRunning = false
         noteRunning(inflight)
-        sendRows(resumed, askedAt, running = true, mapped = mapped)
-        watchChannel?.send(TypedChatUpdate.TurnStarted(JOINED_TURN_ID, runningPromptOf(inflight), inflight.assistant, own = false))
+        // BL-04: the turn's events, where the ring holds its start, say what it holds: the rows go to the screen
+        // without their part of it, the turn is named, and the events follow; the stream is placed from the turn's start
+        val events = eventsOfTurn(client, resumed)
+        if (events != null) heldInRows = -1
+        // BL-03: what the server waits for is the newest answer's: the join's ask when the rows are the transcript read's
+        // (answered before it), else these rows' own answer, read after it
+        val listed = if (resumed === read?.resumed) about else resumed
+        sendRows(resumed, askedAt, running = true, mapped = mapped, fromStart = events != null, listed = listed)
+        watchChannel?.send(TypedChatUpdate.TurnStarted(JOINED_TURN_ID, runningPromptOf(inflight), inflight?.assistant.orEmpty(), own = false))
+        events?.forEach { dispatch(scope, client, it, listening = true) }
     }
+
+    /**
+     * BL-04: the events of the turn that runs, from its start, for a turn the phone did not see start; null when
+     * nothing can come of it: the older wire (no session authority; its `inflight.assistant` says what the reply holds),
+     * no stamp of where the ring ends, an answer that could not reach back to the turn's start (`truncated`), one that
+     * holds no `message.start` with no `message.complete` after it, or a failed ask. Then the rows say what the turn
+     * holds, as before.
+     *
+     * Asked once, under the session's epoch and from [CATCH_UP_EVENTS] behind the newest `seq` a resume's answer named
+     * ([GatewayClient.replayStamp]). Its answer is passed on by number, and an event held meanwhile that it holds is in
+     * the rebuilt turn already: it is not sent again with the rest ([caughtUp]).
+     */
+    private suspend fun eventsOfTurn(client: GatewayClient, resumed: SessionResumeResult): List<GatewayFrame.Event>? {
+        if (!client.isSessionAuthority) return null
+        val session = resumed.sessionId
+        val stamp = client.replayStamp(session) ?: return null
+        val last = stamp.lastSequence ?: return null
+        val since = try {
+            client.eventsSince(session, maxOf(0L, last - CATCH_UP_EVENTS), stamp.epoch)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            android.util.Log.w(TAG, "watch: the turn's events not read: ${failure.javaClass.simpleName}")
+            return null
+        }
+        if (since.truncated) return null
+        val params = since.events.mapNotNull { runCatching { GatewayJson.decodeFromJsonElement(GatewayEventParams.serializer(), it) }.getOrNull() }
+        val start = params.indexOfLast { it.type == GatewayEvents.MESSAGE_START }
+        if (start < 0 || params.drop(start + 1).any { it.type == GatewayEvents.MESSAGE_COMPLETE }) return null
+        passedOnUpTo(session, since.latestSeq, since.epoch)
+        caughtUp = Passed(since.latestSeq, since.epoch)
+        return params.drop(start + 1).map { GatewayFrame.Event(RpcEvent(jsonrpc = "2.0", method = "event", params = it), replayEpoch = since.epoch) }
+    }
+
+    /**
+     * BL-04: the session's events are passed on up to [seq] in [epoch], as a catch-up's answer holds them: a live frame
+     * numbered up to it is a repeat. The mark never goes back.
+     */
+    private fun passedOnUpTo(session: String, seq: Long, epoch: String?) {
+        val last = passedOn[session]
+        val another = epoch != null && last != null && epoch != last.epoch
+        if (last != null && !another && seq <= last.seq) return
+        passedOn[session] = Passed(seq, epoch ?: last?.epoch)
+    }
+
+    /**
+     * BL-04: the catch-up's answer ([eventsOfTurn]) held the session's events up to this one, in its epoch: an event
+     * held meanwhile that it holds is in the rebuilt turn already, and is not sent again with the rest. Null without
+     * such an answer, and once the held list is replayed.
+     */
+    @Volatile
+    private var caughtUp: Passed? = null
 
     /** The reply the rows hold of the turn that runs, as [sendRows] marks it; null when none runs. */
     private fun replyOfRunning(turns: List<TypedChatTurn>): String? =
@@ -1014,6 +1116,8 @@ internal class GatewayChatPort(
                     is Held.Event -> {
                         val event = item.event
                         if (!isOpenChat(event.frame.params.sessionId)) continue
+                        // in the catch-up's answer: in the rebuilt turn already
+                        if (caughtUp?.holds(event) == true) continue
                         val type = event.frame.params.type
                         if (index <= inRows && (type == GatewayEvents.MESSAGE_DELTA || type == GatewayEvents.MESSAGE_INTERIM)) continue
                         // not route(): holding is still on, and a held event must not be held again (it would never come out)
@@ -1035,6 +1139,7 @@ internal class GatewayChatPort(
                 heldForTurn = -1
             }
             heldGeneration++
+            caughtUp = null
             if (turnAsked == null) holding = false
         }
     }
@@ -1147,14 +1252,36 @@ internal class GatewayChatPort(
      * Returns the reply the screen holds of the running turn once it takes them, null when none runs: the stream is placed
      * from that reply's end, and continues with the server's next piece. [mapped] is the rows as turns already, read by
      * another ask of the same chat ([joinOpenChat]).
+     *
+     * [fromStart] (BL-04): the running turn is rebuilt from its events next ([eventsOfTurn]), so the rows go to the screen
+     * without what they hold of its own — its reply, its tools and their marks, its reasoning — and the stream is placed
+     * from the turn's start, as a turn seen from there; the events bring each again, in its place. Over the turn before
+     * (a turn the bot started on its own, karga #29) the running turn is that turn: its reply and its tools stay, and
+     * the new part streams onto them from the rows' end, as at a turn's start ([beginTurn], `rowsHoldStream` false).
+     * [listed] (BL-03): the answer whose `open_requests` says what the server waits for: the newest one heard for the
+     * chat, which is not always the one that carried these rows.
      */
-    private suspend fun sendRows(resumed: SessionResumeResult, askedAt: Long, running: Boolean, mapped: List<TypedChatTurn>? = null): String? {
-        val turns = mapped ?: rowsOf(resumed, resumed.storedSessionId ?: openChat.value ?: return null, runningTurnId ?: JOINED_TURN_ID)
+    private suspend fun sendRows(
+        resumed: SessionResumeResult,
+        askedAt: Long,
+        running: Boolean,
+        mapped: ResumedRows? = null,
+        fromStart: Boolean = false,
+        listed: SessionResumeResult = resumed,
+    ): String? {
+        val rows = mapped ?: rowsOf(resumed, resumed.storedSessionId ?: openChat.value ?: return null, runningTurnId ?: JOINED_TURN_ID)
+        val own = fromStart && !rows.overTurnBefore
+        val turns =
+            if (own) {
+                rows.turns.map { if (it.turnId != null && it.status == TypedChatTurn.Status.Sending) it.copy(reply = "", reasoning = null, tools = emptyList(), timeline = emptyList()) else it }
+            } else {
+                rows.turns
+            }
         val shown = if (running) replyOfRunning(turns) else null
         // the screen's running turn takes its text so far from these rows: the stream is placed from their end
-        if (shown != null) positionStream(shown)
+        if (shown != null) positionStream(shown, fromStart = own)
         rowsHoldStream = shown == null || shown == resumed.inflight?.assistant.orEmpty()
-        resyncWith(resumed, turns, askedAt)
+        resyncWith(listed, turns, askedAt)
         rowsDelivered = true
         return shown
     }
@@ -1583,7 +1710,9 @@ internal class GatewayChatPort(
         is AgentPrompt.Clarify -> {
             val only = prompt.params.questions.singleOrNull()
             if (only == null) {
-                val set = clarifySets.getOrPut(prompt.srqId) { ClarifySequence(prompt.srqId, prompt.params.questions) }
+                // a set said again (a reconnect) lists the answers locked so far: it goes on at the first question without one
+                val set = clarifySets.getOrPut(prompt.srqId) { ClarifySequence(prompt.srqId, prompt.params.questions, prompt.params.answers) }
+                set.locked(prompt.params.answers)
                 TypedChatUpdate.QuestionAsked(turnQuestion(set.requestId, set.current, set.position, set.questions.size))
             } else {
                 TypedChatUpdate.QuestionAsked(TurnQuestion(requestId = prompt.srqId, question = only.question, options = only.choices.orEmpty()))
@@ -1855,6 +1984,7 @@ internal class GatewayChatPort(
                 }
                 if (wanted != mine) return@withLock LOST
                 read.resumed = resumed
+                read.calling = client.replayStamp(resumed.sessionId)?.calling
                 read.stored = resumed.storedSessionId ?: base.storedSessionId
                 transcriptRead = read
                 remember(base.copy(storedSessionId = read.stored, runtimeSessionId = resumed.sessionId, mintedShell = false))
@@ -1866,7 +1996,7 @@ internal class GatewayChatPort(
                 rowsDelivered = true
                 android.util.Log.i(TAG, "chat settled messages=${resumed.messages.size}")
                 // the pictures this phone kept for the chat's rows go back on their messages (F19.05, issue #4)
-                ChatOpen.Opened(rowsOf(resumed, read.stored, JOINED_TURN_ID))
+                ChatOpen.Opened(rowsOf(resumed, read.stored, JOINED_TURN_ID).turns)
             }
             when (settled) {
                 LOST -> return ChatOpen.Failed(null)
@@ -1921,15 +2051,22 @@ internal class GatewayChatPort(
     }
 
     /**
-     * The resumed transcript as turns, with the pictures this phone kept for the chat's rows back on their messages
-     * (F19.05, issue #4) and the turn that runs marked as such (M2.0): every path that reads a transcript goes
-     * through here, so none shows the server's plumbing, and a turn in flight is never a finished, empty reply.
+     * The resumed transcript as turns ([ResumedRows]), with the pictures this phone kept for the chat's rows back on
+     * their messages (F19.05, issue #4) and the turn that runs marked as such (M2.0): every path that reads a transcript
+     * goes through here, so none shows the server's plumbing, and a turn in flight is never a finished, empty reply.
+     * [calling] is what the raw answer's last row said of the turn (BL-04): the newest answer's unless the caller names
+     * the one whose rows these are.
      */
-    private suspend fun rowsOf(resumed: SessionResumeResult, storedSessionId: String, turnId: String): List<TypedChatTurn> {
+     private suspend fun rowsOf(
+         resumed: SessionResumeResult,
+         storedSessionId: String,
+         turnId: String,
+         calling: Boolean? = clients.value?.replayStamp(resumed.sessionId)?.calling,
+     ): ResumedRows {
         val kept = sentPictures?.kept(storedSessionId).orEmpty()
         // the rows are mapped on compute: the lambda reads the kept pictures alone, and nothing of the router
         return withContext(compute) {
-            resumedTurns(resumed, turnId) { rowId, refs -> sentAttachments(kept[rowId].orEmpty(), refs) }
+            resumedRows(resumed, turnId, calling) { rowId, refs -> sentAttachments(kept[rowId].orEmpty(), refs) }
         }
     }
 
@@ -3038,11 +3175,14 @@ internal class GatewayChatPort(
 
     /**
      * One answer of a clarify set. The gateway's `clarify.lock` records it (update-in-place until every question is
-     * locked; the last lock resolves the request). "expired": the wait ended while the card was up, nothing is owed.
-     * A failure answers with what we have rather than leave the agent waiting.
+     * locked; the last lock resolves the request). What becomes of the card goes to the screen of the running turn, as
+     * every card does ([target()]): the next question takes its place there, whoever started the turn. "expired": the
+     * wait ended while the card was up, nothing is owed, and the card comes down. A refusal answers with what we have
+     * rather than leave the agent waiting, and the card comes down with it: that answer resolves the whole request.
      */
     private fun lockAnswer(client: GatewayClient, prompt: AgentPrompt.Clarify, set: ClarifySequence, answer: String) {
-        scope.launch {
+        // launched quietly: the next question waits for room on the screen's channel, and a channel that closed is logged, not thrown
+        scope.launchQuietly {
             val status = try {
                 client.request("clarify.lock", buildJsonObject {
                     put("request_id", set.requestId)
@@ -3062,19 +3202,13 @@ internal class GatewayChatPort(
                         clarifySets.remove(set.requestId)
                         questions.remove(set.requestId)
                     } else {
-                        turnChannel?.trySend(
-                            TypedChatUpdate.QuestionAsked(turnQuestion(set.requestId, next, set.position, set.questions.size)),
-                        )
+                        target()?.send(TypedChatUpdate.QuestionAsked(turnQuestion(set.requestId, next, set.position, set.questions.size)))
                     }
                 }
-                "expired" -> {
-                    clarifySets.remove(set.requestId)
-                    questions.remove(set.requestId)
-                }
+                "expired" -> withdraw(set.requestId)
                 else -> {
                     client.respondClarifyBatch(prompt, mapOf(set.current.qid to answer))
-                    clarifySets.remove(set.requestId)
-                    questions.remove(set.requestId)
+                    withdraw(set.requestId)
                 }
             }
         }
@@ -3267,6 +3401,9 @@ internal class GatewayChatPort(
 
         /** How long before the server is asked again about a turn it did not say whose it is, when that request failed at once. */
         const val JOIN_RESUME_RETRY_MS = 2_000L
+
+        /** BL-04: how far behind the ring's end a join asks for a running turn's events: a turn's start lies within this many events of its end, tool calls and commentary included. */
+        const val CATCH_UP_EVENTS = 1_500L
 
         /** What [settleChat] finds in its lock when the open was overtaken ([LOST]) or the server could not answer now ([AGAIN]); any other value is the chat's [ChatOpen]. */
         private val LOST = Any()

@@ -333,7 +333,10 @@ internal fun KargaChatScreen(
                         Column(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
                             // F19.05: the files sent with this message sit on the user's side, above the text
                             turn.attachments.forEach { KargaSentAttachment(it) }
-                            KargaUserMessage(turn.prompt, provenance = turn.source.provenance())
+                            // BL-04: a turn whose prompt the phone does not know (a chat that runs with no turn named, a turn
+                            // the bot started on its own before any message, another device's turn before the server says
+                            // whose it is) draws no empty bubble: the row waits for its prompt
+                            if (turn.prompt.isNotBlank()) KargaUserMessage(turn.prompt, provenance = turn.source.provenance())
                             turn.reasoning?.let { reasoning ->
                                 val open = expandedReasoning[index] == true
                                 KargaReasoningRow(

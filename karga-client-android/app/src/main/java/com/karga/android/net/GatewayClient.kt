@@ -33,6 +33,7 @@ import com.karga.android.contract.generated.SessionListResult
 import com.karga.android.contract.generated.SessionMostRecentResult
 import com.karga.android.contract.generated.SessionResumeParams
 import com.karga.android.contract.generated.SessionResumeResult
+import com.karga.android.contract.generated.ServerRequestMethods
 import com.karga.android.contract.generated.ValueResult
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -137,6 +138,18 @@ class ClientStoppedException : IllegalStateException("gateway client stopped")
 /** The open requests of a resume's answer alone (BL-06), read where the answer arrives while its rows are decoded elsewhere. */
 @Serializable
 private class OpenRequestsOnly(@SerialName("open_requests") val openRequests: List<OpenRequestEntry>? = null)
+
+/** The method a request was asked by, as `request.cancel` names it. */
+private fun AgentPrompt.Active.methodWord(): String = when (this) {
+    is AgentPrompt.Approval -> ServerRequestMethods.APPROVAL
+    is AgentPrompt.Clarify -> ServerRequestMethods.CLARIFY
+    is AgentPrompt.Secret -> ServerRequestMethods.SECRET
+    is AgentPrompt.Sudo -> ServerRequestMethods.SUDO
+    is AgentPrompt.VaultCode -> ServerRequestMethods.VAULT_CODE
+    is AgentPrompt.VaultUnlock -> ServerRequestMethods.VAULT_UNLOCK_PROMPT
+    is AgentPrompt.VaultSaveLogin -> ServerRequestMethods.VAULT_SAVE_LOGIN
+    is AgentPrompt.Generic -> method
+}
 
 /**
  * The A3 transport orchestrator: everything between a raw [GatewayTransport]
@@ -320,6 +333,48 @@ class GatewayClient(
 
     /** Currently open, unanswered server requests (restored on replay). */
     fun openPrompts(): List<AgentPrompt.Active> = openPromptMap.values.toList()
+
+    /**
+     * BL-04: where a session's event ring ends, and what its rows say of the turn that runs, as the newest answer about the
+     * session says it: the epoch its `seq` counts in, the newest `seq`, and whether the last row is a commentary beside
+     * a tool call still open ([ReplayStamp.calling]).
+     */
+    data class ReplayStamp(val epoch: String?, val lastSequence: Long?, val calling: Boolean?)
+
+    private val replayStamps = ConcurrentHashMap<String, ReplayStamp>()
+
+    /**
+     * BL-04: the [ReplayStamp] of the newest resume's answer about [sessionId], learned as [sessionFence] is. A chat
+     * opened while a turn runs asks for the turn's events from well behind that end, under that epoch, and reads its
+     * rows by what their last row says of the turn.
+     */
+    fun replayStamp(sessionId: String): ReplayStamp? = replayStamps[sessionId]
+
+    private fun learnStamp(result: JsonObject?) {
+        result ?: return
+        val sid = result["session_id"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() } ?: return
+        val epoch = result["replay_epoch"]?.jsonPrimitive?.contentOrNull
+        val last = result["last_sequence"]?.jsonPrimitive?.longOrNull
+        // of the last row alone, and only of an answer that carries rows: one without them says nothing of the turn
+        val calling = (result["messages"] as? JsonArray)?.lastOrNull()?.let(::callsTool)
+        if (epoch == null && last == null && calling == null) return
+        val before = replayStamps[sid]
+        replayStamps[sid] = ReplayStamp(epoch, last, calling ?: before?.calling)
+    }
+
+    /**
+     * BL-04: whether a transcript row is an assistant's commentary beside a tool call (Hermes 1.0 while the tool runs:
+     * `finish_reason: "tool_calls"`, or `tool_calls` named; the tool's row is filed only when the call ends). The
+     * generated row keeps neither key, so it is read here, from the raw answer. Null of a row that names neither, and
+     * of anything that is not a row.
+     */
+    private fun callsTool(row: JsonElement?): Boolean? {
+        val obj = row as? JsonObject ?: return null
+        val reason = obj["finish_reason"]?.jsonPrimitive?.contentOrNull
+        val calls = obj["tool_calls"] as? JsonArray
+        if (reason == null && calls == null) return null
+        return reason == "tool_calls" || !calls.isNullOrEmpty()
+    }
 
     // ── internals ───────────────────────────────────────────────────────
 
@@ -1005,18 +1060,44 @@ class GatewayClient(
      */
     suspend fun sessionResume(params: SessionResumeParams, onAnswer: () -> Unit = {}): SessionResumeResult {
         val id = nextRpcId()
+        // BL-03: the requests known as open when the ask goes out. The answer's list is complete for the chat on
+        // Hermes 1.0 (karga-core sees to it): one of this chat that it no longer has is over, and is withdrawn. A
+        // request asked after the ask went out is in no such snapshot, and stays
+        val knownBefore = openPromptMap.values.toList()
         // X1-B: the seed request is the one call whose answer V is waiting for, and a
         // response frame cannot overtake a replayed one — so it goes out as soon as
         // the socket is up rather than behind capabilities' round trip.
         val response = rpc(id, Gateway.sessionResume(id, params), sendEarly = true)
-        learnFence(response.frame.result as? JsonObject, authoritative = true)
+        val result = response.frame.result as? JsonObject
+        learnFence(result, authoritative = true)
         if (response.frame.error == null) {
             onAnswer()
-            rememberOpenRequests(openRequestsOf(response.frame.result))
+            settleUnlisted(result, knownBefore)
+            rememberOpenRequests(openRequestsOf(result))
+            learnStamp(result)
         }
         return withContext(compute) {
             noteResumeAnswer(response, omit = params.omitMessages)
             Gateway.decodeSessionResume(response)
+        }
+    }
+
+    /**
+     * BL-03: a resume's answer that lists the chat's open requests (`open_requests`; null says nothing, as on the
+     * older wire) is that chat's whole list: a request the phone knew as open when the ask went out, of the chat the
+     * answer names, that the list no longer has was answered elsewhere, timed out or was withdrawn while the phone was
+     * away. It is withdrawn as a `request.cancel` withdraws it. A replay's list is not taken for complete ([replayOneSession]
+     * only adds): the ring can be cut.
+     */
+    private fun settleUnlisted(result: JsonObject?, knownBefore: List<AgentPrompt.Active>) {
+        val open = openRequestsOf(result) ?: return
+        val session = result?.get("session_id")?.jsonPrimitive?.contentOrNull ?: return
+        val listed = open.mapTo(HashSet()) { it.id }
+        knownBefore.forEach { known ->
+            if (known.sessionId != session || known.srqId in listed) return@forEach
+            if (openPromptMap.remove(known.srqId) != null) {
+                _prompts.tryEmit(AgentPrompt.Cancelled(known.srqId, known.sessionId, known.methodWord(), "resolved"))
+            }
         }
     }
 
@@ -1107,9 +1188,14 @@ class GatewayClient(
         )
     }
 
-    suspend fun eventsSince(sessionId: String, lastSeen: Long): SessionEventsSinceResult {
+    /**
+     * BL-04: `session.events.since` after [lastSeen], as a late join of a running turn asks for its events. With
+     * [replayEpoch], on Hermes 1.0, the replay is asked for under the session's epoch ([Gateway.eventsSince]); a client
+     * that is no session authority sends none, as its wire refuses a key it does not know.
+     */
+    suspend fun eventsSince(sessionId: String, lastSeen: Long, replayEpoch: String? = null): SessionEventsSinceResult {
         val id = nextRpcId()
-        val response = rpc(id, Gateway.eventsSince(id, sessionId, lastSeen))
+        val response = rpc(id, Gateway.eventsSince(id, sessionId, lastSeen, replayEpoch.takeIf { isSessionAuthority }))
         return withContext(compute) { Gateway.decodeEventsSince(response) }
     }
 
