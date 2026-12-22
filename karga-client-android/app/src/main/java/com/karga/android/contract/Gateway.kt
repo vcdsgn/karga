@@ -37,6 +37,7 @@ import com.karga.android.contract.generated.TranscriptMessage
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonPrimitive
 
@@ -47,7 +48,9 @@ import kotlinx.serialization.json.jsonPrimitive
  * socket itself.
  *
  * Params are strictly the contract's schema (extra="forbid" server-side):
- * never add keys that are not in the generated params models.
+ * never add keys that are not in the generated params models. The one key
+ * added outside them is [eventsSince]'s `replay_epoch`, which Hermes 1.0's
+ * contract has and this build's snapshot does not.
  */
 object Gateway {
 
@@ -150,13 +153,23 @@ object Gateway {
         return response.resultAs(PromptSubmitResult.serializer())
     }
 
-    fun eventsSince(id: Long, sessionId: String, lastSeen: Long): String =
-        GatewayWire.request(
-            id,
-            GatewayMethods.SESSION_EVENTS_SINCE,
-            SessionEventsSinceParams(sessionId = sessionId, lastSeen = lastSeen),
-            SessionEventsSinceParams.serializer(),
+    /**
+     * `session.events.since` after [lastSeen]. With [replayEpoch] the replay is asked for under the epoch the seq counts
+     * in: Hermes 1.0's session authority gives each session one of its own, and answers a replay asked without it as
+     * truncated, with no event (BL-09). The generated params have no such field, so the key is added to the JSON here.
+     * Only a session authority is asked this way: the older wire's contract refuses a key it does not know.
+     */
+    fun eventsSince(id: Long, sessionId: String, lastSeen: Long, replayEpoch: String? = null): String {
+        val params = SessionEventsSinceParams(sessionId = sessionId, lastSeen = lastSeen)
+        if (replayEpoch == null) {
+            return GatewayWire.request(id, GatewayMethods.SESSION_EVENTS_SINCE, params, SessionEventsSinceParams.serializer())
+        }
+        val stamped = JsonObject(
+            GatewayJson.encodeToJsonElement(SessionEventsSinceParams.serializer(), params).jsonObject +
+                ("replay_epoch" to JsonPrimitive(replayEpoch)),
         )
+        return GatewayWire.request(id, GatewayMethods.SESSION_EVENTS_SINCE, stamped, JsonObject.serializer())
+    }
 
     fun decodeEventsSince(response: GatewayFrame.Response): SessionEventsSinceResult =
         response.resultAs(SessionEventsSinceResult.serializer())

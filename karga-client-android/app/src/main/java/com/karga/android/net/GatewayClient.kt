@@ -66,6 +66,7 @@ import kotlin.coroutines.EmptyCoroutineContext
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerializationException
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.booleanOrNull
@@ -838,15 +839,17 @@ class GatewayClient(
         _prompts.tryEmit(prompt)
     }
 
+    /** The seq and its epoch are taken from the same frame (BL-09): a seq stamped in one epoch never counts in another. */
     private fun trackWatermark(frame: GatewayFrame.Event) {
         val sid = frame.frame.params.sessionId ?: return
         val seq = frame.frame.params.seq ?: return
+        val epoch = frame.replayEpoch
         val latest = seqCache[sid] ?: Long.MIN_VALUE
         if (seq > latest) seqCache[sid] = seq
         val elapsed = now() - (lastPersistAt[sid] ?: 0L)
         if (WatermarkPolicy.shouldPersist(frame.frame.params.type, elapsed)) {
             lastPersistAt[sid] = now()
-            ownScope.launch { watermarks.setSeq(sid, seqCache[sid] ?: seq) }
+            ownScope.launch { watermarks.setSeq(sid, seq, epoch) }
         }
     }
 
@@ -995,7 +998,22 @@ class GatewayClient(
             onAnswer()
             rememberOpenRequests(openRequestsOf(response.frame.result))
         }
-        return withContext(compute) { Gateway.decodeSessionResume(response) }
+        return withContext(compute) {
+            noteResumeAnswer(response, omit = params.omitMessages)
+            Gateway.decodeSessionResume(response)
+        }
+    }
+
+    /**
+     * BL-09: one content-free line per resume's answer, under the chat's turn tag (`VxTurn`, beside its timing line):
+     * the rows the answer carried, its size in characters, and whether the transcript was left out. Numbers only. A
+     * large answer is measured where it is decoded ([compute]), never on the caller's thread.
+     */
+    private fun noteResumeAnswer(response: GatewayFrame.Response, omit: Boolean) {
+        val result = response.frame.result as? JsonObject ?: return
+        val rows = (result["messages"] as? JsonArray)?.size ?: 0
+        // as LinkLog: a plain-JVM test has no android.util.Log, and the line is diagnostic
+        runCatching { android.util.Log.i("VxTurn", "resume rows=$rows size=${result.toString().length} omit=$omit") }
     }
 
     suspend fun sessionMostRecent(): SessionMostRecentResult {
@@ -1144,6 +1162,9 @@ class GatewayClient(
             RpcRequest(jsonrpc = "2.0", id = id, method = method, params = params),
         )
         val response = rpc(id, wire, expectedAttempt = expectedAttempt)
+        if (method == "session.resume") {
+            noteResumeAnswer(response, omit = (params as? JsonObject)?.get("omit_messages")?.jsonPrimitive?.booleanOrNull == true)
+        }
         if (method == "session.resume" || method == "session.create" || method == "session.mutate") {
             val fallbackSid = (params as? JsonObject)?.get("session_id")?.jsonPrimitive?.contentOrNull
             learnFence(
@@ -1313,15 +1334,21 @@ class GatewayClient(
         // is inside each leg (the ring's own order), so strict ordering is unchanged.
         coroutineScope {
             snapshot.seqs.entries.sortedBy { it.key }.map { (sessionId, lastSeen) ->
-                async { replayOneSession(sessionId, lastSeen) }
+                async { replayOneSession(sessionId, lastSeen, snapshot.sessionEpochs[sessionId]) }
             }
         }
     }
 
-    private suspend fun replayOneSession(sessionId: String, lastSeen: Long) {
+    /**
+     * BL-09: a session authority is asked under the epoch the seq counts in, where the store knows it. Without it Hermes
+     * 1.0 answers as truncated, with no event, so every reconnect read as one that lost events and the whole chat was
+     * read again. A seq kept by an older app has no epoch, and is asked for without one, as before; the older wire's
+     * contract refuses a key it does not know, and is never asked this way.
+     */
+    private suspend fun replayOneSession(sessionId: String, lastSeen: Long, epoch: String?) {
         val id = nextRpcId()
         val result = try {
-            val response = performRpc(id, Gateway.eventsSince(id, sessionId, lastSeen))
+            val response = performRpc(id, Gateway.eventsSince(id, sessionId, lastSeen, epoch.takeIf { isSessionAuthority }))
             withContext(compute) { Gateway.decodeEventsSince(response) }
         } catch (refused: RpcException) {
             // Hermes keeps a session's replay only while it holds that session: one detached on the last disconnect,
@@ -1335,14 +1362,17 @@ class GatewayClient(
             watermarks.removeSeq(sessionId)
             return
         }
+        // the epoch the answer's events count in: a session's own on a session authority, none on the older wire
+        val sessionEpoch = result.epoch.takeIf { isSessionAuthority }
         result.events.forEach { raw ->
             val params = runCatching {
                 GatewayJson.decodeFromJsonElement(GatewayEventParams.serializer(), raw)
             }.getOrNull() ?: return@forEach
-            emitEvent(GatewayFrame.Event(RpcEvent(jsonrpc = "2.0", method = "event", params = params)))
+            emitEvent(GatewayFrame.Event(RpcEvent(jsonrpc = "2.0", method = "event", params = params), replayEpoch = sessionEpoch))
         }
         seqCache[sessionId] = maxOf(seqCache[sessionId] ?: Long.MIN_VALUE, result.latestSeq)
-        watermarks.setSeq(sessionId, result.latestSeq)
+        // the answer's epoch and its latest seq are kept together
+        watermarks.setSeq(sessionId, result.latestSeq, sessionEpoch)
         replayVerdicts[sessionId] =
             ReplayVerdict(sessionId, count = result.count.toInt(), truncated = result.truncated, latestSeq = result.latestSeq)
         rememberOpenRequests(result.openRequests)

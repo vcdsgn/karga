@@ -9,6 +9,7 @@ import kotlinx.serialization.KSerializer
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 
@@ -25,8 +26,12 @@ sealed interface GatewayFrame {
     /** A response to one of our calls (numeric id) or to a server request ("srq-…" id). */
     data class Response(val frame: RpcResponse) : GatewayFrame
 
-    /** `method: "event"` — params.type routes to the payload model. */
-    data class Event(val frame: RpcEvent) : GatewayFrame
+    /**
+     * `method: "event"` — params.type routes to the payload model. [replayEpoch] is the epoch the frame's `seq` counts
+     * in (Hermes 1.0 gives each session its own, and stamps it beside `seq`; BL-09): the generated params keep no such
+     * field, so it is read here, and written again by [GatewayWire.encode].
+     */
+    data class Event(val frame: RpcEvent, val replayEpoch: String? = null) : GatewayFrame
 
     /** The agent asking V something; answered with a plain response frame. */
     data class ServerRequest(val frame: SrqRequest) : GatewayFrame
@@ -49,6 +54,7 @@ object GatewayWire {
                 when (method) {
                     "event" -> GatewayFrame.Event(
                         GatewayJson.decodeFromString(RpcEvent.serializer(), text),
+                        (obj["params"] as? JsonObject)?.get("replay_epoch")?.jsonPrimitive?.contentOrNull,
                     )
                     else -> GatewayFrame.ServerRequest(
                         GatewayJson.decodeFromString(SrqRequest.serializer(), text),
@@ -64,7 +70,12 @@ object GatewayWire {
 
     fun encode(frame: GatewayFrame): String = when (frame) {
         is GatewayFrame.Response -> GatewayJson.encodeToString(RpcResponse.serializer(), frame.frame)
-        is GatewayFrame.Event -> GatewayJson.encodeToString(RpcEvent.serializer(), frame.frame)
+        is GatewayFrame.Event -> frame.replayEpoch?.let { epoch ->
+            val whole = GatewayJson.encodeToJsonElement(RpcEvent.serializer(), frame.frame).jsonObject
+            val params = whole["params"]?.jsonObject ?: JsonObject(emptyMap())
+            val stamped = JsonObject(whole + ("params" to JsonObject(params + ("replay_epoch" to JsonPrimitive(epoch)))))
+            GatewayJson.encodeToString(JsonObject.serializer(), stamped)
+        } ?: GatewayJson.encodeToString(RpcEvent.serializer(), frame.frame)
         is GatewayFrame.ServerRequest -> GatewayJson.encodeToString(SrqRequest.serializer(), frame.frame)
     }
 

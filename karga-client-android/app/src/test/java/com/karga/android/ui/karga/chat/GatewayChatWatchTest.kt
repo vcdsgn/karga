@@ -79,10 +79,16 @@ class GatewayChatWatchTest {
         val returns = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
         val port = GatewayChatPort(clients, sessions, scope = scope.backgroundScope, returns = returns)
 
+        /** BL-09: Hermes 1.0's first frame says the chats are behind a session authority, each counted in an epoch of its own. */
+        var sessionAuthority = false
+
+        private fun ready() =
+            TestFrames.gatewayReady("e2").let { if (sessionAuthority) it.replace("\"heartbeat\": true", "\"heartbeat\": true, \"session_authority\": true") else it }
+
         fun start() {
             client.start()
             scope.runCurrent()
-            transport.frame(TestFrames.gatewayReady("e2"))
+            transport.frame(ready())
             scope.runCurrent()
             transport.frame(TestFrames.respondTo(transport.sent.last(), """{"server_requests":[]}"""))
             scope.runCurrent()
@@ -114,7 +120,7 @@ class GatewayChatWatchTest {
             built.start()
             clients.value = built
             scope.runCurrent()
-            wire.frame(TestFrames.gatewayReady("e2"))
+            wire.frame(ready())
             scope.runCurrent()
             // the replay request goes out beside the capabilities one: the capabilities are answered by name
             wire.answerLatest("client.capabilities", """{"server_requests":[]}""")
@@ -123,8 +129,10 @@ class GatewayChatWatchTest {
         }
     }
 
-    private fun wired(body: suspend TestScope.(Harness) -> Unit) = runTest {
+    /** The chat port over the scripted socket, online before [body]: as Hermes 1.0 answers when [authority] is set. */
+    private fun wired(authority: Boolean = false, body: suspend TestScope.(Harness) -> Unit) = runTest {
         val h = Harness(this)
+        h.sessionAuthority = authority
         h.start()
         try {
             body(h)
@@ -191,16 +199,33 @@ class GatewayChatWatchTest {
         runCurrent()
     }
 
-    /** Whether a `session.resume` the phone sent leaves the transcript out (`defer_history`). */
-    private fun leavesTranscriptOut(frame: JsonObject): Boolean =
-        frame["params"]?.jsonObject?.get("defer_history")?.jsonPrimitive?.booleanOrNull == true
+    /**
+     * Whether a `session.resume` the phone sent leaves the transcript out: `defer_history`, and `omit_messages` beside it,
+     * which alone Hermes 1.0 honours (BL-09).
+     */
+    private fun leavesTranscriptOut(frame: JsonObject): Boolean {
+        val params = frame["params"]?.jsonObject ?: return false
+        fun flag(name: String) = params[name]?.jsonPrimitive?.booleanOrNull == true
+        return flag("defer_history") && flag("omit_messages")
+    }
+
+    private fun leavesTranscriptOut(wire: String): Boolean = leavesTranscriptOut(Json.parseToJsonElement(wire).jsonObject)
+
+    /** Whether a `session.resume` the phone sent asks for the whole transcript. */
+    private fun asksForTranscript(frame: JsonObject): Boolean = !leavesTranscriptOut(frame)
 
     @Test
     fun `joining a chat whose turn runs shows it from the server's rows and follows it`() = wired { h ->
         h.sessions.save(SessionStore.OwnSession(storedSessionId = "stored-1", runtimeSessionId = "rt-1"))
         val (watched, resyncs) = following(h)
-        assertEquals("the chat is resumed to see what runs there", 1, h.frames("session.resume").size)
+        assertEquals("the chat is asked about to see what runs there", 1, h.frames("session.resume").size)
+        assertTrue("without its rows (BL-09): ${h.frames("session.resume").last()}", leavesTranscriptOut(h.frames("session.resume").last()))
 
+        // a turn runs: the rows are read once for it
+        h.answerLatest("session.resume", deferred(running = true, inflightUser = "From the Mac", inflightAssistant = "Look"))
+        runCurrent()
+        assertEquals(2, h.frames("session.resume").size)
+        assertFalse("read with its transcript: ${h.frames("session.resume").last()}", leavesTranscriptOut(h.frames("session.resume").last()))
         h.answerLatest(
             "session.resume",
             resumed(running = true, "user" to "Hi", "assistant" to "Hello", "user" to "From the Mac", inflightUser = "From the Mac", inflightAssistant = "Look"),
@@ -229,7 +254,7 @@ class GatewayChatWatchTest {
             watched,
         )
         // the turn ended: the server's rows are the truth about what it said
-        assertEquals("read once more", 2, h.frames("session.resume").size)
+        assertEquals("read once more", 3, h.frames("session.resume").size)
         h.answerLatest("session.resume", resumed(running = false, "user" to "Hi", "assistant" to "Hello", "user" to "From the Mac", "assistant" to "Looking"))
         runCurrent()
         assertFalse(resyncs.last().running)
@@ -329,6 +354,8 @@ class GatewayChatWatchTest {
         h.sessions.save(SessionStore.OwnSession(storedSessionId = "stored-1", runtimeSessionId = "rt-1"))
         val (watched, _) = following(h)
         // the rows end inside the answer's segment, 6 units into it: the first piece after them says so
+        h.answerLatest("session.resume", deferred(running = true, inflightUser = "Status?", inflightAssistant = "Let me check.The ans"))
+        runCurrent()
         h.answerLatest("session.resume", resumed(running = true, inflightUser = "Status?", inflightAssistant = "Let me check.The ans"))
         runCurrent()
         h.transport.frame(delta("rt-1", 60, "t8", 6, "wer", segment = 1))
@@ -349,6 +376,8 @@ class GatewayChatWatchTest {
         h.sessions.save(SessionStore.OwnSession(storedSessionId = "stored-1", runtimeSessionId = "rt-1"))
         val (watched, _) = following(h)
         // the rows end with the commentary; its seal comes next, then the answer from offset 0 of the next segment
+        h.answerLatest("session.resume", deferred(running = true, inflightUser = "Status?", inflightAssistant = "Let me check."))
+        runCurrent()
         h.answerLatest("session.resume", resumed(running = true, inflightUser = "Status?", inflightAssistant = "Let me check."))
         runCurrent()
         h.transport.frame(interim("rt-1", 62, "t8", segment = 0, text = "Let me check."))
@@ -1089,6 +1118,9 @@ class GatewayChatWatchTest {
     fun `a request the rows list as open is shown on the turn it was asked in, once, and is answered`() = wired { h ->
         h.sessions.save(SessionStore.OwnSession(storedSessionId = "stored-1", runtimeSessionId = "rt-1"))
         val (watched, _) = following(h)
+        // asked about without the rows, then the rows read once (BL-09): both answers list the request
+        h.answerLatest("session.resume", withOpenRequests(deferred(running = true, inflightUser = "From the Mac"), "srq-71", "apr-71"))
+        runCurrent()
         h.answerLatest("session.resume", withOpenRequests(resumed(running = true, "user" to "Hi", "assistant" to "Hello", "user" to "From the Mac", inflightUser = "From the Mac"), "srq-71", "apr-71"))
         settle()
         assertEquals(listOf(TypedChatUpdate.TurnStarted("joined", "From the Mac", "", own = false), approvalOf("srq-71")), watched)
@@ -1487,5 +1519,264 @@ class GatewayChatWatchTest {
         assertFalse(state.busy)
         assertEquals(listOf("Hi", "Check the backups"), state.turns.map { it.prompt })
         assertEquals(TypedChatTurn("Check the backups", "First part.\n\nMore", TypedChatTurn.Status.Complete, notices = listOf("[Continuing]")), state.turns.last())
+    }
+
+    // ── BL-09: coming back to a chat costs no transcript, and opening one costs it once ────────────────
+
+    /** An event as Hermes 1.0 stamps it: the session's `replay_epoch` beside its `seq`. */
+    private fun stamped(session: String, seq: Long, epoch: String, type: String, payload: String) =
+        """{"jsonrpc":"2.0","method":"event","params":{"type":"$type","session_id":"$session","seq":$seq,"replay_epoch":"$epoch","payload":$payload}}"""
+
+    /** The lines logged under `VxTurn` about a resume's answer. */
+    private fun resumeLines(): List<String> =
+        org.robolectric.shadows.ShadowLog.getLogsForTag("VxTurn").map { it.msg }.filter { it.startsWith("resume ") }
+
+    /**
+     * BL-09: a chat was read twice as it opened, once for its rows ([GatewayChatPort.history]) and again by the watcher
+     * that joins it, the whole transcript each time (553 KB and 16 s on a long chat). The join asks about the chat
+     * without its rows now; with nothing running, nothing is read a second time.
+     */
+    @Test
+    fun `opening a chat asks for one whole transcript`() = wired { h ->
+        h.sessions.save(SessionStore.OwnSession(storedSessionId = "stored-1", runtimeSessionId = "rt-1"))
+        val controller = TypedChatController(h.port, backgroundScope)
+        controller.loadHistory()
+        settle()
+        val asks = h.frames("session.resume")
+        assertEquals("asked about twice: by the watcher and for its rows", 2, asks.size)
+        val idle = resumed(running = false, "user" to "Hi", "assistant" to "Hello")
+        answerRequest(h, 2, idle)
+        answerRequest(h, 3, idle)
+        settle()
+        assertEquals("the transcript: ${asks.map { it["params"] }}", 1, asks.count(::asksForTranscript))
+        assertEquals("and once about the chat, without its rows", 1, asks.count(::leavesTranscriptOut))
+        assertEquals(listOf(TypedChatTurn("Hi", "Hello", TypedChatTurn.Status.Complete)), controller.state.value.turns)
+        assertEquals("nothing more is asked", 2, h.frames("session.resume").size)
+    }
+
+    /**
+     * BL-09: the same with a turn running as the chat opens. The rows are read once, by the load; the watcher's join
+     * finds the turn in them and follows the reply from their end: a piece that streamed meanwhile waited for them.
+     */
+    @Test
+    fun `opening a chat whose turn runs asks for one whole transcript, and follows the reply from the rows`() = wired { h ->
+        h.sessions.save(SessionStore.OwnSession(storedSessionId = "stored-1", runtimeSessionId = "rt-1"))
+        val controller = TypedChatController(h.port, backgroundScope)
+        controller.loadHistory()
+        settle()
+        assertEquals(2, h.frames("session.resume").size)
+        val running = arrayOf("user" to "Hi", "assistant" to "Hello", "user" to "From the Mac")
+        // the server appends a piece to its rows before it emits it: this one is in the rows read next
+        h.transport.frame(plainDelta("rt-1", 9, "Look"))
+        settle()
+        answerRequest(h, 3, resumed(running = true, *running, inflightUser = "From the Mac", inflightAssistant = "Look"))
+        runCurrent()
+        assertEquals(TypedChatTurn("From the Mac", "Look", TypedChatTurn.Status.Sending, turnId = "joined"), controller.state.value.turns.last())
+        // a piece streams after the read's answer and before the join's: it waits for the join
+        h.transport.frame(plainDelta("rt-1", 10, "ing"))
+        settle()
+        assertEquals("Look", controller.state.value.turns.last().reply)
+
+        answerRequest(h, 2, deferred(running = true, inflightUser = "From the Mac", inflightAssistant = "Looking"))
+        settle()
+        assertEquals(
+            "the transcript: ${h.frames("session.resume").map { it["params"] }}",
+            1,
+            h.frames("session.resume").count(::asksForTranscript),
+        )
+        assertEquals("the join reads nothing more", 2, h.frames("session.resume").size)
+        assertEquals(TypedChatTurn("From the Mac", "Looking", TypedChatTurn.Status.Sending, turnId = "joined"), controller.state.value.turns.last())
+        assertTrue(controller.state.value.busy)
+        // and the reply goes on from there, once
+        h.transport.frame(plainDelta("rt-1", 11, " there"))
+        settle()
+        assertEquals("Looking there", controller.state.value.turns.last().reply)
+    }
+
+    /**
+     * BL-09: from another chat in the drawer, the same: the stored chat's rows are read once as it opens, and the
+     * join that follows asks about the chat without them, finding the turn as the rows just read hold it.
+     */
+    @Test
+    fun `a chat opened from the drawer with its turn running asks for one whole transcript`() = wired { h ->
+        h.sessions.save(SessionStore.OwnSession(storedSessionId = "stored-1", runtimeSessionId = "rt-1"))
+        val (watched, resyncs) = following(h)
+        h.answerLatest("session.resume", resumed(running = false, "user" to "Hi", "assistant" to "Hello"))
+        runCurrent()
+
+        val opening = backgroundScope.async { h.port.openChat("stored-2") }
+        runCurrent()
+        fun other(answer: String) = answer.replace("rt-1", "rt-2").replace("stored-1", "stored-2")
+        answerRequest(h, 3, other(resumed(running = true, "user" to "Later", inflightUser = "Later", inflightAssistant = "Wor")))
+        runCurrent()
+        assertEquals("the stored chat is read once", listOf(TypedChatTurn("Later", "Wor", TypedChatTurn.Status.Sending, turnId = "joined")), opening.await())
+        // its follower joins it: asked about, without the rows
+        runCurrent()
+        assertEquals("the first chat's join, this chat's read, its join", 3, h.frames("session.resume").size)
+        assertTrue("the join leaves the transcript out: ${h.frames("session.resume").last()}", leavesTranscriptOut(h.frames("session.resume").last()))
+        answerRequest(h, 4, other(deferred(running = true, inflightUser = "Later", inflightAssistant = "Wor")))
+        settle()
+        assertEquals(
+            "the transcript: ${h.frames("session.resume").map { it["params"] }}",
+            1,
+            h.frames("session.resume").count(::asksForTranscript),
+        )
+        assertEquals("and nothing more is asked", 3, h.frames("session.resume").size)
+        assertTrue(resyncs.last().running)
+        assertEquals(TypedChatTurn("Later", "Wor", TypedChatTurn.Status.Sending, turnId = "joined"), resyncs.last().turns?.last())
+        // and the reply goes on from the rows' end
+        h.transport.frame(plainDelta("rt-2", 10, "king"))
+        settle()
+        assertEquals(listOf(TypedChatUpdate.TurnStarted("joined", "Later", "Wor", own = false), TypedChatUpdate.Delta("king", 3)), watched)
+    }
+
+    /**
+     * BL-09: the chat's watcher is replaced while its turn still runs. The rows read as the chat opened are the screen's
+     * still, and the server has streamed nothing of the reply since: asked about without them, the join shows the turn
+     * from those rows and reads nothing. What the new watcher holds meanwhile is in no row (the list the read counted
+     * was let go of as the watcher before ended): it goes to the screen after them.
+     */
+    @Test
+    fun `a chat joined again while its turn runs shows it from the rows read as it opened, and reads nothing`() = wired { h ->
+        h.sessions.save(SessionStore.OwnSession(storedSessionId = "stored-1", runtimeSessionId = "rt-1"))
+        val first = backgroundScope.launch { h.port.watch().collect { } }
+        runCurrent()
+        val opening = backgroundScope.async { h.port.openChat("stored-1") }
+        runCurrent()
+        val rows = resumed(running = true, "user" to "From the Mac", inflightUser = "From the Mac", inflightAssistant = "Look")
+        answerRequest(h, 3, rows)
+        runCurrent()
+        answerRequest(h, 2, deferred(running = true, inflightUser = "From the Mac", inflightAssistant = "Look"))
+        runCurrent()
+        assertEquals(listOf(TypedChatTurn("From the Mac", "Look", TypedChatTurn.Status.Sending, turnId = "joined")), opening.await())
+
+        // the watcher is replaced: the next joins the chat, asked about without the rows
+        first.cancel()
+        runCurrent()
+        val (watched, resyncs) = following(h)
+        runCurrent()
+        assertEquals(3, h.frames("session.resume").size)
+        assertTrue("without the rows: ${h.frames("session.resume").last()}", leavesTranscriptOut(h.frames("session.resume").last()))
+        // the bot thinks meanwhile: held, and in no row read
+        h.transport.frame(event("rt-1", 62, "thinking.delta", """{"text":"pondering..."}"""))
+        settle()
+        answerRequest(h, 4, deferred(running = true, inflightUser = "From the Mac", inflightAssistant = "Look"))
+        settle()
+        assertEquals("the transcript: ${h.frames("session.resume").map { it["params"] }}", 1, h.frames("session.resume").count(::asksForTranscript))
+        assertEquals("and nothing more", 3, h.frames("session.resume").size)
+        assertTrue(resyncs.last().running)
+        assertEquals(listOf(TypedChatTurn("From the Mac", "Look", TypedChatTurn.Status.Sending, turnId = "joined")), resyncs.last().turns)
+        assertEquals(listOf(TypedChatUpdate.TurnStarted("joined", "From the Mac", "Look", own = false), TypedChatUpdate.Waiting("pondering...")), watched)
+    }
+
+    /** BL-09: every resume's answer is logged by size beside the turn's line: numbers only. */
+    @Test
+    fun `every resume's answer is one line of numbers under VxTurn`() = wired { h ->
+        h.sessions.save(SessionStore.OwnSession(storedSessionId = "stored-1", runtimeSessionId = "rt-1"))
+        val controller = TypedChatController(h.port, backgroundScope)
+        controller.loadHistory()
+        settle()
+        val idle = resumed(running = false, "user" to "Hi", "assistant" to "Hello")
+        answerRequest(h, 2, deferred(running = false))
+        answerRequest(h, 3, idle)
+        settle()
+        val lines = resumeLines()
+        assertEquals("one line per resume's answer: $lines", 2, lines.size)
+        assertTrue(lines.toString(), lines.all { Regex("resume rows=\\d+ size=\\d+ omit=(true|false)").matches(it) })
+        val whole = lines.single { it.endsWith("omit=false") }
+        val about = lines.single { it.endsWith("omit=true") }
+        assertTrue("the transcript's two rows: $whole", whole.startsWith("resume rows=2 "))
+        assertTrue("asked about, without its rows: $about", about.startsWith("resume rows=0 "))
+    }
+
+    /**
+     * BL-09: the socket dropped and the phone built a new client. Hermes 1.0 answers `session.events.since` as
+     * truncated, with no event, unless it is asked under the session's own epoch, which the phone learns from its live
+     * frames: every reconnect read as one that lost events, and the whole chat was read again. Asked under the epoch,
+     * the replay is whole, carrying the [missed] events up to [latestSeq]. The reconnect is as the harness makes it
+     * (karga #23): the chat on screen, a turn of the phone's own running, the first follower's join answered.
+     */
+    private suspend fun TestScope.wholeReplay(h: Harness, missed: String, latestSeq: Long): ScriptedTransport {
+        // a frame of the session says which epoch its seq counts in: the turn's title, stamped after its first piece
+        h.transport.frame(stamped("rt-1", 82, "p1", "session.title", """{"title":"Desert"}"""))
+        settle()
+        // the phone was away a while, and its return built a new client
+        org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofSeconds(6))
+        val wire = h.replaced()
+        val since = wire.sent.single { it.contains("session.events.since") }
+        assertTrue("asked under the epoch the seq counts in: $since", since.contains("\"replay_epoch\":\"p1\""))
+        assertTrue(since.contains("\"last_seen\":82"))
+        wire.answerLatest("session.events.since", TestFrames.eventsSinceResult("p1", latestSeq = latestSeq, truncated = false, eventsJson = missed))
+        runCurrent()
+        val asked = wire.sent.first { it.contains("\"session.resume\"") }
+        assertTrue("the transcript is left out: $asked", leavesTranscriptOut(asked))
+        wire.answerLatest("session.resume", deferred(running = true, inflightUser = "Look this up", inflightAssistant = "Hello there"))
+        settle()
+        return wire
+    }
+
+    /** The phone's turn on the first socket, as [ownTurnStarted] leaves it, with the harness following the chat for the resyncs. */
+    private suspend fun TestScope.ownTurnFollowed(h: Harness): Pair<MutableList<TypedChatUpdate>, MutableList<ChatResync>> {
+        val own = ownTurnStarted(h)
+        val (_, resyncs) = following(h)
+        h.answerLatest("session.resume", resumed(running = false, "user" to "Hi", "assistant" to "Hello"))
+        runCurrent()
+        return own to resyncs
+    }
+
+    /** karga #23, on Hermes 1.0 (BL-09): a reconnect that missed nothing is asked for under the session's epoch, and the chat is asked about without its transcript. */
+    @Test
+    fun `a reconnect that missed nothing sends the session's epoch, and asks about the chat without the transcript`() = wired(authority = true) { h ->
+        val (own, resyncs) = ownTurnFollowed(h)
+        wholeReplay(h, missed = "[]", latestSeq = 82)
+        assertEquals("nothing is said twice", listOf(TypedChatUpdate.TurnStarted("t80", "", "", own = true), TypedChatUpdate.Delta("Hello")), own)
+        assertNull("the screen's turns are left as they are", resyncs.last().turns)
+        assertTrue(resyncs.last().running)
+    }
+
+    /** BL-09: the same when a few events were missed: the replay is whole, and brings them. */
+    @Test
+    fun `a reconnect that missed a few events sends the session's epoch, gets them whole, and asks about the chat without the transcript`() = wired(authority = true) { h ->
+        val (own, resyncs) = ownTurnFollowed(h)
+        wholeReplay(h, missed = "[" + params(plainDelta("rt-1", 83, " there")) + "]", latestSeq = 83)
+        assertEquals("the missed piece arrives once", listOf(TypedChatUpdate.TurnStarted("t80", "", "", own = true), TypedChatUpdate.Delta("Hello"), TypedChatUpdate.Delta(" there")), own)
+        assertNull("the screen's turns are left as they are", resyncs.last().turns)
+    }
+
+    /**
+     * BL-09: the session's epoch changed on the server (it was evicted and built again: its numbering starts over),
+     * so the replay under the old epoch is cut, and the chat is read once, whole. What the session streams from there
+     * counts in the new epoch: an event is not taken for one the router passed already under the old numbering.
+     */
+    @Test
+    fun `a session whose epoch changed reads the chat once, and its events count from the new epoch`() = wired(authority = true) { h ->
+        h.sessions.save(SessionStore.OwnSession(storedSessionId = "stored-1", runtimeSessionId = "rt-1"))
+        val (watched, resyncs) = following(h)
+        h.answerLatest("session.resume", resumed(running = false, "user" to "Hi", "assistant" to "Hello"))
+        runCurrent()
+        // the router passed the session up to seq 80, under its epoch then
+        h.transport.frame(stamped("rt-1", 80, "p1", "session.title", """{"title":"Desert"}"""))
+        settle()
+        org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofSeconds(6))
+        val wire = h.replaced()
+        val since = wire.sent.single { it.contains("session.events.since") }
+        assertTrue("asked under the epoch the seq counts in: $since", since.contains("\"replay_epoch\":\"p1\""))
+        assertTrue(since.contains("\"last_seen\":80"))
+        // the server's answer: the session counts in another epoch now, so nothing can be replayed
+        wire.answerLatest("session.events.since", TestFrames.eventsSinceResult("p2", latestSeq = 2, truncated = true))
+        runCurrent()
+        val asked = wire.sent.first { it.contains("\"session.resume\"") }
+        assertFalse("a cut replay: the transcript is read: $asked", leavesTranscriptOut(asked))
+        wire.answerLatest("session.resume", resumed(running = false, "user" to "Hi", "assistant" to "Hello"))
+        settle()
+        assertFalse(resyncs.last().running)
+
+        // a turn starts: seq 3, counted in the new epoch. Under the old numbering the router passed 80 already
+        wire.frame(stamped("rt-1", 3, "p2", "message.start", """{"turn_id":"t3"}"""))
+        settle()
+        assertEquals("asked whose turn it is, under the new epoch", 2, wire.sent.count { it.contains("\"session.resume\"") })
+        wire.answerLatest("session.resume", resumed(running = true, "user" to "Hi", "assistant" to "Hello", "user" to "From the Mac", inflightUser = "From the Mac"))
+        settle()
+        assertEquals(TypedChatUpdate.TurnStarted("t3", "From the Mac", "", own = false), watched.last())
     }
 }

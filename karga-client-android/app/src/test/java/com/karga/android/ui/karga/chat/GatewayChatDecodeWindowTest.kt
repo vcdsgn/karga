@@ -217,8 +217,9 @@ class GatewayChatDecodeWindowTest {
 
     /**
      * The chat opened cold, as the screen does it. The follower's join is the first resume the socket carries (id 2):
-     * the screen collects the chat's events from its start. The rows the screen loads are asked for beside it (id 3) and
-     * answered idle here; the join's answer is the test's to give.
+     * the screen collects the chat's events from its start. It asks about the chat without its rows (BL-09); the rows
+     * the screen loads are asked for beside it (id 3) and answered idle here. The join's answer is the test's to give:
+     * with nothing on screen that runs, a turn it finds is read once more (id 4).
      */
     private suspend fun TestScope.opened(h: Harness, controller: TypedChatController) {
         h.sessions.save(SessionStore.OwnSession(storedSessionId = "stored-1", runtimeSessionId = "rt-1"))
@@ -231,13 +232,21 @@ class GatewayChatDecodeWindowTest {
         assertEquals(listOf(TypedChatTurn("Hi", "Hello", TypedChatTurn.Status.Complete)), controller.state.value.turns)
     }
 
+    /** The join's small answer (id 2) says a turn another device runs: the rows are read once for it (id 4), and the test answers that. */
+    private suspend fun TestScope.joinFindsATurn(h: Harness, inflightAssistant: String) {
+        answer(h.transport, 2, deferred(running = true, inflightUser = "From the Mac", inflightAssistant = inflightAssistant))
+        decode(h)
+        settle()
+        assertEquals("the rows are read once for the turn", 3, h.resumes())
+    }
+
+    private val joinedRows = resumed(running = true, "user" to "Hi", "assistant" to "Hello", "user" to "From the Mac", inflightUser = "From the Mac", inflightAssistant = "Look")
+
     /** The chat opened cold, then joined with a turn another device runs, its rows holding "Look": the screen shows it from its rows. */
     private suspend fun TestScope.joinedOnATurn(h: Harness, controller: TypedChatController) {
         opened(h, controller)
-        answer(
-            h.transport, 2,
-            resumed(running = true, "user" to "Hi", "assistant" to "Hello", "user" to "From the Mac", inflightUser = "From the Mac", inflightAssistant = "Look"),
-        )
+        joinFindsATurn(h, inflightAssistant = "Look")
+        answer(h.transport, 4, joinedRows)
         decode(h)
         settle()
         assertEquals(TypedChatTurn("From the Mac", "Look", TypedChatTurn.Status.Sending, turnId = "joined"), controller.state.value.turns.last())
@@ -250,11 +259,9 @@ class GatewayChatDecodeWindowTest {
     fun `a piece that streams while a join's answer is decoded follows the rows, once`() = wired { h ->
         val controller = TypedChatController(h.port, backgroundScope)
         opened(h, controller)
-        // the join: a turn another device runs, its rows holding "Hel"
-        answer(
-            h.transport, 2,
-            resumed(running = true, "user" to "Hi", "assistant" to "Hello", "user" to "From the Mac", inflightUser = "From the Mac", inflightAssistant = "Hel"),
-        )
+        // the join finds a turn another device runs, its rows holding "Hel": read once for it
+        joinFindsATurn(h, inflightAssistant = "Hel")
+        answer(h.transport, 4, joinedRows.replace("\"Look\"", "\"Hel\""))
         runCurrent()
         assertTrue("the answer is in and its rows are not decoded yet", h.compute.waiting > 0)
         // what streams meanwhile came after the answer: it is in no row
@@ -281,14 +288,14 @@ class GatewayChatDecodeWindowTest {
         org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofSeconds(6))
         h.returns.emit(Unit)
         runCurrent()
-        assertEquals(3, h.resumes())
-        answer(h.transport, 4, deferred(running = true, inflightUser = "Second", inflightAssistant = "Hel"))
+        assertEquals(4, h.resumes())
+        answer(h.transport, 5, deferred(running = true, inflightUser = "Second", inflightAssistant = "Hel"))
         runCurrent()
         decode(h)
         settle()
-        assertEquals("the transcript is read", 4, h.resumes())
+        assertEquals("the transcript is read", 5, h.resumes())
         answer(
-            h.transport, 5,
+            h.transport, 6,
             resumed(
                 running = true, "user" to "Hi", "assistant" to "Hello", "user" to "From the Mac", "assistant" to "Look",
                 "user" to "Second", inflightUser = "Second", inflightAssistant = "Hel",
@@ -356,13 +363,13 @@ class GatewayChatDecodeWindowTest {
         h.transport.frame(complete("rt-1", 10))
         h.transport.frame(start("rt-1", 11, "t11"))
         settle()
-        assertEquals(4, h.resumes())
+        assertEquals(5, h.resumes())
         val runs = resumed(
             running = true, "user" to "Hi", "assistant" to "Hello", "user" to "From the Mac", "assistant" to "Look",
             "user" to "Next", inflightUser = "Next", inflightAssistant = "Hel",
         )
-        answer(h.transport, 4, runs)
         answer(h.transport, 5, runs)
+        answer(h.transport, 6, runs)
         runCurrent()
         assertTrue("the answers are in and their rows are not decoded yet", h.compute.waiting > 0)
         h.transport.frame(delta("rt-1", 12, "t11", 3, "lo"))
@@ -381,20 +388,21 @@ class GatewayChatDecodeWindowTest {
     fun `a request withdrawn while a join's answer is decoded is not put back as open by the answer's list`() = wired { h ->
         val controller = TypedChatController(h.port, backgroundScope)
         opened(h, controller)
-        // the join's answer lists a request as open; the server withdraws it before the rows are decoded
-        answer(
-            h.transport, 2,
-            openIn(
-                resumed(running = true, "user" to "Hi", "assistant" to "Hello", "user" to "From the Mac", inflightUser = "From the Mac", inflightAssistant = "Look"),
-                "srq-71", "apr-71",
-            ),
-        )
+        // the join's answer lists a request as open; the server withdraws it before the answer is decoded
+        answer(h.transport, 2, openIn(deferred(running = true, inflightUser = "From the Mac", inflightAssistant = "Look"), "srq-71", "apr-71"))
         runCurrent()
-        assertTrue("the answer is in and its rows are not decoded yet", h.compute.waiting > 0)
+        assertTrue("the answer is in and it is not decoded yet", h.compute.waiting > 0)
         h.transport.frame(cancelOf("srq-71"))
         settle()
         decode(h)
         settle()
+        // the turn is read once for (BL-09), and the rows, newer than the withdrawal, no longer list the request
+        assertEquals(3, h.resumes())
+        answer(h.transport, 4, joinedRows)
+        decode(h)
+        settle()
+        assertEquals("the turn is on screen from the rows it was read for", "From the Mac" to "Look", shown(controller))
+        assertEquals("joined", controller.state.value.turns.last().turnId)
         assertTrue("no open request is left: ${h.client.openPrompts()}", h.client.openPrompts().isEmpty())
         assertNull("and no card stays up", controller.state.value.turns.last().approval)
     }

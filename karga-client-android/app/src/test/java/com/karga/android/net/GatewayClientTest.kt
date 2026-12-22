@@ -660,6 +660,90 @@ class GatewayClientTest {
         }
     }
 
+    /** The first frame of Hermes 1.0: it says the chats are behind a session authority. */
+    private fun sessionAuthorityReady(epoch: String): String =
+        TestFrames.gatewayReady(epoch).replace("\"heartbeat\": true", "\"heartbeat\": true, \"session_authority\": true")
+
+    /**
+     * BL-09: Hermes 1.0 counts a session's `seq` in an epoch of the session's own, and answers `session.events.since`
+     * without `replay_epoch` as truncated, with no event: every reconnect read as one that lost events. The epoch
+     * travels beside `seq` on each live frame, so it is kept with the seq; the replay is asked for under it; and the
+     * answer's `epoch` and `latest_seq` are kept together.
+     */
+    @Test
+    fun `a session authority is asked for the replay under the epoch its seq counts in`() = runTest {
+        val transport = ScriptedTransport()
+        val watermarks = InMemoryWatermarks()
+        val client = newClient(transport, watermarks)
+        val signals = mutableListOf<ResyncSignal>()
+        val collector = launch { client.resync.toList(signals) }
+        try {
+            client.start()
+            runCurrent()
+            transport.frame(sessionAuthorityReady("e1"))
+            runCurrent()
+            transport.frame(TestFrames.respondTo(transport.sent.last(), """{"server_requests":[]}"""))
+            runCurrent()
+            assertTrue(client.isSessionAuthority)
+
+            // a live frame: its seq counts in the session's epoch
+            transport.frame(
+                """{"jsonrpc":"2.0","method":"event","params":{"type":"message.complete","session_id":"s1","seq":5,"replay_epoch":"p1",""" +
+                    """"payload":{"text":"done","status":"ok"}}}""",
+            )
+            runCurrent()
+            assertEquals(mapOf("s1" to 5L), watermarks.snapshot().seqs)
+            assertEquals(mapOf("s1" to "p1"), watermarks.snapshot().sessionEpochs)
+
+            // the socket drops and comes back under the same process epoch
+            transport.close(1000, "gone")
+            runCurrent()
+            advanceTimeBy(500)
+            runCurrent()
+            assertEquals("reconnected", 2, transport.connectCount.get())
+            transport.frame(sessionAuthorityReady("e1"))
+            runCurrent()
+            val since = transport.sent.last { it.contains("session.events.since") }
+            assertTrue("asked under the epoch the seq counts in: $since", since.contains("\"replay_epoch\":\"p1\""))
+            assertTrue(since.contains("\"last_seen\":5"))
+            transport.frame(TestFrames.respondTo(transport.sent.last { it.contains("client.capabilities") }, """{"server_requests":[]}"""))
+            transport.frame(TestFrames.respondTo(since, TestFrames.eventsSinceResult(epoch = "p1", latestSeq = 7)))
+            runCurrent()
+
+            assertEquals(listOf<ResyncSignal>(ResyncSignal.Replayed("s1", 0, false)), signals.filterIsInstance<ResyncSignal.Replayed>())
+            val kept = watermarks.snapshot()
+            assertEquals(mapOf("s1" to 7L), kept.seqs)
+            assertEquals("the answer's epoch is kept with its seq", mapOf("s1" to "p1"), kept.sessionEpochs)
+        } finally {
+            collector.cancel(); client.stop(); runCurrent()
+        }
+    }
+
+    /** BL-09: a gateway without the session authority speaks the older contract, which refuses a key it does not know. */
+    @Test
+    fun `a gateway without the session authority is asked for a replay without the epoch`() = runTest {
+        val transport = ScriptedTransport()
+        val watermarks = InMemoryWatermarks()
+        watermarks.setEpoch("e1")
+        watermarks.setSeq("s1", 5, "p1")
+        val client = newClient(transport, watermarks)
+        try {
+            client.start()
+            runCurrent()
+            transport.frame(TestFrames.gatewayReady("e1"))
+            runCurrent()
+            val since = transport.sent.first { it.contains("session.events.since") }
+            assertFalse("no key the older contract does not know: $since", since.contains("replay_epoch"))
+            assertTrue(since.contains("\"last_seen\":5"))
+            transport.frame(TestFrames.respondTo(transport.sent.first { it.contains("client.capabilities") }, """{"server_requests":[]}"""))
+            transport.frame(TestFrames.respondTo(since, TestFrames.eventsSinceResult(epoch = "p1", latestSeq = 7)))
+            runCurrent()
+            assertEquals(TransportStatus.Online("e1"), client.status.value)
+        } finally {
+            client.stop(); runCurrent()
+        }
+    }
+
     // ── offline queue ───────────────────────────────────────────────────
 
     @Test

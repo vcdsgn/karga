@@ -214,16 +214,9 @@ Lane: chat core · Size S · Priority 1 · Part of #23 · *Proven*
 **Done.** On a device: start the app with Tailscale off, wait 30 s, turn it on. The chat appears without a tap.
 
 #### BL-09 Coming back to a chat costs no transcript, and opening one costs it once
-Lane: chat core · Size S · Priority 1 · Part of #23 · *Proven* (twice per open), *Read* (`defer_history`)
+Lane: chat core · Size S · Priority 1 · Part of #23 · Built; the device step is open
 
-**Why.** The reconnect of #23 and the return of #29 ask with `defer_history: true` to leave the transcript out. Hermes 1.0 accepts that field and ignores it; only `omit_messages: true` leaves the rows out (`H/gateway/session_controls.py`, `resume`). So every return still downloads the chat: the 553 KB in 16 s that #23 measured. Opening a chat reads the whole transcript twice, once in `openChat` or `history` and again in `joinOpenChat`.
-
-**Change**
-1. Send `omitMessages = true` beside `deferHistory = true` everywhere the rows are not wanted (`reattach`, `settleOnReturn`, `askAboutChat` from `nameTheTurn`).
-2. `joinOpenChat` asks without rows, and reads them only when a turn runs that the screen does not have.
-3. Log the size of each resume's answer beside `VxTurn`, a number only.
-
-**Tests.** The probe that failed: opening a chat asks for one whole transcript. The tests of #23 and #29 check `omit_messages` too.
+A return and a reconnect ask Hermes without the rows (`omit_messages`), a reconnect asks for its replay under the session's own epoch, and opening a chat reads its transcript once (DESIGN.md, Replay). Each resume's answer is one line of numbers under `VxTurn`.
 
 **Done.** On a device, `/health` `connections` shows under 20 KB for a return that missed nothing, on a chat of 500 rows. The number goes on #23.
 
