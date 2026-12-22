@@ -15,14 +15,33 @@
 //!
 //! | the phone sends | Hermes 1.0.0 answers | here |
 //! | --- | --- | --- |
-//! | `session.create {source: "karga"}` | `invalid_params`, field `source` | the same frame without `source`, with a minted `request_id` |
+//! | `session.create {source: "karga"}` | `invalid_params`, field `source` | the same frame without `source`, with a minted `request_id`, and in the shape the gateway's own client sends ([`Wire::create_params`]: no `close_on_disconnect`, `cols`, `reasoning_effort`, `fast`, `room_plumbing` or `idempotency_key`; each is the key it became) |
+//! | `session.resume {lazy: …}` | `invalid_params`, field `lazy` | without `lazy`, with `omit_messages: false` |
+//! | `session.activate` | `unknown method` | `session.resume {session_id, profile}`, and its answer is read as a resume's |
+//! | `prompt.submit` without a `submission_id` | taken; but the dashboard's relay repairs the frame, and from then on takes the socket for an old client's (below) | with a minted `submission_id`; one the phone sent is left alone |
 //! | `session.interrupt`, `session.steer` | `stale_generation` | with the chat's `execution_generation`, read from its replies and events; a Stop also holds the queue (`hold_queue`), as Hermes' own client sends it |
-//! | `approval.respond {request_id, choice}` | `invalid_params` | `{session_id, execution_generation, prompt_id, choice}` for a question this socket relayed, remembered with the chat's generation at that moment (the choice words — `once`, `session`, `always`, `deny` — are the same on both sides); a `profile` the phone sent is kept, since Hermes routes on it first and strips it for this verb itself |
+//! | `approval.respond {request_id, choice}` | `invalid_params` | `{session_id, execution_generation, prompt_id, choice}` for a question this server knows ([`Prompts`]), remembered with the chat's generation at that moment (the choice words — `once`, `session`, `always`, `deny` — are the same on both sides); a `profile` the phone sent is kept, else the bot the chat is in, since Hermes routes on it first and strips it for this verb itself |
 //! | `config.get {key: "provider"}` | `invalid_params` | answered here with what `model.options` reports: the same three keys |
 //!
 //! and a chat opened through the gateway is stored as a plain local chat — nothing says Karga opened it — so
-//! the word `karga` is put back where the app and the observer read it ([`Chats`]). Everything else passes as it
-//! came: `session.resume`, `prompt.submit`, the events, attachments, `clarify.lock`.
+//! the word `karga` is put back where the app and the observer read it ([`Chats`]).
+//!
+//! No frame of ours needs the relay's repair (`hermes_cli/web_server_session_relay.py`, `fix_up_old_shape`: a
+//! repaired frame marks the socket an old client's), so every frame of Hermes reaches this side as the gateway
+//! sent it, and what the relay does for an old client is done here, with the bot named
+//! (`web_server_session_relay_prompts.py`, `OldPromptWire`). Hermes asks through `approval.request` /
+//! `clarify.request` events; the phone gets the request it knows, `{"id": "karga-prompt-<prompt_id>",
+//! "method": "approval" | "clarify", "params": …}` ([`prompt_request`]). The phone's answer — a response frame to
+//! that id, or a `clarify.lock` on it — goes up as `approval.respond` / `clarify.respond` with the chat, the
+//! generation the prompt was asked at and, when the chat is in a bot other than the default one, its `profile`:
+//! without it the answer lands in the default bot, where Hermes finds no such prompt. A null or missing answer
+//! is the empty string, a skip. A `*.settled` event takes a card down that this phone has not answered
+//! (`request.cancel`); one it answered is taken down by the app itself. The prompts open on Hermes are kept for
+//! every socket together ([`Prompts`]): a phone that loses its socket answers on the next one. Hermes' own
+//! `srq-` requests (a batch clarify, secrets, sudo) pass as they are, both ways, answered by id. The reply to a
+//! respond call minted here never reaches the phone; on `stale_generation` the call is sent once more with the
+//! generation Hermes named ([`Wire::minted_reply`]). Everything else passes as it came: the events, `prompt.submit`
+//! with its id, attachments.
 //!
 //! Two things here are Karga's own and not Hermes' wire, on either dialect (karga-dev #14). The answer to a
 //! `profiles.list` a phone asked is narrowed to this server's bots (`Bots`), in the server's order and without
@@ -64,7 +83,8 @@ pub enum Dialect {
     Canonical,
 }
 
-/// What becomes of one text frame from the phone (the profile guard's outcomes, `profile_guard.rs`).
+/// What becomes of one text frame from the phone: the profile guard's outcomes (`profile_guard.rs`), and
+/// what the wire step makes of an answer to a question it asked in its own name.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Verdict {
     /// Forward the frame exactly as it came.
@@ -73,16 +93,34 @@ pub enum Verdict {
     Rewrite(String),
     /// Forward nothing; answer the phone with this frame.
     Answer(String),
+    /// Forward nothing, and answer nothing: there is nothing this side can do with the frame.
+    Drop,
+    /// Forward this frame, and answer the phone with that one too (a `clarify.lock` on one of our prompts).
+    Both { upstream: String, answer: String },
+}
+
+/// What becomes of one text frame from Hermes.
+#[derive(Debug, PartialEq, Eq)]
+pub enum FromHermes {
+    /// To the phone, as it came or translated.
+    ToPhone(String),
+    /// Nothing reaches the phone for it.
+    Dropped,
+    /// Nothing reaches the phone for it; this frame goes back to Hermes instead (an answer sent again).
+    ToHermes(String),
 }
 
 /// What every part that speaks of Hermes shares: the chats Karga opened, the default bot's model, the bots this
-/// server offers, and what the last socket of karga-core's own learned of the gateway.
+/// server offers, the prompts open on Hermes, and what the last socket of karga-core's own learned of the
+/// gateway.
 #[derive(Clone)]
 pub struct Shared {
     pub chats: Arc<Chats>,
     pub models: Arc<Models>,
     /// The bots this server offers a phone (`bots.rs`).
     pub roster: Arc<crate::bots::Roster>,
+    /// The prompts open on Hermes, for every phone socket.
+    prompts: Arc<Prompts>,
     /// What the last socket of karga-core's own learned of Hermes.
     report: Arc<RwLock<Option<Report>>>,
 }
@@ -94,6 +132,7 @@ impl Shared {
             chats: Chats::load(config_dir),
             models: Models::new(),
             roster,
+            prompts: Arc::new(Prompts::new()),
             report: Arc::new(RwLock::new(None)),
         }
     }
@@ -114,8 +153,93 @@ impl Shared {
             }),
             models: Models::new(),
             roster,
+            prompts: Arc::new(Prompts::new()),
             report: Arc::new(RwLock::new(None)),
         }
+    }
+}
+
+// ── The prompts open on Hermes ──────────────────────────────────────────────
+
+/// Which of Hermes' two questions a prompt is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    Approval,
+    Clarify,
+}
+
+impl Kind {
+    /// The word the phone's request and the gateway's respond call share.
+    fn word(self) -> &'static str {
+        match self {
+            Kind::Approval => "approval",
+            Kind::Clarify => "clarify",
+        }
+    }
+}
+
+/// A prompt Hermes asked and has not settled: what an answer needs to name it by. The question and every
+/// answer stay out of it: an id, and where and when it was asked.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OpenPrompt {
+    pub session: String,
+    /// The execution generation the prompt was asked at; -1 until this side learned it.
+    pub generation: i64,
+    pub kind: Kind,
+    /// The bot the chat is in: `None` for the default bot, or until a frame of the phone's said which.
+    pub bot: Option<String>,
+}
+
+/// Enough for every prompt open on a machine's bots at once, and then some; the oldest leave first past it.
+const MAX_OPEN_PROMPTS: usize = 256;
+
+/// The prompts open on Hermes, by id, for every phone socket together: a phone shows a card, loses its
+/// socket, reconnects and answers, and the new socket's [`Wire`] has never seen the prompt. In memory only,
+/// bounded, oldest out first; a prompt leaves when Hermes settles it. Nothing of a question or an answer is
+/// kept here, and nothing of it is logged.
+pub struct Prompts(Mutex<Bounded<OpenPrompt>>);
+
+impl Prompts {
+    fn new() -> Self {
+        Self(Mutex::new(Bounded::new(MAX_OPEN_PROMPTS)))
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Bounded<OpenPrompt>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The prompt with this id, while it is open.
+    fn get(&self, id: &str) -> Option<OpenPrompt> {
+        self.lock().get(id).cloned()
+    }
+
+    /// Hermes asked, or a snapshot lists it as waiting. A bot learned for the chat already is kept: a
+    /// replayed event, or a socket that never saw the chat opened, names none.
+    fn open(&self, id: &str, mut prompt: OpenPrompt) {
+        if prompt.bot.is_none() {
+            prompt.bot = self.get(id).and_then(|known| known.bot);
+        }
+        self.lock().insert(id, prompt);
+    }
+
+    /// Hermes settled it: the prompt leaves, and is handed back for the cancel.
+    fn settle(&self, id: &str) -> Option<OpenPrompt> {
+        self.lock().take(id)
+    }
+
+    /// A frame of the phone's said which bot a chat is in: every prompt open in that chat names it from now on.
+    fn learn_bot(&self, session: &str, bot: Option<String>) {
+        let bot @ Some(_) = bot else { return };
+        for (_, prompt) in self.lock().entries_mut() {
+            if prompt.session == session {
+                prompt.bot = bot.clone();
+            }
+        }
+    }
+
+    #[cfg(test)]
+    fn len(&self) -> usize {
+        self.lock().entries.len()
     }
 }
 
@@ -450,8 +574,8 @@ struct Call {
 /// chat that does not exist is `not_found`; `prompt.submit` for it is refused before anything is admitted;
 /// `session.interrupt` takes a generation without a `stale_generation`; and `approval.respond` in the
 /// four-key shape is understood (`not_found`: the chat is missing, not the shape — any other key set is
-/// `invalid_params`).
-const CALLS: [Call; 6] = [
+/// `invalid_params`), as is `clarify.respond` in its four-key shape.
+const CALLS: [Call; 7] = [
     Call {
         method: "model.options",
         params: || json!({}),
@@ -470,9 +594,10 @@ const CALLS: [Call; 6] = [
         legacy: Expected::Skip,
         canonical: Expected::RefusedAs("not_found"),
     },
+    // With a submission id, as every prompt of ours goes out (the module's doc says why).
     Call {
         method: "prompt.submit",
-        params: || json!({"session_id": NO_CHAT, "text": ""}),
+        params: || json!({"session_id": NO_CHAT, "text": "", "submission_id": uuid_v4()}),
         legacy: Expected::Skip,
         canonical: Expected::RefusedAs("permission_denied"),
     },
@@ -485,6 +610,12 @@ const CALLS: [Call; 6] = [
     Call {
         method: "approval.respond",
         params: || json!({"session_id": NO_CHAT, "execution_generation": 0, "prompt_id": NO_CHAT, "choice": "once"}),
+        legacy: Expected::Skip,
+        canonical: Expected::RefusedAs("not_found"),
+    },
+    Call {
+        method: "clarify.respond",
+        params: || json!({"session_id": NO_CHAT, "execution_generation": 0, "prompt_id": NO_CHAT, "answer": ""}),
         legacy: Expected::Skip,
         canonical: Expected::RefusedAs("not_found"),
     },
@@ -660,8 +791,13 @@ fn str_of<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
 
 /// The phone's request id → what it asked, long enough to read Hermes' answer in its context.
 struct Asked {
+    /// The method Hermes saw (a `session.activate` goes up as the `session.resume` it is there).
     method: String,
     session: Option<String>,
+    /// The bot the phone named, when it named one: `None` is the default bot.
+    profile: Option<String>,
+    /// The prompt an `approval.respond` answers, so that a refusal leaves its card open.
+    prompt: Option<String>,
 }
 
 /// Whether a `config.get {key: "provider"}` names a bot other than the default one, whose model is the one
@@ -703,6 +839,10 @@ impl<V> Bounded<V> {
         let at = self.entries.iter().position(|(k, _)| k == key)?;
         self.entries.remove(at).map(|(_, v)| v)
     }
+
+    fn entries_mut(&mut self) -> &mut VecDeque<(String, V)> {
+        &mut self.entries
+    }
 }
 
 /// Enough for every request a phone has in flight and then some; a handful of chats and questions per socket.
@@ -710,8 +850,31 @@ const MAX_ASKED: usize = 256;
 const MAX_SESSIONS: usize = 64;
 const MAX_PROMPTS: usize = 64;
 
+/// The ids of the requests this server asks the phone in its own name: `karga-prompt-<prompt_id>`.
+const PROMPT_PREFIX: &str = "karga-prompt-";
+/// The ids of the respond calls this server sends Hermes for the phone's answers: `karga-answer-<n>`.
+const ANSWER_PREFIX: &str = "karga-answer-";
+
+/// Whether this socket showed the phone a prompt's card, and whether the phone answered it here.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Card {
+    /// The request went to the phone, and the phone has not answered it here.
+    Up,
+    /// The phone answered it here; a settled event sends it no cancel.
+    Answered,
+}
+
+/// A respond call this socket minted for the phone's answer, kept for its reply.
+struct Minted {
+    method: String,
+    params: Map<String, Value>,
+    /// Sent again once on `stale_generation`; a second refusal is the last word.
+    retried: bool,
+}
+
 /// The wire step of one chat socket. Both pumps hold it, so it sits behind a mutex (short critical sections,
-/// no await inside). What it learned lives and dies with the socket, except the chats ([`Chats`]).
+/// no await inside). What it learned lives and dies with the socket, except the chats ([`Chats`]) and the
+/// prompts open on Hermes ([`Prompts`]).
 pub struct Wire {
     dialect: Option<Dialect>,
     shared: Shared,
@@ -721,9 +884,14 @@ pub struct Wire {
     generations: Bounded<i64>,
     /// Session id → whether Hermes last said the chat runs a turn.
     running: Bounded<bool>,
-    /// A question the backend asked (an approval, a clarify): its id → the chat, and the chat's generation
-    /// when it was asked.
-    prompts: Bounded<(String, i64)>,
+    /// Session id → the bot the phone last named the chat to be in (`None`: none, the default bot).
+    sessions: Bounded<Option<String>>,
+    /// The prompts whose request this socket sent to the phone, and whether the phone answered them here.
+    cards: Bounded<Card>,
+    /// The respond calls this socket minted (`karga-answer-<n>`), for their replies.
+    minted: Bounded<Minted>,
+    /// The next `karga-answer-<n>`.
+    answers: u64,
     /// The `profiles.list` requests of this socket, whose answers are narrowed (`profile_guard::Lists`).
     lists: crate::profile_guard::Lists,
 }
@@ -736,7 +904,10 @@ impl Wire {
             asked: Bounded::new(MAX_ASKED),
             generations: Bounded::new(MAX_SESSIONS),
             running: Bounded::new(MAX_SESSIONS),
-            prompts: Bounded::new(MAX_PROMPTS),
+            sessions: Bounded::new(MAX_SESSIONS),
+            cards: Bounded::new(MAX_PROMPTS),
+            minted: Bounded::new(MAX_PROMPTS),
+            answers: 0,
             lists: crate::profile_guard::Lists::default(),
         }
     }
@@ -755,27 +926,54 @@ impl Wire {
         let Some(request) = frame.as_object_mut() else {
             return Verdict::Forward;
         };
-        // A request has a method; an answer to a question (a response frame) has none, and nothing to translate.
-        let Some(method) = request.get("method").and_then(Value::as_str) else {
-            return Verdict::Forward;
-        };
-        let method = method.to_owned();
         let id = request.get("id").cloned();
+        // A request has a method; an answer to a question (a response frame) has none.
+        let Some(method) = request
+            .get("method")
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+        else {
+            return self.answer_frame(id.as_ref(), request);
+        };
         // The one answer this side rewrites (karga-dev #14): a `profiles.list` is remembered by its id.
         self.note_list(&method, id.as_ref());
-        let session = request
-            .get("params")
+        let params = request.get("params").and_then(Value::as_object);
+        let session = params
             .and_then(|params| params.get("session_id"))
             .and_then(Value::as_str)
             .map(str::to_owned);
+        // The bot the phone named, when it named one: absent, `null` and `""` name none, the default bot.
+        let profile = params
+            .and_then(|params| params.get("profile"))
+            .and_then(Value::as_str)
+            .filter(|named| !named.is_empty())
+            .map(str::to_owned);
+        // What Hermes is asked: `session.activate` is a `session.resume` there, and its answer is read as one's.
+        let asked_method = if method == "session.activate" {
+            "session.resume".to_owned()
+        } else {
+            method.clone()
+        };
         if let Some(key) = id.as_ref().and_then(id_key) {
             self.asked.insert(
                 &key,
                 Asked {
-                    method: method.clone(),
+                    method: asked_method.clone(),
                     session: session.clone(),
+                    profile: profile.clone(),
+                    prompt: params
+                        .filter(|_| method == "approval.respond")
+                        .and_then(|params| params.get("request_id"))
+                        .and_then(Value::as_str)
+                        .map(str::to_owned),
                 },
             );
+        }
+        // A frame that names a chat and its bot says which bot the chat is in.
+        if let Some(bot) = &profile {
+            if let Some(session) = &session {
+                self.note_bot(session, Some(bot.clone()));
+            }
         }
         if self.dialect != Some(Dialect::Canonical) {
             return Verdict::Forward;
@@ -783,12 +981,15 @@ impl Wire {
         let Some(params) = request.get_mut("params").and_then(Value::as_object_mut) else {
             return Verdict::Forward;
         };
+        if method == "clarify.lock" {
+            return self.lock_answer(id.as_ref(), params);
+        }
         let changed = match method.as_str() {
-            "session.create" => {
-                params.remove("source");
-                params
-                    .entry("request_id")
-                    .or_insert_with(|| Value::String(uuid_v4()));
+            "prompt.submit" => Self::submission_id(params),
+            "session.create" => Self::create_params(params),
+            "session.resume" => Self::resume_params(params),
+            "session.activate" => {
+                *params = only(params, ["session_id", "profile"]);
                 true
             }
             "session.interrupt" | "session.steer" => {
@@ -810,6 +1011,11 @@ impl Wire {
             }
             "approval.respond" => match self.approval_params(params) {
                 Some(translated) => {
+                    // The app takes its card down on the reply: no cancel is owed for it.
+                    if let Some(prompt_id) = str_of(&Value::Object(translated.clone()), "prompt_id")
+                    {
+                        self.cards.insert(prompt_id, Card::Answered);
+                    }
                     *params = translated;
                     true
                 }
@@ -832,6 +1038,11 @@ impl Wire {
             }
             _ => false,
         };
+        if method == "session.activate" {
+            if let Some(request) = frame.as_object_mut() {
+                request.insert("method".to_owned(), Value::String(asked_method));
+            }
+        }
         if changed {
             Verdict::Rewrite(frame.to_string())
         } else {
@@ -847,54 +1058,302 @@ impl Wire {
         }
     }
 
+    /// The bot a chat is in, as the phone's frame said: kept for this socket, and for every prompt of that chat.
+    fn note_bot(&mut self, session: &str, bot: Option<String>) {
+        self.sessions.insert(session, bot.clone());
+        self.shared.prompts.learn_bot(session, bot);
+    }
+
+    /// A prompt without a submission id gets one of ours: the dashboard's relay mints one for such a frame,
+    /// and takes the socket for an old client's from the first frame it repairs. One the phone sent, or an
+    /// `input_id`, is left alone.
+    fn submission_id(params: &mut Map<String, Value>) -> bool {
+        if !params.get("submission_id").is_some_and(truthy)
+            && !params.get("input_id").is_some_and(truthy)
+        {
+            params.insert("submission_id".to_owned(), Value::String(uuid_v4()));
+            true
+        } else {
+            false
+        }
+    }
+
+    /// `session.create` as the gateway's own client sends it, which is what the relay makes of an old client's
+    /// (`_create_params`); and what is done today besides: `source` goes, since the word `karga` is no source
+    /// Hermes 1.0 knows, and a `request_id` is minted when the frame brought none (an `idempotency_key` is one).
+    fn create_params(params: &mut Map<String, Value>) -> bool {
+        params.remove("source");
+        let key = params.remove("idempotency_key").filter(truthy);
+        if let Some(key) = key.filter(|_| !params.contains_key("request_id")) {
+            params.insert("request_id".to_owned(), key);
+        }
+        params.remove("close_on_disconnect");
+        params.remove("cols");
+        let effort = params
+            .remove("reasoning_effort")
+            .filter(|effort| effort.as_str().is_some_and(|effort| !effort.is_empty()));
+        if let Some(effort) = effort {
+            params.entry("reasoning").or_insert(effort);
+        }
+        if let Some(fast @ Value::Bool(_)) = params.remove("fast") {
+            params.entry("service_tier").or_insert_with(|| {
+                json!(if fast == Value::Bool(true) {
+                    "priority"
+                } else {
+                    "normal"
+                })
+            });
+        }
+        if params.remove("room_plumbing") == Some(Value::Bool(true)) {
+            params.entry("follow_profile_config").or_insert(json!(true));
+        }
+        params
+            .entry("request_id")
+            .or_insert_with(|| Value::String(uuid_v4()));
+        true
+    }
+
+    /// `session.resume` with `lazy`: the gateway knows no such key, and answers the transcript
+    /// (`omit_messages: false`), as the relay asks for an old client.
+    fn resume_params(params: &mut Map<String, Value>) -> bool {
+        if params.remove("lazy").is_some() {
+            params.insert("omit_messages".to_owned(), json!(false));
+            true
+        } else {
+            false
+        }
+    }
+
     /// `approval.respond`'s parameters in the canonical shape: the four the authority takes, and the bot the
-    /// phone named (`profile`) when it named one. Hermes routes on `profile` before it looks at the keys
-    /// (`gateway/session_controls.py`, `_dispatch_checked`) and strips it for this verb itself
+    /// chat is in when that is another than the default one. Hermes routes on `profile` before it looks at the
+    /// keys (`gateway/session_controls.py`, `_dispatch_checked`) and strips it for this verb itself
     /// (`_PROFILE_IMPLICIT`), so its strict check still passes. A `null`, empty or non-string one names no
-    /// bot, and is left out: as a leftover key it would be `invalid_params`.
+    /// bot, and is left out: as a leftover key it would be `invalid_params`. The chat, the generation and the
+    /// bot come from the prompt when the phone's frame lacks them; a profile the phone names wins.
     fn approval_params(&self, params: &Map<String, Value>) -> Option<Map<String, Value>> {
         let request_id = params.get("request_id").and_then(Value::as_str)?;
         let choice = params.get("choice").and_then(Value::as_str)?;
-        let asked = self.prompts.get(request_id);
+        let prompt = self.shared.prompts.get(request_id);
         let session = params
             .get("session_id")
             .and_then(Value::as_str)
             .map(str::to_owned)
-            .or_else(|| asked.map(|(session, _)| session.clone()))?;
-        let generation = asked
-            .map(|(_, generation)| *generation)
-            .or_else(|| self.generation(&session))
-            .filter(|generation| *generation >= 0)?;
+            .or_else(|| prompt.as_ref().map(|prompt| prompt.session.clone()))?;
+        let generation = [
+            prompt.as_ref().map(|prompt| prompt.generation),
+            self.generation(&session),
+        ]
+        .into_iter()
+        .flatten()
+        .find(|generation| *generation >= 0)?;
         let mut translated = json!({"session_id": session, "execution_generation": generation, "prompt_id": request_id, "choice": choice})
             .as_object()
             .cloned()?;
-        if let Some(bot) = params
+        let bots = self.shared.roster.get();
+        let bot = params
             .get("profile")
             .and_then(Value::as_str)
             .filter(|bot| !bot.is_empty())
-        {
-            translated.insert("profile".to_owned(), Value::String(bot.to_owned()));
+            .map(str::to_owned)
+            .or_else(|| {
+                prompt
+                    .as_ref()
+                    .and_then(|prompt| prompt.bot.clone())
+                    .filter(|bot| *bot != bots.default_bot())
+            });
+        if let Some(bot) = bot {
+            translated.insert("profile".to_owned(), Value::String(bot));
         }
         Some(translated)
+    }
+
+    /// A response frame from the phone: the answer to a request this server asked in its own name, or nothing
+    /// of this step's.
+    fn answer_frame(&mut self, id: Option<&Value>, response: &Map<String, Value>) -> Verdict {
+        if self.dialect != Some(Dialect::Canonical) {
+            return Verdict::Forward;
+        }
+        let Some(prompt_id) = id
+            .and_then(Value::as_str)
+            .and_then(|id| id.strip_prefix(PROMPT_PREFIX))
+        else {
+            return Verdict::Forward;
+        };
+        // A decline (an error), or nothing readable: nothing is sent, and the prompt stays open for others.
+        let Some(result) = response
+            .get("result")
+            .and_then(Value::as_object)
+            .filter(|_| !response.contains_key("error"))
+        else {
+            return Verdict::Drop;
+        };
+        // The closing response to an answer that went up as a `clarify.lock` first.
+        if self.cards.get(prompt_id) == Some(&Card::Answered) {
+            return Verdict::Drop;
+        }
+        let Some(prompt) = self.shared.prompts.get(prompt_id) else {
+            return unknown("a response frame");
+        };
+        let answer = match prompt.kind {
+            Kind::Approval => json!({
+                "choice": result
+                    .get("choice")
+                    .and_then(Value::as_str)
+                    .filter(|choice| !choice.is_empty())
+                    .unwrap_or("deny"),
+            }),
+            // A null, a missing key or no `answers` at all is the empty answer: a skip.
+            Kind::Clarify => {
+                json!({"answer": text_of(result.get("answers").and_then(|answers| answers.get(prompt_id)))})
+            }
+        };
+        self.respond(prompt_id, &prompt, answer)
+            .map_or(Verdict::Drop, Verdict::Rewrite)
+    }
+
+    /// `clarify.lock` on one of our prompts: the same answer goes up as for a response frame, and the phone
+    /// gets the gateway's own answer to a lock (`{"status": "ok", "remaining": []}`) for its id, or
+    /// `expired` when the prompt is gone or was answered here already.
+    fn lock_answer(&mut self, id: Option<&Value>, params: &Map<String, Value>) -> Verdict {
+        let Some(prompt_id) = params
+            .get("request_id")
+            .and_then(Value::as_str)
+            .and_then(|request| request.strip_prefix(PROMPT_PREFIX))
+        else {
+            return Verdict::Forward;
+        };
+        let expired = || Verdict::Answer(answer(id.cloned(), json!({"status": "expired"})));
+        let Some(prompt) = self.shared.prompts.get(prompt_id) else {
+            return expired();
+        };
+        if self.cards.get(prompt_id) == Some(&Card::Answered) {
+            return expired();
+        }
+        let Some(upstream) = self.respond(
+            prompt_id,
+            &prompt,
+            json!({"answer": text_of(params.get("answer"))}),
+        ) else {
+            return Verdict::Drop;
+        };
+        Verdict::Both {
+            upstream,
+            answer: answer(id.cloned(), json!({"status": "ok", "remaining": []})),
+        }
+    }
+
+    /// The gateway's respond call for the phone's answer to `prompt`: the chat, the generation the prompt was
+    /// asked at (when this side knows it), the answer, and the bot when the chat is in one other than the
+    /// default. Minted in this socket's name, so the reply is known to be ours (`minted_reply`); the card
+    /// counts as answered here.
+    fn respond(&mut self, prompt_id: &str, prompt: &OpenPrompt, answer: Value) -> Option<String> {
+        let generation = [Some(prompt.generation), self.generation(&prompt.session)]
+            .into_iter()
+            .flatten()
+            .find(|generation| *generation >= 0)?;
+        let mut params = json!({"session_id": prompt.session, "execution_generation": generation, "prompt_id": prompt_id})
+            .as_object()?
+            .clone();
+        params.extend(answer.as_object()?.clone());
+        let bots = self.shared.roster.get();
+        if let Some(bot) = prompt
+            .bot
+            .as_deref()
+            .filter(|bot| *bot != bots.default_bot())
+        {
+            params.insert("profile".to_owned(), Value::String(bot.to_owned()));
+        }
+        self.answers += 1;
+        let id = format!("{ANSWER_PREFIX}{}", self.answers);
+        let method = format!("{}.respond", prompt.kind.word());
+        let frame =
+            json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}).to_string();
+        self.minted.insert(
+            &id,
+            Minted {
+                method,
+                params,
+                retried: false,
+            },
+        );
+        self.cards.insert(prompt_id, Card::Answered);
+        Some(frame)
+    }
+
+    /// The reply to a respond call this socket minted: never the phone's. On `stale_generation` whose data
+    /// carries the generation, the call is sent once more with it; any other refusal, or a second one, is
+    /// logged by method and reason, and nothing more is sent for that answer.
+    fn minted_reply(&mut self, id: &str, frame: &Value) -> FromHermes {
+        let Some(mut minted) = self.minted.take(id) else {
+            return FromHermes::Dropped;
+        };
+        let generation = frame
+            .pointer("/error/data/execution_generation")
+            .and_then(Value::as_i64);
+        match Outcome::of(frame) {
+            Outcome::Taken(result) => {
+                tracing::debug!(
+                    method = %minted.method,
+                    status = str_of(&result, "status").unwrap_or_default(),
+                    "an answer to a prompt was taken"
+                );
+                FromHermes::Dropped
+            }
+            Outcome::Refused(_, reason)
+                if reason == "stale_generation" && !minted.retried && generation.is_some() =>
+            {
+                let generation = generation.unwrap_or_default();
+                minted
+                    .params
+                    .insert("execution_generation".to_owned(), json!(generation));
+                minted.retried = true;
+                // The prompt is asked at that generation, for every answer from now on.
+                if let Some(prompt_id) = minted.params.get("prompt_id").and_then(Value::as_str) {
+                    let prompt_id = prompt_id.to_owned();
+                    if let Some(mut prompt) = self.shared.prompts.get(&prompt_id) {
+                        prompt.generation = generation;
+                        self.shared.prompts.open(&prompt_id, prompt);
+                    }
+                }
+                self.answers += 1;
+                let id = format!("{ANSWER_PREFIX}{}", self.answers);
+                let back = json!({"jsonrpc": "2.0", "id": id, "method": minted.method, "params": minted.params}).to_string();
+                self.minted.insert(&id, minted);
+                tracing::debug!("an answer to a prompt was asked at a stale generation; sent again with Hermes'");
+                FromHermes::ToHermes(back)
+            }
+            Outcome::Refused(_, reason) => {
+                // Not answered after all: its settling is the phone's to hear, and a resume lists it again.
+                if let Some(prompt_id) = minted.params.get("prompt_id").and_then(Value::as_str) {
+                    self.cards.insert(prompt_id, Card::Up);
+                }
+                tracing::warn!(
+                    method = %minted.method,
+                    reason = %reason,
+                    "an answer to a prompt was refused; nothing more was sent for it"
+                );
+                FromHermes::Dropped
+            }
+        }
     }
 
     fn generation(&self, session: &str) -> Option<i64> {
         self.generations.get(session).copied()
     }
 
-    /// A text frame from Hermes: the frame to forward to the phone, after reading it for context. A frame
+    /// A text frame from Hermes: what goes to the phone, after reading it for context. A frame
     /// with nothing to learn or translate comes back as the same string, unread beyond a key's name: this
     /// direction carries a reply's deltas.
-    pub fn on_hermes_frame(&mut self, text: String) -> String {
+    pub fn on_hermes_frame(&mut self, text: String) -> FromHermes {
         // Karga's own, on either wire and before anything is read for context (karga-dev #14): the answer to a
         // `profiles.list` this socket asked, with this server's bots only.
         if let Some(narrowed) = self.lists.narrow(&text, &self.shared.roster.get()) {
-            return narrowed;
+            return FromHermes::ToPhone(narrowed);
         }
         // Before `gateway.ready` is seen nothing is translated; until then, only look for it.
         if self.dialect.is_none() {
             if !text.contains("\"gateway.ready\"") {
-                return text;
+                return FromHermes::ToPhone(text);
             }
             if let Some(frame) = parse(&text) {
                 if is_event(&frame, "gateway.ready") {
@@ -910,10 +1369,10 @@ impl Wire {
                     tracing::info!(dialect = ?self.dialect, "upstream wire");
                 }
             }
-            return text;
+            return FromHermes::ToPhone(text);
         }
         if self.dialect == Some(Dialect::Legacy) {
-            return text;
+            return FromHermes::ToPhone(text);
         }
         // Canonical. An event matters for a generation, a question, the model (while none is known), or whether
         // its chat runs a turn; a reply or a question is read whole.
@@ -925,12 +1384,21 @@ impl Wire {
             "session.info",
         ];
         if text.starts_with(EVENT_PREFIX) && !needles.iter().any(|needle| text.contains(needle)) {
-            return text;
+            return FromHermes::ToPhone(text);
         }
         let Some(mut frame) = parse(&text) else {
-            return text;
+            return FromHermes::ToPhone(text);
         };
         let id = frame.get("id").cloned();
+        // The reply to a respond call this socket minted is never the phone's.
+        if let Some(id) = id
+            .as_ref()
+            .and_then(Value::as_str)
+            .filter(|id| id.starts_with(ANSWER_PREFIX))
+        {
+            let id = id.to_owned();
+            return self.minted_reply(&id, &frame);
+        }
         let asked = id
             .as_ref()
             .and_then(id_key)
@@ -951,11 +1419,21 @@ impl Wire {
                 self.generations.insert(session, generation);
             }
         }
-        for (question, session, generation) in questions_in(&frame, &session) {
-            let generation = generation
-                .or_else(|| self.generation(&session))
+        for question in questions_in(&frame, &session) {
+            let generation = question
+                .generation
+                .or_else(|| self.generation(&question.session))
                 .unwrap_or(-1);
-            self.prompts.insert(&question, (session, generation));
+            let bot = self.sessions.get(&question.session).cloned().flatten();
+            self.shared.prompts.open(
+                &question.id,
+                OpenPrompt {
+                    session: question.session,
+                    generation,
+                    kind: question.kind,
+                    bot,
+                },
+            );
         }
         self.note_running(&frame);
         if model_wanted {
@@ -967,8 +1445,20 @@ impl Wire {
             }
         }
         self.learn_chats(&frame, asked.as_ref().map(|asked| asked.method.as_str()));
+        self.learn_bots(&frame, asked.as_ref());
+        // An approval Hermes did not take: the app asks again, so the card is open here too.
+        if let (Some(prompt_id), true) = (
+            asked.as_ref().and_then(|asked| asked.prompt.as_deref()),
+            frame.get("error").is_some_and(Value::is_object),
+        ) {
+            self.cards.insert(prompt_id, Card::Up);
+        }
 
         // ── translation ──
+        // A prompt Hermes asks becomes the phone's request, and its settling a cancel or nothing.
+        if let Some(out) = self.prompt_event(&frame) {
+            return out;
+        }
         let mut changed = false;
         if let Some(result) = frame.get_mut("result").and_then(Value::as_object_mut) {
             if asked
@@ -991,9 +1481,77 @@ impl Wire {
             }
         }
         if changed {
-            frame.to_string()
+            FromHermes::ToPhone(frame.to_string())
         } else {
-            text
+            FromHermes::ToPhone(text)
+        }
+    }
+
+    /// A prompt's event. `approval.request` / `clarify.request` (recorded above, with its generation and
+    /// bot): the phone gets the request it knows, and the card is up on this socket. `*.settled`: the prompt
+    /// leaves the ledger, and a card this socket put up and the phone has not answered is taken down with
+    /// `request.cancel`; otherwise nothing reaches the phone. None when the frame is neither, or names no
+    /// prompt this side can act on.
+    fn prompt_event(&mut self, frame: &Value) -> Option<FromHermes> {
+        if frame.get("method").and_then(Value::as_str) != Some("event") {
+            return None;
+        }
+        let params = frame.get("params").filter(|params| params.is_object())?;
+        let payload = params.get("payload").filter(|payload| payload.is_object());
+        match str_of(params, "type")? {
+            "approval.request" | "clarify.request" => {
+                let kind = if str_of(params, "type") == Some("clarify.request") {
+                    Kind::Clarify
+                } else {
+                    Kind::Approval
+                };
+                let payload = payload?;
+                let prompt_id = str_of(payload, "prompt_id").filter(|id| !id.is_empty())?;
+                // Without its chat nothing could answer it: the event goes as it came.
+                let session = str_of(params, "session_id")?;
+                self.cards.insert(prompt_id, Card::Up);
+                Some(FromHermes::ToPhone(
+                    prompt_request(kind, session, prompt_id, payload).to_string(),
+                ))
+            }
+            settled @ ("approval.settled" | "clarify.settled") => {
+                let prompt_id = str_of(payload?, "prompt_id")?;
+                self.shared.prompts.settle(prompt_id);
+                match self.cards.take(prompt_id) {
+                    Some(Card::Up) => {
+                        let kind = match settled {
+                            "clarify.settled" => Kind::Clarify,
+                            _ => Kind::Approval,
+                        };
+                        Some(FromHermes::ToPhone(cancel(
+                            str_of(params, "session_id"),
+                            prompt_id,
+                            kind,
+                        )))
+                    }
+                    _ => Some(FromHermes::Dropped),
+                }
+            }
+            _ => None,
+        }
+    }
+
+    /// The bot a chat is in, from the answer to the call that opened or resumed it on this socket: the bot
+    /// the phone named on that call (none: the default bot), for each id the answer names the chat by.
+    fn learn_bots(&mut self, frame: &Value, asked: Option<&Asked>) {
+        let Some(result) = frame.get("result").filter(|result| result.is_object()) else {
+            return;
+        };
+        let Some(asked) = asked
+            .filter(|asked| matches!(asked.method.as_str(), "session.create" | "session.resume"))
+        else {
+            return;
+        };
+        for key in ["session_id", "stored_session_id"] {
+            if let Some(chat) = str_of(result, key) {
+                let chat = chat.to_owned();
+                self.note_bot(&chat, asked.profile.clone());
+            }
         }
     }
 
@@ -1133,12 +1691,26 @@ fn generation_in(frame: &Value) -> Option<i64> {
     .find_map(Value::as_i64)
 }
 
+/// One question a frame carries: its id, its chat, the generation it was asked at when the frame says, and
+/// which call answers it.
+struct Question {
+    id: String,
+    session: String,
+    generation: Option<i64>,
+    kind: Kind,
+}
+
 /// The questions a frame carries: the backend's own request (a string id, `approval` or `clarify`), the event
-/// it is relayed as on the canonical wire, or the open ones in a snapshot (`open_requests`, `prompts`). Each
-/// with the chat it belongs to and the generation it was asked at, when the frame says.
-fn questions_in(frame: &Value, session: &Option<String>) -> Vec<(String, String, Option<i64>)> {
-    fn note(value: &Value, session: &Option<String>, out: &mut Vec<(String, String, Option<i64>)>) {
-        let Some(question) = ["request_id", "prompt_id"]
+/// it is relayed as on the canonical wire, or the open ones in a snapshot (`open_requests`, `prompts`).
+fn questions_in(frame: &Value, session: &Option<String>) -> Vec<Question> {
+    fn note(
+        value: &Value,
+        session: &Option<String>,
+        generation: Option<i64>,
+        kind: Kind,
+        out: &mut Vec<Question>,
+    ) {
+        let Some(id) = ["request_id", "prompt_id"]
             .iter()
             .find_map(|key| str_of(value, key))
         else {
@@ -1150,30 +1722,62 @@ fn questions_in(frame: &Value, session: &Option<String>) -> Vec<(String, String,
         else {
             return;
         };
-        out.push((
-            question.to_owned(),
+        let kind = ["kind", "method"]
+            .iter()
+            .find_map(|key| str_of(value, key))
+            .map_or(kind, |said| match said {
+                "clarify" => Kind::Clarify,
+                "approval" => Kind::Approval,
+                _ => kind,
+            });
+        out.push(Question {
+            id: id.to_owned(),
             session,
-            value.get("execution_generation").and_then(Value::as_i64),
-        ));
+            generation: generation
+                .or_else(|| value.get("execution_generation").and_then(Value::as_i64)),
+            kind,
+        });
     }
     let mut out = Vec::new();
-    let is_a_question = matches!(frame.get("id"), Some(Value::String(_)))
-        && matches!(
-            frame.get("method").and_then(Value::as_str),
-            Some("approval" | "clarify")
-        );
-    if is_a_question {
-        note(frame.get("params").unwrap_or(frame), session, &mut out);
-    }
-    if matches!(
-        frame.pointer("/params/type").and_then(Value::as_str),
-        Some("approval.request" | "clarify.request")
+    // The backend's own request, answered by id.
+    let kind = match (
+        frame.get("method").and_then(Value::as_str),
+        frame.get("id").is_some_and(Value::is_string),
     ) {
+        (Some("approval"), true) => Some(Kind::Approval),
+        (Some("clarify"), true) => Some(Kind::Clarify),
+        _ => None,
+    };
+    if let Some(kind) = kind {
         note(
-            frame.pointer("/params/payload").unwrap_or(frame),
+            frame.get("params").unwrap_or(frame),
             session,
+            None,
+            kind,
             &mut out,
         );
+    }
+    let said = frame.pointer("/params/type").and_then(Value::as_str);
+    match said {
+        Some("approval.request" | "clarify.request") => {
+            // The generation the prompt was asked at: on the payload, else on the event.
+            let generation = frame
+                .pointer("/params/execution_generation")
+                .and_then(Value::as_i64);
+            let kind = if said == Some("clarify.request") {
+                Kind::Clarify
+            } else {
+                Kind::Approval
+            };
+            note(
+                frame.pointer("/params/payload").unwrap_or(frame),
+                session,
+                generation,
+                kind,
+                &mut out,
+            );
+        }
+        _ => {}
     }
     if let Some(result) = frame.get("result").filter(|result| result.is_object()) {
         let snapshot_session = str_of(result, "session_id")
@@ -1186,11 +1790,106 @@ fn questions_in(frame: &Value, session: &Option<String>) -> Vec<(String, String,
                 .into_iter()
                 .flatten()
             {
-                note(question, &snapshot_session, &mut out);
+                // A snapshot's entries say which they are (`method`, `kind`); an approval when they do not.
+                note(question, &snapshot_session, None, Kind::Approval, &mut out);
             }
         }
     }
     out
+}
+
+/// The request the phone knows for a prompt Hermes asked through an event: the shape the dashboard's relay
+/// makes for an old client (`OldPromptWire._request`), under an id of ours. One function: a resume's `prompts`
+/// list asks the same way (BL-03).
+fn prompt_request(kind: Kind, session: &str, prompt_id: &str, payload: &Value) -> Value {
+    let params = match kind {
+        Kind::Approval => {
+            let mut params = json!({"session_id": session, "request_id": prompt_id})
+                .as_object()
+                .expect("an object")
+                .clone();
+            for key in ["command", "description", "choices", "timeout_s", "edit"] {
+                if let Some(value) = payload.get(key) {
+                    params.insert(key.to_owned(), value.clone());
+                }
+            }
+            params
+        }
+        Kind::Clarify => json!({
+            "session_id": session,
+            "questions": [{
+                "qid": prompt_id,
+                "question": payload.get("question").and_then(Value::as_str).unwrap_or_default(),
+                "choices": payload.get("choices").filter(|choices| truthy(choices)),
+                "multi_select": payload.get("multi_select").is_some_and(truthy),
+            }],
+        })
+        .as_object()
+        .expect("an object")
+        .clone(),
+    };
+    json!({
+        "jsonrpc": "2.0",
+        "id": format!("{PROMPT_PREFIX}{prompt_id}"),
+        "method": kind.word(),
+        "params": params,
+    })
+}
+
+/// The withdrawal of one of our requests, as the gateway withdraws its own: `request.cancel` with the id the
+/// phone knows, the method it was asked by, and the event's chat.
+fn cancel(session: Option<&str>, prompt_id: &str, kind: Kind) -> String {
+    json!({
+        "jsonrpc": "2.0",
+        "method": "event",
+        "params": {
+            "type": "request.cancel",
+            "session_id": session,
+            "payload": {"id": format!("{PROMPT_PREFIX}{prompt_id}"), "method": kind.word(), "reason": "resolved"},
+        },
+    })
+    .to_string()
+}
+
+/// The parameters with only these keys kept.
+fn only(params: &Map<String, Value>, keys: [&str; 2]) -> Map<String, Value> {
+    params
+        .iter()
+        .filter(|(key, _)| keys.contains(&key.as_str()))
+        .map(|(key, value)| (key.clone(), value.clone()))
+        .collect()
+}
+
+/// Whether a JSON value counts as set, as Python reads it (`""`, `null`, `0`, `false`, `[]` and `{}` do not).
+fn truthy(value: &Value) -> bool {
+    match value {
+        Value::Null => false,
+        Value::Bool(set) => *set,
+        Value::Number(number) => number.as_f64().is_some_and(|number| number != 0.0),
+        Value::String(text) => !text.is_empty(),
+        Value::Array(items) => !items.is_empty(),
+        Value::Object(map) => !map.is_empty(),
+    }
+}
+
+/// A clarify answer as the gateway takes it: a skip (null) is the empty answer; anything not a string is sent
+/// as its JSON.
+fn text_of(value: Option<&Value>) -> String {
+    match value {
+        None | Some(Value::Null) => String::new(),
+        Some(Value::String(text)) => text.clone(),
+        Some(other) => other.to_string(),
+    }
+}
+
+/// An answer from the phone to a question this server no longer knows (settled, or never seen here): nothing
+/// is sent. Said once, by the kind of frame alone: never the question, the answer, or the chat.
+fn unknown(frame: &str) -> Verdict {
+    tracing::warn!(
+        frame,
+        "an answer from the phone named a question that is not open here; nothing was sent"
+    );
+    Verdict::Drop
 }
 
 /// For a chat Karga opened, the word the app and the observer read a chat by. True when it was not there yet.
@@ -1283,6 +1982,15 @@ mod tests {
         }
     }
 
+    /// The frame the phone gets for one from Hermes; a frame that is dropped or answered back to Hermes
+    /// is not what these tests look for.
+    fn to_phone(wire: &mut Wire, text: String) -> String {
+        match wire.on_hermes_frame(text) {
+            FromHermes::ToPhone(text) => text,
+            other => panic!("expected a frame for the phone, got {other:?}"),
+        }
+    }
+
     fn event(kind: &str, payload: Value) -> String {
         json!({"jsonrpc":"2.0","method":"event","params":{"type":kind,"session_id":CHAT,"payload":payload}}).to_string()
     }
@@ -1301,7 +2009,7 @@ mod tests {
             r#"{"jsonrpc":"2.0","id":1,"method":"session.create","params":{"source":"karga"}}"#
                 .to_owned();
         assert_eq!(wire.on_phone_frame(create.clone()), Verdict::Forward);
-        assert_eq!(wire.on_hermes_frame(READY_LEGACY.to_owned()), READY_LEGACY);
+        assert_eq!(to_phone(&mut wire, READY_LEGACY.to_owned()), READY_LEGACY);
         assert_eq!(wire.dialect(), Some(Dialect::Legacy));
         assert_eq!(wire.on_phone_frame(create), Verdict::Forward);
         let stop = json!({"jsonrpc":"2.0","id":3,"method":"session.interrupt","params":{"session_id":CHAT}});
@@ -1309,7 +2017,7 @@ mod tests {
         // And upstream frames are not read at all: the same string comes back.
         let list =
             json!({"jsonrpc":"2.0","id":4,"result":{"sessions":[{"id":CHAT,"source":"local"}]}});
-        assert_eq!(wire.on_hermes_frame(list.to_string()), list.to_string());
+        assert_eq!(to_phone(&mut wire, list.to_string()), list.to_string());
     }
 
     #[test]
@@ -1320,7 +2028,7 @@ mod tests {
         wire.on_hermes_frame(other);
         assert_eq!(wire.dialect(), None);
         assert_eq!(
-            wire.on_hermes_frame(READY_CANONICAL.to_owned()),
+            to_phone(&mut wire, READY_CANONICAL.to_owned()),
             READY_CANONICAL
         );
         assert_eq!(wire.dialect(), Some(Dialect::Canonical));
@@ -1359,7 +2067,7 @@ mod tests {
         );
         // The shape of a real answer, with made-up values: a null title, a null that may be one.
         let reply = json!({"jsonrpc":"2.0","id":7,"result":{"session_id":CHAT,"stored_session_id":STORED,"message_count":0,"messages":[],"running":false,"info":{"title":null,"model":"m","provider":"p","project":null}}});
-        let out: Value = serde_json::from_str(&wire.on_hermes_frame(reply.to_string())).unwrap();
+        let out: Value = serde_json::from_str(&to_phone(&mut wire, reply.to_string())).unwrap();
         assert_eq!(out["result"]["info"]["title"], "");
         assert_eq!(out["result"]["info"]["project"], Value::Null);
         assert_eq!(out["result"]["info"]["model"], "m");
@@ -1376,12 +2084,12 @@ mod tests {
         let reply =
             json!({"jsonrpc":"2.0","id":1,"result":{"session_id":CHAT,"info":{"title":"Notes"}}})
                 .to_string();
-        assert_eq!(wire.on_hermes_frame(reply.clone()), reply);
+        assert_eq!(to_phone(&mut wire, reply.clone()), reply);
         wire.on_phone_frame(
             json!({"jsonrpc":"2.0","id":2,"method":"session.list","params":{"include_hidden":true}}).to_string(),
         );
         let other = json!({"jsonrpc":"2.0","id":2,"result":{"sessions":[{"id":CHAT,"title":null}],"info":{"title":null}}}).to_string();
-        assert_eq!(wire.on_hermes_frame(other.clone()), other);
+        assert_eq!(to_phone(&mut wire, other.clone()), other);
     }
 
     /// A fresh directory under the system temp dir, removed when it goes out of scope.
@@ -1406,9 +2114,8 @@ mod tests {
             "prompt.submit",
             json!({"session_id": CHAT, "text": "hi"}),
         );
-        let out: Value = serde_json::from_str(&wire.on_hermes_frame(
-            json!({"jsonrpc":"2.0","id":8,"result":{"admission_id":"a1","status":"queued","outcome":null,"execution_generation":null,"sequence":3}}).to_string(),
-        )).unwrap();
+        let admitted = json!({"jsonrpc":"2.0","id":8,"result":{"admission_id":"a1","status":"queued","outcome":null,"execution_generation":null,"sequence":3}}).to_string();
+        let out: Value = serde_json::from_str(&to_phone(&mut wire, admitted)).unwrap();
         assert_eq!(out["result"]["status"], "streaming");
         // Everything else in the answer is as it came.
         assert_eq!(out["result"]["admission_id"], "a1");
@@ -1433,31 +2140,37 @@ mod tests {
             json!({"jsonrpc":"2.0","id":1,"result":{"session_id":CHAT,"running":true}}).to_string(),
         );
         submit(&mut wire, 2, CHAT);
-        assert_eq!(wire.on_hermes_frame(queued(2)), queued(2));
+        assert_eq!(to_phone(&mut wire, queued(2)), queued(2));
         // A chat nothing was heard of: not guessed.
         submit(&mut wire, 3, STORED);
-        assert_eq!(wire.on_hermes_frame(queued(3)), queued(3));
+        assert_eq!(to_phone(&mut wire, queued(3)), queued(3));
         // The turn ends, and Hermes says so of the chat: the next prompt starts the next turn.
-        wire.on_hermes_frame(event(
-            "session.info",
-            json!({"stored_session_id": CHAT, "running": false}),
-        ));
+        to_phone(
+            &mut wire,
+            event(
+                "session.info",
+                json!({"stored_session_id": CHAT, "running": false}),
+            ),
+        );
         submit(&mut wire, 4, CHAT);
-        let out: Value = serde_json::from_str(&wire.on_hermes_frame(queued(4))).unwrap();
+        let out: Value = serde_json::from_str(&to_phone(&mut wire, queued(4))).unwrap();
         assert_eq!(out["result"]["status"], "streaming");
         // A verdict about another chat is not this chat's; a `session.info` without one says nothing.
-        wire.on_hermes_frame(event(
-            "session.info",
-            json!({"stored_session_id": STORED, "running": true}),
-        ));
+        to_phone(
+            &mut wire,
+            event(
+                "session.info",
+                json!({"stored_session_id": STORED, "running": true}),
+            ),
+        );
         wire.on_hermes_frame(event("session.info", json!({"stored_session_id": CHAT})));
         submit(&mut wire, 5, CHAT);
-        let out: Value = serde_json::from_str(&wire.on_hermes_frame(queued(5))).unwrap();
+        let out: Value = serde_json::from_str(&to_phone(&mut wire, queued(5))).unwrap();
         assert_eq!(out["result"]["status"], "streaming");
         // A claim that began before its answer went out: a word the apps cannot read.
         submit(&mut wire, 6, STORED);
         let started = json!({"jsonrpc":"2.0","id":6,"result":{"status":"started"}}).to_string();
-        let out: Value = serde_json::from_str(&wire.on_hermes_frame(started)).unwrap();
+        let out: Value = serde_json::from_str(&to_phone(&mut wire, started)).unwrap();
         assert_eq!(out["result"]["status"], "streaming");
     }
 
@@ -1497,7 +2210,7 @@ mod tests {
         );
         let created = json!({"jsonrpc":"2.0","id":7,"result":{"session_id":CHAT,"stored_session_id":STORED,"execution_generation":1,"running":false,"prompts":[]}});
         assert_eq!(
-            wire.on_hermes_frame(created.to_string()),
+            to_phone(&mut wire, created.to_string()),
             created.to_string(),
             "the answer itself is not touched"
         );
@@ -1507,11 +2220,11 @@ mod tests {
         assert!(again.contains(CHAT));
         // And where the app reads the word, it is Karga's again.
         let list = json!({"jsonrpc":"2.0","id":8,"result":{"scope":"live","sessions":[{"id":CHAT,"source":"local","title":"t"},{"id":"local-other","source":"cli"}]}});
-        let out: Value = serde_json::from_str(&wire.on_hermes_frame(list.to_string())).unwrap();
+        let out: Value = serde_json::from_str(&to_phone(&mut wire, list.to_string())).unwrap();
         assert_eq!(out["result"]["sessions"][0]["source"], "karga");
         assert_eq!(out["result"]["sessions"][1]["source"], "cli");
         let resumed = json!({"jsonrpc":"2.0","id":9,"result":{"session_id":CHAT,"source":"local","execution_generation":2}});
-        let out: Value = serde_json::from_str(&wire.on_hermes_frame(resumed.to_string())).unwrap();
+        let out: Value = serde_json::from_str(&to_phone(&mut wire, resumed.to_string())).unwrap();
         assert_eq!(out["result"]["source"], "karga");
     }
 
@@ -1554,17 +2267,17 @@ mod tests {
         let mut wire = canonical();
         resumed(&mut wire, 7);
         assert_eq!(
-            wire.on_hermes_frame(event(
-                "session.control.update",
-                json!({"execution_generation": 9})
-            )),
+            to_phone(
+                &mut wire,
+                event("session.control.update", json!({"execution_generation": 9}))
+            ),
             event("session.control.update", json!({"execution_generation": 9}))
         );
         assert_eq!(
-            wire.on_hermes_frame(event(
-                "session.control.update",
-                json!({"execution_generation": 8})
-            )),
+            to_phone(
+                &mut wire,
+                event("session.control.update", json!({"execution_generation": 8}))
+            ),
             event("session.control.update", json!({"execution_generation": 8}))
         );
         let out = rewritten(wire.on_phone_frame(json!({"jsonrpc":"2.0","id":3,"method":"session.interrupt","params":{"session_id":CHAT}}).to_string()));
@@ -1586,7 +2299,7 @@ mod tests {
         );
         let refusal = json!({"jsonrpc":"2.0","id":3,"error":{"code":4001,"message":"stale_generation","data":{"reason":"stale_generation","execution_generation":5}}});
         assert_eq!(
-            wire.on_hermes_frame(refusal.to_string()),
+            to_phone(&mut wire, refusal.to_string()),
             refusal.to_string(),
             "the refusal reaches the phone as it is"
         );
@@ -1601,7 +2314,7 @@ mod tests {
         // The question, as the backend asks it on its own socket.
         let question = json!({"jsonrpc":"2.0","id":"srq-000000000000000000000000","method":"approval","params":{"session_id":CHAT,"request_id":"srq-000000000000000000000000","command":"rm -rf /tmp/x","choices":["once","session","always","deny"]}});
         assert_eq!(
-            wire.on_hermes_frame(question.to_string()),
+            to_phone(&mut wire, question.to_string()),
             question.to_string()
         );
         let out = rewritten(wire.on_phone_frame(json!({"jsonrpc":"2.0","id":9,"method":"approval.respond","params":{"session_id":CHAT,"request_id":"srq-000000000000000000000000","choice":"once"}}).to_string()));
@@ -1617,7 +2330,7 @@ mod tests {
         );
         // The answer, with what the app counts.
         let reply = json!({"jsonrpc":"2.0","id":10,"result":{"status":"resolved","prompt_id":"srq-000000000000000000000000"}});
-        let out: Value = serde_json::from_str(&wire.on_hermes_frame(reply.to_string())).unwrap();
+        let out: Value = serde_json::from_str(&to_phone(&mut wire, reply.to_string())).unwrap();
         assert_eq!(out["result"]["resolved"], 1);
         assert_eq!(out["result"]["status"], "resolved");
         assert_eq!(
@@ -1632,7 +2345,7 @@ mod tests {
             "the question is still known here (nothing retired it on this socket): translated"
         );
         let reply = json!({"jsonrpc":"2.0","id":11,"result":{"status":"already_resolved","prompt_id":"srq-000000000000000000000000"}});
-        let out: Value = serde_json::from_str(&wire.on_hermes_frame(reply.to_string())).unwrap();
+        let out: Value = serde_json::from_str(&to_phone(&mut wire, reply.to_string())).unwrap();
         assert_eq!(out["result"]["resolved"], 0);
     }
 
@@ -1646,20 +2359,23 @@ mod tests {
         let question = json!({"jsonrpc":"2.0","id":"srq-000000000000000000000000","method":"approval","params":{"session_id":CHAT,"request_id":"srq-000000000000000000000000","command":"rm -rf /tmp/x","choices":["once","session","always","deny"]}});
         wire.on_hermes_frame(question.to_string());
         let four = json!({"session_id": CHAT, "execution_generation": 7, "prompt_id": "srq-000000000000000000000000", "choice": "once"});
+        // Without a profile: the four keys, as before the phone ever named the chat's bot.
+        let out = rewritten(wire.on_phone_frame(json!({"jsonrpc":"2.0","id":9,"method":"approval.respond","params":{"session_id":CHAT,"request_id":"srq-000000000000000000000000","choice":"once"}}).to_string()));
+        assert_eq!(out["params"], four);
+        // A null, an empty or a non-string one names no bot: Hermes would refuse the leftover key it did not strip.
+        for naming in [Value::Null, json!(""), json!(3)] {
+            let out = rewritten(wire.on_phone_frame(json!({"jsonrpc":"2.0","id":10,"method":"approval.respond","params":{"session_id":CHAT,"request_id":"srq-000000000000000000000000","choice":"once","profile":naming}}).to_string()));
+            assert_eq!(out["params"], four, "profile: {naming}");
+        }
         // With `profile: "ops"`: kept, next to the four keys and nothing else (the app's `all` is still dropped).
-        let out = rewritten(wire.on_phone_frame(json!({"jsonrpc":"2.0","id":9,"method":"approval.respond","params":{"session_id":CHAT,"request_id":"srq-000000000000000000000000","choice":"once","profile":"ops","all":true}}).to_string()));
+        let out = rewritten(wire.on_phone_frame(json!({"jsonrpc":"2.0","id":11,"method":"approval.respond","params":{"session_id":CHAT,"request_id":"srq-000000000000000000000000","choice":"once","profile":"ops","all":true}}).to_string()));
         assert_eq!(
             out["params"],
             json!({"session_id": CHAT, "execution_generation": 7, "prompt_id": "srq-000000000000000000000000", "choice": "once", "profile": "ops"})
         );
-        // Without a profile: the four keys, as today.
-        let out = rewritten(wire.on_phone_frame(json!({"jsonrpc":"2.0","id":10,"method":"approval.respond","params":{"session_id":CHAT,"request_id":"srq-000000000000000000000000","choice":"once"}}).to_string()));
-        assert_eq!(out["params"], four);
-        // A null, an empty or a non-string one names no bot: Hermes would refuse the leftover key it did not strip.
-        for naming in [Value::Null, json!(""), json!(3)] {
-            let out = rewritten(wire.on_phone_frame(json!({"jsonrpc":"2.0","id":11,"method":"approval.respond","params":{"session_id":CHAT,"request_id":"srq-000000000000000000000000","choice":"once","profile":naming}}).to_string()));
-            assert_eq!(out["params"], four, "profile: {naming}");
-        }
+        // And from then on the chat is the phone's word: an answer that names no bot names the one it named.
+        let out = rewritten(wire.on_phone_frame(json!({"jsonrpc":"2.0","id":12,"method":"approval.respond","params":{"session_id":CHAT,"request_id":"srq-000000000000000000000000","choice":"deny"}}).to_string()));
+        assert_eq!(out["params"]["profile"], "ops");
     }
 
     /// The other rewrites of `on_phone_frame` edit the params in place, so the bot the phone named stays.
@@ -1742,7 +2458,7 @@ mod tests {
         // The phone's own picker asked; that answer passes through and is kept.
         let options = json!({"jsonrpc":"2.0","id":6,"result":{"model":"example-model","provider":"example-provider","providers":["example-provider"]}});
         assert_eq!(
-            wire.on_hermes_frame(options.to_string()),
+            to_phone(&mut wire, options.to_string()),
             options.to_string()
         );
         let out = answered(&wire.on_phone_frame(ask.to_string()));
@@ -1799,7 +2515,7 @@ mod tests {
         // Before `gateway.ready` nothing else is translated; this is.
         let mut wire = Wire::new(Shared::in_memory_with(roster.clone()));
         assert_eq!(wire.on_phone_frame(ask.clone()), Verdict::Forward);
-        let narrowed = wire.on_hermes_frame(answer(9));
+        let narrowed = to_phone(&mut wire, answer(9));
         assert_eq!(
             names(&narrowed),
             ["default", "ops"],
@@ -1826,7 +2542,7 @@ mod tests {
         // An answer to a list this socket never asked is Hermes' own, word for word.
         let unasked = json!({"jsonrpc":"2.0","id":10,"result":{"profiles":[row("maintainer")]}});
         assert_eq!(
-            wire.on_hermes_frame(unasked.to_string()),
+            to_phone(&mut wire, unasked.to_string()),
             unasked.to_string()
         );
         // On the legacy wire, and on the canonical one.
@@ -1835,7 +2551,7 @@ mod tests {
             wire.on_hermes_frame(ready.to_owned());
             assert_eq!(wire.on_phone_frame(ask.clone()), Verdict::Forward);
             assert_eq!(
-                names(&wire.on_hermes_frame(answer(9))),
+                names(&to_phone(&mut wire, answer(9))),
                 ["default", "ops"],
                 "{ready:.40}"
             );
@@ -1851,7 +2567,7 @@ mod tests {
         wire.on_hermes_frame(READY_CANONICAL.to_owned());
         let options = json!({"jsonrpc":"2.0","id":6,"result":{"model":"example-model","provider":"example-provider","providers":["example-provider"]}});
         assert_eq!(
-            wire.on_hermes_frame(options.to_string()),
+            to_phone(&mut wire, options.to_string()),
             options.to_string()
         );
         for naming in [None, Some(""), Some("karga")] {
@@ -1879,10 +2595,10 @@ mod tests {
     fn a_reply_or_a_question_is_read_and_a_delta_is_not() {
         let mut wire = canonical();
         let delta = r#"  {"jsonrpc":"2.0","method":"event","params":{"type":"message.delta","session_id":"local-x","seq":12,"payload":{"text":"hello","turn_id":"t1"}}}"#.to_owned();
-        assert_eq!(wire.on_hermes_frame(delta.clone()), delta);
+        assert_eq!(to_phone(&mut wire, delta.clone()), delta);
         // Not JSON, or not an object: as it came.
-        assert_eq!(wire.on_hermes_frame("not json".to_owned()), "not json");
-        assert_eq!(wire.on_hermes_frame("[1,2]".to_owned()), "[1,2]");
+        assert_eq!(to_phone(&mut wire, "not json".to_owned()), "not json");
+        assert_eq!(to_phone(&mut wire, "[1,2]".to_owned()), "[1,2]");
         assert_eq!(wire.on_phone_frame("not json".to_owned()), Verdict::Forward);
         assert_eq!(wire.on_phone_frame("[1,2]".to_owned()), Verdict::Forward);
         // An answer to a question (a response frame) has no method: nothing to translate, either way.
@@ -1890,7 +2606,7 @@ mod tests {
             r#"{"jsonrpc":"2.0","id":"srq-000000000000000000000000","result":{"choice":"once"}}"#
                 .to_owned();
         assert_eq!(wire.on_phone_frame(answer_frame.clone()), Verdict::Forward);
-        assert_eq!(wire.on_hermes_frame(answer_frame.clone()), answer_frame);
+        assert_eq!(to_phone(&mut wire, answer_frame.clone()), answer_frame);
     }
 
     /// A sink that keeps what it was given.
@@ -1941,7 +2657,7 @@ mod tests {
             .to_string()
     }
 
-    /// Hermes 1.0.0's answers to the check, in the order the calls are made (ids 2 to 7), with an event
+    /// Hermes 1.0.0's answers to the check, in the order the calls are made (ids 2 to 8), with an event
     /// in between for good measure.
     fn canonical_answers() -> Vec<String> {
         vec![
@@ -1956,6 +2672,7 @@ mod tests {
             refusal(5, 4001, "permission_denied"),
             refusal(6, 4001, "not_found"),
             refusal(7, 4001, "not_found"),
+            refusal(8, 4001, "not_found"),
         ]
     }
 
@@ -1990,7 +2707,7 @@ mod tests {
                 ),
             }
         );
-        // Six calls, each for a chat that does not exist; the approval answer has exactly the four keys.
+        // Seven calls, each for a chat that does not exist; the two answers have exactly the four keys.
         let asked: Vec<Value> = sent
             .0
             .lock()
@@ -2010,17 +2727,29 @@ mod tests {
                 "session.resume",
                 "prompt.submit",
                 "session.interrupt",
-                "approval.respond"
+                "approval.respond",
+                "clarify.respond"
             ]
         );
         assert_eq!(
             asked[5]["params"],
             json!({"session_id": NO_CHAT, "execution_generation": 0, "prompt_id": NO_CHAT, "choice": "once"})
         );
+        assert_eq!(
+            asked[6]["params"],
+            json!({"session_id": NO_CHAT, "execution_generation": 0, "prompt_id": NO_CHAT, "answer": ""})
+        );
         assert!(asked[2..]
             .iter()
             .all(|frame| frame["params"]["session_id"] == NO_CHAT));
         assert_eq!(asked[3]["params"]["text"], "");
+        assert!(
+            asked[3]["params"]["submission_id"]
+                .as_str()
+                .is_some_and(|id| id.len() == 36),
+            "the probe's prompt carries a submission id, as every prompt of ours does: {}",
+            asked[3]["params"]
+        );
     }
 
     #[tokio::test(start_paused = true)]
@@ -2072,10 +2801,22 @@ mod tests {
         assert_eq!(learned.verdict(), "drifted");
         assert_eq!(
             sent.0.lock().unwrap().len(),
-            6,
+            7,
             "the check goes on after a drift"
         );
         assert_eq!(learned.report().wire, "canonical");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_refused_clarify_answer_in_its_four_key_shape_is_drifted_not_broken() {
+        // The shape is understood (`not_found` would be the missing chat); another word is worth a look only.
+        let mut frames = canonical_answers();
+        frames[8] = refusal(8, 4001, "invalid_params");
+        let learned = probe((gateway(frames), Collect::default())).await.unwrap();
+        assert_eq!(
+            learned.conformance,
+            Conformance::Drifted("clarify.respond: invalid_params (recorded: not_found)".into())
+        );
     }
 
     #[tokio::test(start_paused = true)]
@@ -2207,6 +2948,965 @@ mod tests {
             shared.models.get(),
             Some(json!({"model":"m","provider":"p","providers":["p"]})),
             "a later probe without a model keeps the last one"
+        );
+    }
+
+    // ── BL-02: the current prompt wire, so a question in any bot can be answered ───────────────
+
+    /// A server with `default` and `ops`, on the canonical wire, where the phone opened a chat in `ops`.
+    fn two_bots() -> Wire {
+        let roster = crate::bots::Roster::new("default");
+        roster.learn(&[("ops".to_owned(), true)]);
+        let mut wire = Wire::new(Shared::in_memory_with(roster));
+        wire.on_hermes_frame(READY_CANONICAL.to_owned());
+        wire
+    }
+
+    /// A chat the phone opened in `ops`, at generation 4: the request, and Hermes' answer.
+    fn opened_in_ops(wire: &mut Wire) {
+        wire.on_phone_frame(
+            json!({"jsonrpc":"2.0","id":7,"method":"session.create","params":{"source":"karga","profile":"ops"}})
+                .to_string(),
+        );
+        wire.on_hermes_frame(
+            json!({"jsonrpc":"2.0","id":7,"result":{"session_id":CHAT,"stored_session_id":STORED,"execution_generation":4,"running":true,"info":{"title":null}}})
+                .to_string(),
+        );
+    }
+
+    /// A question in a chat of `ops` comes to the phone as the request it knows, not as the event.
+    #[test]
+    fn a_question_in_another_bot_reaches_the_phone_as_its_request() {
+        let mut wire = two_bots();
+        opened_in_ops(&mut wire);
+        let asked = event(
+            "clarify.request",
+            json!({"kind":"clarify","prompt_id":"pr-1","execution_generation":4,"question":"Which?","choices":["a","b"],"multi_select":false}),
+        );
+        let out: Value = serde_json::from_str(&to_phone(&mut wire, asked)).unwrap();
+        assert_eq!(
+            out,
+            json!({"jsonrpc":"2.0","id":"karga-prompt-pr-1","method":"clarify","params":{"session_id":CHAT,"questions":[{"qid":"pr-1","question":"Which?","choices":["a","b"],"multi_select":false}]}}),
+            "the phone gets the request, not the event"
+        );
+    }
+
+    /// The phone's answer to that request goes to Hermes as the respond call, naming the bot the chat is in.
+    #[test]
+    fn an_answer_to_that_request_is_answered_in_the_bots_own_bot() {
+        let mut wire = two_bots();
+        opened_in_ops(&mut wire);
+        to_phone(
+            &mut wire,
+            event(
+                "clarify.request",
+                json!({"kind":"clarify","prompt_id":"pr-1","execution_generation":4,"question":"Which?","choices":["a","b"],"multi_select":false}),
+            ),
+        );
+        let out = rewritten(
+            wire.on_phone_frame(
+                json!({"jsonrpc":"2.0","id":"karga-prompt-pr-1","result":{"answers":{"pr-1":"a"}}})
+                    .to_string(),
+            ),
+        );
+        assert_eq!(out["method"], "clarify.respond");
+        assert_eq!(
+            out["params"],
+            json!({"session_id":CHAT,"execution_generation":4,"prompt_id":"pr-1","answer":"a","profile":"ops"})
+        );
+    }
+
+    /// A prompt the phone sends without a submission id gets one of karga-core's: the dashboard's relay
+    /// repairs a frame without it, and takes the socket for an old client from then on.
+    #[test]
+    fn a_prompt_without_a_submission_id_gets_one() {
+        let mut wire = canonical();
+        let out = rewritten(wire.on_phone_frame(
+            json!({"jsonrpc":"2.0","id":8,"method":"prompt.submit","params":{"session_id":CHAT,"text":"hi"}})
+                .to_string(),
+        ));
+        assert!(
+            out["params"]["submission_id"]
+                .as_str()
+                .is_some_and(|id| id.len() == 36),
+            "{}",
+            out["params"]
+        );
+        // One the phone sent, or an `input_id`, is left alone.
+        for kept in [json!({"submission_id": "mine"}), json!({"input_id": "i1"})] {
+            let mut params = json!({"session_id": CHAT, "text": "hi"});
+            for (key, value) in kept.as_object().unwrap() {
+                params[key] = value.clone();
+            }
+            assert_eq!(
+                wire.on_phone_frame(
+                    json!({"jsonrpc":"2.0","id":8,"method":"prompt.submit","params":params})
+                        .to_string()
+                ),
+                Verdict::Forward,
+                "{kept}"
+            );
+        }
+    }
+
+    /// Hermes asks a `kind` of question `id` at generation 4 in CHAT: the request the phone got for it.
+    fn ask(wire: &mut Wire, kind: &str, id: &str) -> Value {
+        let payload = match kind {
+            "clarify" => {
+                json!({"kind":"clarify","prompt_id":id,"execution_generation":4,"question":"Which?","choices":["a","b"],"multi_select":false})
+            }
+            _ => {
+                json!({"kind":"approval","prompt_id":id,"execution_generation":4,"command":"ls","choices":["once","deny"]})
+            }
+        };
+        serde_json::from_str(&to_phone(wire, event(&format!("{kind}.request"), payload))).unwrap()
+    }
+
+    /// The phone's response frame to a request of ours.
+    fn response(id: &str, result: Value) -> String {
+        json!({"jsonrpc": "2.0", "id": id, "result": result}).to_string()
+    }
+
+    fn settled(kind: &str, id: &str) -> String {
+        event(
+            &format!("{kind}.settled"),
+            json!({"prompt_id": id, "execution_generation": 4}),
+        )
+    }
+
+    /// An approval comes as the approval request the relay makes, with the fields it copies; the answer is
+    /// the gateway's `approval.respond`, and no choice or an empty one is a refusal.
+    #[test]
+    fn an_approval_reaches_the_phone_as_its_request_and_is_answered_in_the_authoritys_shape() {
+        let mut wire = canonical();
+        let out = ask(&mut wire, "approval", "pr-1");
+        assert_eq!(
+            out,
+            json!({"jsonrpc":"2.0","id":"karga-prompt-pr-1","method":"approval","params":{"session_id":CHAT,"request_id":"pr-1","command":"ls","choices":["once","deny"]}})
+        );
+        // The fields the relay copies, and only those: nothing else of the payload.
+        wire.on_hermes_frame(event(
+            "approval.request",
+            json!({"kind":"approval","prompt_id":"pr-9","execution_generation":4,"command":"rm -rf /tmp/x","description":"clean up","choices":["once","deny"],"timeout_s":120,"edit":{"enabled":true},"created_at":1,"deadline_at":2}),
+        ));
+        assert_eq!(
+            wire.shared.prompts.get("pr-9").map(|prompt| prompt.kind),
+            Some(Kind::Approval)
+        );
+        for (id, choice) in [
+            ("pr-1", json!("once")),
+            ("pr-2", json!("")),
+            ("pr-3", Value::Null),
+        ] {
+            if id != "pr-1" {
+                ask(&mut wire, "approval", id);
+            }
+            let mut result = json!({});
+            if !choice.is_null() {
+                result["choice"] = choice;
+            }
+            let out = rewritten(
+                wire.on_phone_frame(response(&format!("karga-prompt-{id}"), result).to_string()),
+            );
+            assert_eq!(out["method"], "approval.respond", "{id}");
+            assert!(
+                out["id"]
+                    .as_str()
+                    .is_some_and(|id| id.starts_with("karga-answer-")),
+                "{}",
+                out["id"]
+            );
+            assert_eq!(
+                out["params"],
+                json!({"session_id":CHAT,"execution_generation":4,"prompt_id":id,"choice":if id == "pr-1" { "once" } else { "deny" }}),
+                "{id}"
+            );
+        }
+    }
+
+    /// A clarify with no choices, a null question or a multi-select: the request's params as the relay builds
+    /// them.
+    #[test]
+    fn a_clarify_request_carries_the_questions_fields_and_nothing_else() {
+        let mut wire = canonical();
+        let out = ask(&mut wire, "clarify", "pr-1");
+        assert_eq!(
+            out,
+            json!({"jsonrpc":"2.0","id":"karga-prompt-pr-1","method":"clarify","params":{"session_id":CHAT,"questions":[{"qid":"pr-1","question":"Which?","choices":["a","b"],"multi_select":false}]}})
+        );
+        assert_eq!(
+            wire.shared.prompts.get("pr-1"),
+            Some(OpenPrompt {
+                session: CHAT.to_owned(),
+                generation: 4,
+                kind: Kind::Clarify,
+                bot: None,
+            }),
+            "the ledger keeps the chat, the generation and the kind, and no question"
+        );
+        let out: Value = serde_json::from_str(&to_phone(
+            &mut wire,
+            event(
+                "clarify.request",
+                json!({"kind":"clarify","prompt_id":"pr-2","execution_generation":4,"question":null,"choices":[],"multi_select":true,"timeout_s":30}),
+            ),
+        ))
+        .unwrap();
+        assert_eq!(
+            out["params"],
+            json!({"session_id":CHAT,"questions":[{"qid":"pr-2","question":"","choices":null,"multi_select":true}]})
+        );
+    }
+
+    /// A skip is the empty answer: a null, a missing key, and no `answers` at all.
+    #[test]
+    fn a_clarify_answer_that_skips_is_the_empty_answer() {
+        let mut wire = canonical();
+        for (at, result) in [
+            ("pr-1", json!({"answers": {"pr-1": null}})),
+            ("pr-2", json!({"answers": {}})),
+            ("pr-3", json!({"answers": null})),
+        ] {
+            ask(&mut wire, "clarify", at);
+            let out = rewritten(
+                wire.on_phone_frame(response(&format!("karga-prompt-{at}"), result).to_string()),
+            );
+            assert_eq!(out["method"], "clarify.respond");
+            assert_eq!(
+                out["params"],
+                json!({"session_id":CHAT,"execution_generation":4,"prompt_id":at,"answer":""}),
+                "{at}"
+            );
+        }
+    }
+
+    /// A decline is an error response: nothing goes up, and the prompt stays open for others (its settling
+    /// takes the card down).
+    #[test]
+    fn a_declined_question_sends_nothing_and_its_card_is_taken_down_by_the_settling() {
+        let mut wire = canonical();
+        ask(&mut wire, "clarify", "pr-1");
+        assert_eq!(
+            wire.on_phone_frame(
+                json!({"jsonrpc":"2.0","id":"karga-prompt-pr-1","error":{"code":-32601,"message":"no handler"}}).to_string()
+            ),
+            Verdict::Drop
+        );
+        // A result that is not an object is nothing to send either.
+        assert_eq!(
+            wire.on_phone_frame(response("karga-prompt-pr-1", json!("yes")).to_string()),
+            Verdict::Drop
+        );
+        assert!(wire.shared.prompts.get("pr-1").is_some(), "still open");
+        let out: Value =
+            serde_json::from_str(&to_phone(&mut wire, settled("clarify", "pr-1"))).unwrap();
+        assert_eq!(
+            out,
+            json!({"jsonrpc":"2.0","method":"event","params":{"type":"request.cancel","session_id":CHAT,"payload":{"id":"karga-prompt-pr-1","method":"clarify","reason":"resolved"}}})
+        );
+        assert!(wire.shared.prompts.get("pr-1").is_none(), "and gone");
+    }
+
+    /// A settled prompt takes down a card the phone has not answered; one it answered is the app's to take
+    /// down, and the phone hears nothing. An answer after the settling sends nothing, and panics not.
+    #[test]
+    fn a_settled_prompt_cancels_a_card_that_is_up_and_says_nothing_of_one_this_phone_answered() {
+        let mut wire = canonical();
+        ask(&mut wire, "clarify", "pr-1");
+        assert_eq!(
+            wire.on_hermes_frame(settled("clarify", "pr-1")),
+            FromHermes::ToPhone(json!({"jsonrpc":"2.0","method":"event","params":{"type":"request.cancel","session_id":CHAT,"payload":{"id":"karga-prompt-pr-1","method":"clarify","reason":"resolved"}}}).to_string())
+        );
+        // A settling of a prompt never asked here, or of one already settled: nothing.
+        assert_eq!(
+            wire.on_hermes_frame(settled("clarify", "pr-1")),
+            FromHermes::Dropped
+        );
+        assert_eq!(
+            wire.on_hermes_frame(settled("approval", "srq-never")),
+            FromHermes::Dropped
+        );
+        // Answered here: the app takes its card down itself.
+        ask(&mut wire, "clarify", "pr-2");
+        rewritten(wire.on_phone_frame(
+            response("karga-prompt-pr-2", json!({"answers": {"pr-2": "a"}})).to_string(),
+        ));
+        assert_eq!(
+            wire.on_hermes_frame(settled("clarify", "pr-2")),
+            FromHermes::Dropped
+        );
+        // The answer that follows the settling: nothing is sent, and nothing panics.
+        assert_eq!(
+            wire.on_phone_frame(
+                response("karga-prompt-pr-2", json!({"answers": {"pr-2": "a"}})).to_string()
+            ),
+            Verdict::Drop
+        );
+    }
+
+    /// An approval the phone answers the app's way, `approval.respond`, counts as answered here: the settled
+    /// event sends no cancel, and the reply keeps the count the app reads.
+    #[test]
+    fn an_approval_answered_with_approval_respond_needs_no_cancel() {
+        let mut wire = canonical();
+        ask(&mut wire, "approval", "pr-1");
+        let out = rewritten(wire.on_phone_frame(
+            json!({"jsonrpc":"2.0","id":9,"method":"approval.respond","params":{"request_id":"pr-1","choice":"once"}}).to_string(),
+        ));
+        assert_eq!(
+            out["params"],
+            json!({"session_id":CHAT,"execution_generation":4,"prompt_id":"pr-1","choice":"once"})
+        );
+        assert_eq!(
+            wire.on_hermes_frame(settled("approval", "pr-1")),
+            FromHermes::Dropped,
+            "the app takes the card down on the reply"
+        );
+        let out: Value = serde_json::from_str(&to_phone(
+            &mut wire,
+            json!({"jsonrpc":"2.0","id":9,"result":{"status":"resolved","prompt_id":"pr-1"}})
+                .to_string(),
+        ))
+        .unwrap();
+        assert_eq!(out["result"]["resolved"], 1);
+    }
+
+    /// Two chats at the same generation, one in `ops` and one in the default bot: each answer names its own
+    /// bot, and the default bot's names none.
+    #[test]
+    fn two_bots_at_the_same_generation_each_answer_names_its_own_bot() {
+        let roster = crate::bots::Roster::new("default");
+        roster.learn(&[("ops".to_owned(), true)]);
+        let mut wire = Wire::new(Shared::in_memory_with(roster));
+        to_phone(&mut wire, READY_CANONICAL.to_owned());
+        for (id, chat, bot) in [(7, CHAT, Some("ops")), (8, STORED, None)] {
+            let mut params = json!({"source": "karga"});
+            if let Some(bot) = bot {
+                params["profile"] = json!(bot);
+            }
+            wire.on_phone_frame(
+                json!({"jsonrpc":"2.0","id":id,"method":"session.create","params":params})
+                    .to_string(),
+            );
+            to_phone(
+                &mut wire,
+                json!({"jsonrpc":"2.0","id":id,"result":{"session_id":chat,"execution_generation":4,"running":true,"info":{"title":null}}}).to_string(),
+            );
+        }
+        for (chat, id, ops) in [(CHAT, "pr-ops", true), (STORED, "pr-default", false)] {
+            to_phone(
+                &mut wire,
+                json!({"jsonrpc":"2.0","method":"event","params":{"type":"clarify.request","session_id":chat,"payload":{"kind":"clarify","prompt_id":id,"execution_generation":4,"question":"Which?","choices":["a"],"multi_select":false}}}).to_string(),
+            );
+            let out = rewritten(wire.on_phone_frame(
+                response(&format!("karga-prompt-{id}"), json!({"answers": {id: "a"}})).to_string(),
+            ));
+            assert_eq!(out["params"]["session_id"], chat);
+            assert_eq!(out["params"]["execution_generation"], 4, "{id}");
+            assert_eq!(
+                out["params"].get("profile"),
+                ops.then(|| json!("ops")).as_ref(),
+                "{id}"
+            );
+        }
+    }
+
+    /// The phone shows a card, loses its socket, reconnects and answers: the new socket's step has never seen
+    /// the prompt, and the answer still goes up with the bot the chat is in.
+    #[test]
+    fn an_answer_on_a_new_socket_after_a_reconnect_is_answered_from_the_ledger() {
+        let roster = crate::bots::Roster::new("default");
+        roster.learn(&[("ops".to_owned(), true)]);
+        let shared = Shared::in_memory_with(roster);
+        let mut first = Wire::new(shared.clone());
+        to_phone(&mut first, READY_CANONICAL.to_owned());
+        opened_in_ops(&mut first);
+        ask(&mut first, "clarify", "pr-1");
+        drop(first);
+        let mut second = Wire::new(shared.clone());
+        to_phone(&mut second, READY_CANONICAL.to_owned());
+        let out = rewritten(second.on_phone_frame(
+            response("karga-prompt-pr-1", json!({"answers": {"pr-1": "a"}})).to_string(),
+        ));
+        assert_eq!(
+            out["params"],
+            json!({"session_id":CHAT,"execution_generation":4,"prompt_id":"pr-1","answer":"a","profile":"ops"})
+        );
+        // The new socket never put the card up: the settling sends it nothing.
+        assert_eq!(
+            second.on_hermes_frame(settled("clarify", "pr-1")),
+            FromHermes::Dropped
+        );
+        assert!(shared.prompts.get("pr-1").is_none());
+    }
+
+    /// `clarify.lock` on one of our prompts: the respond call goes up and the phone gets `ok` for its own id;
+    /// `expired` for a prompt that is gone or was answered here; the closing response sends nothing more.
+    #[test]
+    fn a_clarify_lock_on_our_prompt_is_answered_ok_and_the_closing_response_sends_nothing_more() {
+        let mut wire = two_bots();
+        opened_in_ops(&mut wire);
+        ask(&mut wire, "clarify", "pr-1");
+        let lock = |request: &str, id: i64| {
+            json!({"jsonrpc":"2.0","id":id,"method":"clarify.lock","params":{"request_id":request,"question_id":"pr-1","answer":"a"}}).to_string()
+        };
+        assert_eq!(
+            wire.on_phone_frame(lock("karga-prompt-pr-1", 5)),
+            Verdict::Both {
+                upstream: json!({"jsonrpc":"2.0","id":"karga-answer-1","method":"clarify.respond","params":{"session_id":CHAT,"execution_generation":4,"prompt_id":"pr-1","answer":"a","profile":"ops"}}).to_string(),
+                answer: json!({"jsonrpc":"2.0","id":5,"result":{"status":"ok","remaining":[]}}).to_string(),
+            }
+        );
+        // Again, before the settling: answered here already.
+        assert_eq!(
+            wire.on_phone_frame(lock("karga-prompt-pr-1", 6)),
+            Verdict::Answer(
+                json!({"jsonrpc":"2.0","id":6,"result":{"status":"expired"}}).to_string()
+            )
+        );
+        // The closing response for the same prompt sends nothing more, either way.
+        assert_eq!(
+            wire.on_phone_frame(
+                response("karga-prompt-pr-1", json!({"answers": {"pr-1": "a"}})).to_string()
+            ),
+            Verdict::Drop
+        );
+        assert_eq!(
+            wire.on_hermes_frame(settled("clarify", "pr-1")),
+            FromHermes::Dropped
+        );
+        // A prompt that is gone: expired, and nothing goes up.
+        assert_eq!(
+            wire.on_phone_frame(lock("karga-prompt-pr-1", 7)),
+            Verdict::Answer(
+                json!({"jsonrpc":"2.0","id":7,"result":{"status":"expired"}}).to_string()
+            )
+        );
+        // Hermes' own batch clarify (`srq-`) is not ours: the lock passes as it came.
+        let own = lock("srq-000000000000000000000000", 8);
+        assert_eq!(wire.on_phone_frame(own.clone()), Verdict::Forward);
+    }
+
+    /// The reply to a respond call this side minted never reaches the phone. On `stale_generation` it is sent
+    /// once more with the generation Hermes named, and only once; any other refusal is the last word.
+    #[test]
+    fn an_answer_refused_as_stale_is_sent_once_more_and_only_once() {
+        let mut wire = canonical();
+        ask(&mut wire, "clarify", "pr-1");
+        let out = rewritten(wire.on_phone_frame(
+            response("karga-prompt-pr-1", json!({"answers": {"pr-1": "a"}})).to_string(),
+        ));
+        let first = out["id"].as_str().unwrap().to_owned();
+        assert_eq!(first, "karga-answer-1");
+        let stale = |id: &str, generation: i64| {
+            json!({"jsonrpc":"2.0","id":id,"error":{"code":4001,"message":"stale_generation","data":{"reason":"stale_generation","execution_generation":generation}}}).to_string()
+        };
+        let FromHermes::ToHermes(again) = wire.on_hermes_frame(stale(&first, 5)) else {
+            panic!("the stale answer is sent again");
+        };
+        let again: Value = serde_json::from_str(&again).unwrap();
+        assert_eq!(again["id"], "karga-answer-2");
+        assert_eq!(
+            again["params"],
+            json!({"session_id":CHAT,"execution_generation":5,"prompt_id":"pr-1","answer":"a"}),
+            "the same call, at the generation Hermes named"
+        );
+        assert_eq!(
+            wire.shared.prompts.get("pr-1").unwrap().generation,
+            5,
+            "the prompt is asked at that generation from now on"
+        );
+        // The retry's own refusal is the last word, and so is a stale refusal without a generation.
+        assert_eq!(
+            wire.on_hermes_frame(stale("karga-answer-2", 6)),
+            FromHermes::Dropped
+        );
+        ask(&mut wire, "clarify", "pr-2");
+        rewritten(wire.on_phone_frame(
+            response("karga-prompt-pr-2", json!({"answers": {"pr-2": "a"}})).to_string(),
+        ));
+        assert_eq!(
+            wire.on_hermes_frame(json!({"jsonrpc":"2.0","id":"karga-answer-3","error":{"code":4001,"message":"stale_generation","data":{"reason":"stale_generation"}}}).to_string()),
+            FromHermes::Dropped
+        );
+        assert_eq!(
+            wire.on_hermes_frame(json!({"jsonrpc":"2.0","id":"karga-answer-3","error":{"code":4001,"message":"invalid_params","data":{"reason":"invalid_params"}}}).to_string()),
+            FromHermes::Dropped
+        );
+        // An id of ours this socket never minted is dropped too.
+        assert_eq!(
+            wire.on_hermes_frame(
+                json!({"jsonrpc":"2.0","id":"karga-answer-99","result":{"status":"resolved"}})
+                    .to_string()
+            ),
+            FromHermes::Dropped
+        );
+    }
+
+    /// An answer Hermes refused for good was not given: the card counts as open again, so when the prompt is
+    /// settled elsewhere the phone hears it. The same for an approval the app answered with `approval.respond`.
+    #[test]
+    fn a_refused_answer_leaves_the_card_open_for_its_settling() {
+        let refused = |id: Value| json!({"jsonrpc":"2.0","id":id,"error":{"code":4001,"message":"storage_unavailable","data":{"reason":"storage_unavailable"}}}).to_string();
+        for by_method in [false, true] {
+            let mut wire = canonical();
+            resumed(&mut wire, 7);
+            wire.on_hermes_frame(event(
+                "approval.request",
+                json!({"prompt_id":"pr-1","kind":"approval","execution_generation":7,"command":"ls"}),
+            ));
+            let sent = rewritten(wire.on_phone_frame(if by_method {
+                json!({"jsonrpc":"2.0","id":9,"method":"approval.respond","params":{"session_id":CHAT,"request_id":"pr-1","choice":"once"}}).to_string()
+            } else {
+                json!({"jsonrpc":"2.0","id":"karga-prompt-pr-1","result":{"choice":"once"}}).to_string()
+            }));
+            wire.on_hermes_frame(refused(sent["id"].clone()));
+            let FromHermes::ToPhone(cancel) =
+                wire.on_hermes_frame(event("approval.settled", json!({"prompt_id":"pr-1"})))
+            else {
+                panic!("the phone must hear that the open card is gone (by method: {by_method})");
+            };
+            assert_eq!(
+                parse(&cancel).unwrap()["params"]["payload"]["id"],
+                "karga-prompt-pr-1"
+            );
+        }
+    }
+
+    /// The reply to a respond call of ours that is taken is swallowed as well, and the phone's next frame
+    /// after it is Hermes' own.
+    #[test]
+    fn the_reply_to_a_respond_call_of_ours_is_swallowed() {
+        let mut wire = canonical();
+        ask(&mut wire, "approval", "pr-1");
+        rewritten(
+            wire.on_phone_frame(
+                response("karga-prompt-pr-1", json!({"choice": "deny"})).to_string(),
+            ),
+        );
+        assert_eq!(
+            wire.on_hermes_frame(json!({"jsonrpc":"2.0","id":"karga-answer-1","result":{"status":"resolved","prompt_id":"pr-1"}}).to_string()),
+            FromHermes::Dropped
+        );
+        let delta = r#"  {"jsonrpc":"2.0","method":"event","params":{"type":"message.delta","session_id":"local-x","seq":12,"payload":{"text":"hello","turn_id":"t1"}}}"#;
+        assert_eq!(to_phone(&mut wire, delta.to_owned()), delta);
+    }
+
+    /// Hermes' own `srq-` requests (a batch clarify, secrets, sudo) and the phone's answers to them pass as
+    /// they came, byte for byte, both ways.
+    #[test]
+    fn hermes_own_srq_requests_and_answers_pass_byte_for_byte_both_ways() {
+        let mut wire = canonical();
+        let secret = r#"{"jsonrpc":"2.0","id":"srq-000000000000000000000001","method":"secret","params":{"session_id":"local-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","request_id":"srq-000000000000000000000001","prompt":"token"}}"#;
+        assert_eq!(to_phone(&mut wire, secret.to_owned()), secret);
+        let batch = r#"{"jsonrpc":"2.0","id":"srq-000000000000000000000002","method":"clarify","params":{"session_id":"local-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","questions":[{"qid":"q1","question":"A?"},{"qid":"q2","question":"B?"}]}}"#;
+        assert_eq!(to_phone(&mut wire, batch.to_owned()), batch);
+        let answer = r#"{"jsonrpc":"2.0","id":"srq-000000000000000000000002","result":{"answers":{"q1":"x","q2":"y"}}}"#;
+        assert_eq!(wire.on_phone_frame(answer.to_owned()), Verdict::Forward);
+        let declined = r#"{"jsonrpc":"2.0","id":"srq-000000000000000000000001","error":{"code":-32601,"message":"no handler"}}"#;
+        assert_eq!(wire.on_phone_frame(declined.to_owned()), Verdict::Forward);
+        let lock = r#"{"jsonrpc":"2.0","id":4,"method":"clarify.lock","params":{"request_id":"srq-000000000000000000000002","question_id":"q1","answer":"x"}}"#;
+        assert_eq!(wire.on_phone_frame(lock.to_owned()), Verdict::Forward);
+    }
+
+    /// On the legacy wire, and before `gateway.ready`, every frame passes as it came, byte for byte, both
+    /// ways: the question events, the phone's answers to a request of ours, the old shapes.
+    #[test]
+    fn on_the_legacy_wire_and_before_ready_every_frame_passes_byte_for_byte_both_ways() {
+        let from_hermes = [
+            READY_LEGACY.to_owned(),
+            event(
+                "clarify.request",
+                json!({"kind":"clarify","prompt_id":"pr-1","execution_generation":4,"question":"Which?"}),
+            ),
+            settled("clarify", "pr-1"),
+            r#"{"jsonrpc":"2.0","id":"karga-answer-1","result":{"status":"resolved"}}"#.to_owned(),
+        ];
+        let from_phone = [
+            r#"{"jsonrpc":"2.0","id":8,"method":"prompt.submit","params":{"session_id":"local-x","text":"hi"}}"#,
+            r#"{"jsonrpc":"2.0","id":"karga-prompt-pr-1","result":{"answers":{"pr-1":"a"}}}"#,
+            r#"{"jsonrpc":"2.0","id":5,"method":"clarify.lock","params":{"request_id":"karga-prompt-pr-1","answer":"a"}}"#,
+            r#"{"jsonrpc":"2.0","id":9,"method":"session.activate","params":{"session_id":"local-x","lazy":true}}"#,
+            r#"{"jsonrpc":"2.0","id":7,"method":"session.create","params":{"source":"karga","lazy":true}}"#,
+        ];
+        for ready in [None, Some(READY_LEGACY)] {
+            let mut wire = Wire::new(Shared::in_memory());
+            if let Some(ready) = ready {
+                assert_eq!(to_phone(&mut wire, ready.to_owned()), ready);
+            }
+            for text in &from_hermes {
+                assert_eq!(to_phone(&mut wire, text.clone()), *text, "{ready:?} {text}");
+            }
+            for text in from_phone {
+                assert_eq!(
+                    wire.on_phone_frame(text.to_owned()),
+                    Verdict::Forward,
+                    "{ready:?} {text}"
+                );
+            }
+        }
+    }
+
+    /// The ledger keeps every prompt open on Hermes together, bounded, oldest out first.
+    #[test]
+    fn the_ledger_is_bounded_and_the_oldest_prompt_leaves_first() {
+        let shared = Shared::in_memory();
+        let mut wire = Wire::new(shared.clone());
+        to_phone(&mut wire, READY_CANONICAL.to_owned());
+        for at in 0..(MAX_OPEN_PROMPTS + 5) {
+            ask(&mut wire, "clarify", &format!("pr-{at}"));
+        }
+        assert_eq!(shared.prompts.len(), MAX_OPEN_PROMPTS);
+        assert!(
+            shared.prompts.get("pr-0").is_none(),
+            "the oldest left first"
+        );
+        assert!(shared.prompts.get("pr-4").is_none());
+        assert!(shared
+            .prompts
+            .get(&format!("pr-{MAX_OPEN_PROMPTS}"))
+            .is_some());
+        assert!(shared
+            .prompts
+            .get(&format!("pr-{}", MAX_OPEN_PROMPTS + 4))
+            .is_some());
+    }
+
+    /// `session.activate` goes up as the `session.resume` it is on the gateway, with its chat and bot only, and
+    /// its answer is read as a resume's: a null title is made readable, and the chat's bot is learned.
+    #[test]
+    fn a_session_activate_goes_up_as_a_resume_and_its_answer_is_read_as_one() {
+        let roster = crate::bots::Roster::new("default");
+        roster.learn(&[("ops".to_owned(), true)]);
+        let mut wire = Wire::new(Shared::in_memory_with(roster));
+        to_phone(&mut wire, READY_CANONICAL.to_owned());
+        let out = rewritten(wire.on_phone_frame(
+            json!({"jsonrpc":"2.0","id":3,"method":"session.activate","params":{"session_id":CHAT,"profile":"ops","title":"Notes","lazy":true,"source":"karga"}}).to_string(),
+        ));
+        assert_eq!(out["method"], "session.resume");
+        assert_eq!(out["id"], 3);
+        assert_eq!(out["params"], json!({"session_id": CHAT, "profile": "ops"}));
+        let out: Value = serde_json::from_str(&to_phone(
+            &mut wire,
+            json!({"jsonrpc":"2.0","id":3,"result":{"session_id":CHAT,"stored_session_id":STORED,"execution_generation":2,"info":{"title":null,"model":"m"}}}).to_string(),
+        ))
+        .unwrap();
+        assert_eq!(out["result"]["info"]["title"], "");
+        // The chat is known to be in `ops`: a question in it is answered there.
+        ask(&mut wire, "clarify", "pr-1");
+        assert_eq!(
+            wire.shared.prompts.get("pr-1").unwrap().bot.as_deref(),
+            Some("ops")
+        );
+        let out = rewritten(wire.on_phone_frame(
+            response("karga-prompt-pr-1", json!({"answers": {"pr-1": "a"}})).to_string(),
+        ));
+        assert_eq!(out["params"]["profile"], "ops");
+    }
+
+    /// A chat's bot is learned from the answer to the call that opened or resumed it, for the stored id as
+    /// well as the runtime id; and a later frame of the phone's that names the chat and a bot moves it. The
+    /// two ids are learned together from an answer, and apart from a frame that names one of them.
+    #[test]
+    fn a_chats_bot_is_learned_from_its_answers_and_from_the_phone_naming_it() {
+        let roster = crate::bots::Roster::new("default");
+        roster.learn(&[("ops".to_owned(), true), ("dev".to_owned(), true)]);
+        let mut wire = Wire::new(Shared::in_memory_with(roster));
+        to_phone(&mut wire, READY_CANONICAL.to_owned());
+        // Opened in `ops`: a prompt in the chat is `ops`' under the stored id too.
+        opened_in_ops(&mut wire);
+        ask(&mut wire, "clarify", "pr-c");
+        to_phone(
+            &mut wire,
+            event("approval.request", json!({"kind":"approval","prompt_id":"pr-s","execution_generation":4,"command":"ls"})).replace(CHAT, STORED),
+        );
+        assert_eq!(
+            wire.shared.prompts.get("pr-s").unwrap().bot.as_deref(),
+            Some("ops")
+        );
+        // The phone resumes the runtime id in `dev`: from now on that is where that id is.
+        wire.on_phone_frame(
+            json!({"jsonrpc":"2.0","id":8,"method":"session.resume","params":{"session_id":CHAT,"profile":"dev"}}).to_string(),
+        );
+        assert_eq!(
+            wire.shared.prompts.get("pr-c").unwrap().bot.as_deref(),
+            Some("dev"),
+            "an open prompt follows its chat"
+        );
+        assert_eq!(
+            wire.shared.prompts.get("pr-s").unwrap().bot.as_deref(),
+            Some("ops"),
+            "the stored id was not in that frame"
+        );
+        let out = rewritten(wire.on_phone_frame(
+            json!({"jsonrpc":"2.0","id":9,"method":"approval.respond","params":{"session_id":STORED,"request_id":"pr-s","choice":"once"}}).to_string(),
+        ));
+        assert_eq!(
+            out["params"]["profile"], "ops",
+            "the stored id's prompt, answered there"
+        );
+        let out = rewritten(wire.on_phone_frame(
+            response("karga-prompt-pr-c", json!({"answers": {"pr-c": "a"}})).to_string(),
+        ));
+        assert_eq!(out["params"]["profile"], "dev");
+    }
+
+    /// The generation a prompt is asked at: on the payload, else on the event, else the chat's.
+    #[test]
+    fn a_prompt_generation_is_read_from_the_payload_then_the_event_then_the_chat() {
+        let mut wire = canonical();
+        resumed(&mut wire, 7);
+        to_phone(
+            &mut wire,
+            json!({"jsonrpc":"2.0","method":"event","params":{"type":"clarify.request","session_id":CHAT,"execution_generation":6,"payload":{"kind":"clarify","prompt_id":"pr-e","question":"Which?","choices":["a"]}}}).to_string(),
+        );
+        to_phone(
+            &mut wire,
+            json!({"jsonrpc":"2.0","method":"event","params":{"type":"clarify.request","session_id":CHAT,"payload":{"kind":"clarify","prompt_id":"pr-c","question":"Which?","choices":["a"]}}}).to_string(),
+        );
+        assert_eq!(wire.shared.prompts.get("pr-e").unwrap().generation, 6);
+        assert_eq!(wire.shared.prompts.get("pr-c").unwrap().generation, 7);
+    }
+
+    // ── BL-02: no frame of ours needs the relay's repair ─────────────────────────────────
+
+    /// The dashboard relay's `_create_params` (`hermes_cli/web_server_session_relay.py`), as it is written.
+    fn relay_create_params(params: &Map<String, Value>) -> Map<String, Value> {
+        let mut out: Map<String, Value> = params
+            .iter()
+            .filter(|(key, _)| {
+                ![
+                    "close_on_disconnect",
+                    "cols",
+                    "reasoning_effort",
+                    "fast",
+                    "room_plumbing",
+                    "idempotency_key",
+                ]
+                .contains(&key.as_str())
+            })
+            .map(|(key, value)| (key.clone(), value.clone()))
+            .collect();
+        if let Some(effort @ Value::String(_)) = params
+            .get("reasoning_effort")
+            .filter(|effort| truthy(effort))
+        {
+            out.entry("reasoning".to_owned())
+                .or_insert_with(|| effort.clone());
+        }
+        if !out.contains_key("service_tier") {
+            if let Some(Value::Bool(fast)) = params.get("fast") {
+                out.insert(
+                    "service_tier".to_owned(),
+                    json!(if *fast { "priority" } else { "normal" }),
+                );
+            }
+        }
+        if params.get("room_plumbing") == Some(&Value::Bool(true))
+            && !out.contains_key("follow_profile_config")
+        {
+            out.insert("follow_profile_config".to_owned(), json!(true));
+        }
+        if let Some(key) = params.get("idempotency_key").filter(|key| truthy(key)) {
+            out.entry("request_id".to_owned())
+                .or_insert_with(|| key.clone());
+        }
+        if out.get("source") == Some(&json!("desktop")) {
+            out.insert("source".to_owned(), json!("gui"));
+        }
+        out
+    }
+
+    /// The dashboard relay's `fix_up_old_shape`, as it is written: the frame it would send the gateway in
+    /// place of this one. `None` when it would send the frame as it came — which is what keeps a socket from
+    /// being taken for an old client's, from whose questions the bot's name is then dropped.
+    fn relay_repairs(text: &str) -> Option<String> {
+        const SHAPE_METHODS: [&str; 4] = [
+            "prompt.submit",
+            "session.create",
+            "session.resume",
+            "session.activate",
+        ];
+        // The cheap test first: frames can be attachment-sized.
+        if !SHAPE_METHODS
+            .iter()
+            .any(|method| text.contains(&format!("\"{method}\"")))
+        {
+            return None;
+        }
+        let Ok(mut request) = serde_json::from_str::<Value>(text) else {
+            return None;
+        };
+        let params = request.get("params").and_then(Value::as_object)?;
+        let method = request.get("method").and_then(Value::as_str)?;
+        let fixed = match method {
+            "prompt.submit"
+                if !params.get("submission_id").is_some_and(truthy)
+                    && !params.get("input_id").is_some_and(truthy) =>
+            {
+                let mut fixed = params.clone();
+                fixed.insert(
+                    "submission_id".to_owned(),
+                    json!("relay-00000000-0000-0000-0000-000000000000"),
+                );
+                fixed
+            }
+            "session.create" => relay_create_params(params),
+            "session.resume" if params.contains_key("lazy") => {
+                let mut fixed = params.clone();
+                fixed.remove("lazy");
+                fixed.insert("omit_messages".to_owned(), json!(false));
+                fixed
+            }
+            "session.activate" => params
+                .iter()
+                .filter(|(key, _)| key.as_str() == "session_id" || key.as_str() == "profile")
+                .map(|(key, value)| (key.clone(), value.clone()))
+                .collect(),
+            _ => return None,
+        };
+        if fixed == *params {
+            return None;
+        }
+        request["params"] = Value::Object(fixed);
+        Some(request.to_string())
+    }
+
+    /// What the phone sends for the four verbs the relay repairs, in the shapes an old client sends them, each
+    /// with what karga-core makes of it; and frames that are already in the gateway's shape, which pass as
+    /// they came.
+    #[test]
+    fn no_frame_of_ours_needs_the_relays_repair() {
+        let mut wire = canonical();
+        let old = [
+            // `prompt.submit` without a submission id, or with an empty one.
+            (
+                r#"{"jsonrpc":"2.0","id":1,"method":"prompt.submit","params":{"session_id":"local-x","text":"hi"}}"#,
+                true,
+            ),
+            (
+                r#"{"jsonrpc":"2.0","id":2,"method":"prompt.submit","params":{"session_id":"local-x","text":"hi","submission_id":""}}"#,
+                true,
+            ),
+            (
+                r#"{"jsonrpc":"2.0","id":3,"method":"prompt.submit","params":{"session_id":"local-x","text":"hi","submission_id":null}}"#,
+                true,
+            ),
+            // `session.create` with the keys an old client sends, each of which the gateway refuses.
+            (
+                r#"{"jsonrpc":"2.0","id":4,"method":"session.create","params":{"source":"karga"}}"#,
+                false,
+            ),
+            (
+                r#"{"jsonrpc":"2.0","id":5,"method":"session.create","params":{"source":"karga","close_on_disconnect":true,"cols":80,"reasoning_effort":"medium","fast":true,"room_plumbing":true,"idempotency_key":"k1"}}"#,
+                true,
+            ),
+            (
+                r#"{"jsonrpc":"2.0","id":6,"method":"session.create","params":{"source":"desktop","fast":false,"service_tier":"flex"}}"#,
+                true,
+            ),
+            (
+                r#"{"jsonrpc":"2.0","id":7,"method":"session.create","params":{"reasoning_effort":"high","reasoning":"low","idempotency_key":"k2","request_id":"r1"}}"#,
+                true,
+            ),
+            // `session.resume` with `lazy`, whatever its value.
+            (
+                r#"{"jsonrpc":"2.0","id":8,"method":"session.resume","params":{"session_id":"local-x","lazy":true}}"#,
+                true,
+            ),
+            (
+                r#"{"jsonrpc":"2.0","id":9,"method":"session.resume","params":{"session_id":"local-x","lazy":false,"omit_messages":true}}"#,
+                true,
+            ),
+            // `session.activate`.
+            (
+                r#"{"jsonrpc":"2.0","id":10,"method":"session.activate","params":{"session_id":"local-x","title":"Notes","lazy":true}}"#,
+                true,
+            ),
+        ];
+        for (text, the_repair_would) in old {
+            let out = match wire.on_phone_frame(text.to_owned()) {
+                Verdict::Rewrite(text) => text,
+                Verdict::Forward => text.to_owned(),
+                other => panic!("{text}: forwarded or rewritten, not {other:?}"),
+            };
+            assert!(
+                relay_repairs(&out).is_none(),
+                "the relay would still repair this frame of ours: {out}"
+            );
+            assert_eq!(
+                relay_repairs(text).is_some(),
+                the_repair_would,
+                "the copy of the relay's condition, on the frame the phone sent: {text}"
+            );
+        }
+        // Already in the gateway's shape: as they came, on both sides of the wire.
+        for text in [
+            r#"{"jsonrpc":"2.0","id":11,"method":"prompt.submit","params":{"session_id":"local-x","text":"hi","submission_id":"mine"}}"#,
+            r#"{"jsonrpc":"2.0","id":12,"method":"prompt.submit","params":{"session_id":"local-x","text":"hi","input_id":"i1"}}"#,
+            r#"{"jsonrpc":"2.0","id":13,"method":"session.resume","params":{"session_id":"local-x","omit_messages":true}}"#,
+        ] {
+            assert_eq!(
+                wire.on_phone_frame(text.to_owned()),
+                Verdict::Forward,
+                "{text}"
+            );
+            assert_eq!(relay_repairs(text), None, "{text}");
+        }
+    }
+
+    /// `session.create` in the gateway's own shape, key for key, with what is done today kept.
+    #[test]
+    fn a_session_create_goes_up_in_the_gateways_own_shape() {
+        let mut wire = canonical();
+        let out = rewritten(wire.on_phone_frame(
+            json!({"jsonrpc":"2.0","id":5,"method":"session.create","params":{"source":"karga","close_on_disconnect":true,"cols":80,"reasoning_effort":"medium","fast":true,"room_plumbing":true,"idempotency_key":"k1","title":"Notes","profile":"ops"}}).to_string(),
+        ));
+        assert_eq!(
+            out["params"],
+            json!({"request_id":"k1","reasoning":"medium","service_tier":"priority","follow_profile_config":true,"title":"Notes","profile":"ops"})
+        );
+        // No idempotency key: a request id is minted, as today.
+        let out = rewritten(wire.on_phone_frame(
+            json!({"jsonrpc":"2.0","id":6,"method":"session.create","params":{"source":"karga","fast":false}}).to_string(),
+        ));
+        assert_eq!(out["params"]["service_tier"], "normal");
+        assert!(out["params"]["request_id"]
+            .as_str()
+            .is_some_and(|id| id.len() == 36));
+        assert_eq!(
+            out["params"].as_object().unwrap().len(),
+            2,
+            "{}",
+            out["params"]
+        );
+        // Keys already in the gateway's words are kept; the old ones still go.
+        let out = rewritten(wire.on_phone_frame(
+            json!({"jsonrpc":"2.0","id":7,"method":"session.create","params":{"reasoning":"low","reasoning_effort":"high","service_tier":"flex","fast":true,"follow_profile_config":false,"room_plumbing":true}}).to_string(),
+        ));
+        assert_eq!(
+            out["params"],
+            json!({"reasoning":"low","service_tier":"flex","follow_profile_config":false,"request_id":out["params"]["request_id"]})
+        );
+    }
+
+    /// `session.resume` with `lazy` loses it and asks for the transcript, as the relay does for an old client.
+    #[test]
+    fn a_session_resume_with_lazy_asks_for_the_transcript() {
+        let mut wire = canonical();
+        let out = rewritten(wire.on_phone_frame(
+            json!({"jsonrpc":"2.0","id":2,"method":"session.resume","params":{"session_id":CHAT,"lazy":true,"profile":"ops"}}).to_string(),
+        ));
+        assert_eq!(
+            out["params"],
+            json!({"session_id": CHAT, "omit_messages": false, "profile": "ops"})
+        );
+        let out = rewritten(wire.on_phone_frame(
+            json!({"jsonrpc":"2.0","id":3,"method":"session.resume","params":{"session_id":CHAT,"lazy":null,"omit_messages":true}}).to_string(),
+        ));
+        assert_eq!(
+            out["params"],
+            json!({"session_id": CHAT, "omit_messages": false})
         );
     }
 

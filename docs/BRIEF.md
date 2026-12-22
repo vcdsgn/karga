@@ -154,7 +154,7 @@ Written 2026-12-22 from a read of the whole repository at `a2ff4516`, the open i
 
 | Lane | Files | Order |
 | --- | --- | --- |
-| Server wire | `C/wire.rs` | BL-02, BL-04, BL-03, then the server half of BL-11 |
+| Server wire | `C/wire.rs` | BL-04, BL-03, then the server half of BL-11 |
 | Server push | `C/observer.rs` | BL-05 |
 | Chat core | `A/ui/karga/chat/GatewayChatPort.kt`, `A/ui/chat/TypedChat.kt` | BL-06, BL-07, BL-09, BL-08, BL-10, BL-16, BL-11, BL-12, BL-40, BL-31, BL-32 |
 | Notices | `A/notify/`, `A/ClientRuntime.kt`, `A/MainActivity.kt` | BL-13, BL-14, BL-15, BL-35, BL-33 |
@@ -166,31 +166,13 @@ Written 2026-12-22 from a read of the whole repository at `a2ff4516`, the open i
 
 ### Stage 1: nothing is lost, and every answer arrives
 
-#### BL-02 Karga speaks Hermes' current prompt wire, so a question in any bot can be answered
-Lane: server wire · Size L · Priority 1 · Closes #28 · *Read* on both sides; the failure is *Reported* (13 of 13 questions unanswered)
-
-**Why.** Hermes' dashboard relay takes a socket for an old client from the first frame it has to repair (`H/hermes_cli/web_server_session_relay.py`, `fix_up_old_shape`: a `prompt.submit` without `submission_id`). It then turns `clarify.request` events into requests named `relay-prompt-<id>` and answers them with a `clarify.respond` that names no profile (`web_server_session_relay_prompts.py`, `OldPromptWire._respond`). A question of another bot is therefore answered in the default bot. A client that speaks the current wire gets every frame unchanged, so no change in Hermes is needed: #28's "design decision" has an answer on Karga's side.
-
-**Change**, all in `C/wire.rs`, canonical dialect only, so installed phones need no update:
-1. Give `prompt.submit` a `submission_id` when the frame has none (`uuid_v4`). No frame that karga-core sends may need the relay's repair any more, so check `session.create`, `session.resume` and `session.activate` too (`_SHAPE_METHODS`; for example `idempotency_key` and `lazy` are repaired). From here on the relay no longer translates, so steps 2 to 5 land in the same commit.
-2. Upstream event `approval.request` or `clarify.request` becomes the request the phone knows: `{"id": "karga-prompt-<prompt_id>", "method": "approval" | "clarify", "params": …}`, with the fields `OldPromptWire._request` gives it. Remember per prompt: session, generation, kind and bot.
-3. Learn a session's bot: keep `profile` in `Asked`, and a bounded session → bot map filled from frames and answers that name both.
-4. A response frame from the phone with a `karga-prompt-` id becomes `clarify.respond {session_id, execution_generation, prompt_id, answer, profile?}` or `approval.respond`. A null or missing answer is the empty string (a skip). Swallow Hermes' reply to it. On `stale_generation` retry once with the generation in the refusal's data; log any other refusal by method and reason, never content.
-5. `approval.settled` and `clarify.settled` become `request.cancel {id, method, reason: "resolved"}` with the same id.
-6. Leave Hermes' own `srq-` requests (a batch clarify, secrets, sudo) as they are: they are answered by id and already find their bot.
-7. Add `clarify.respond` to the recorded calls (`CALLS`), so `karga doctor` notices a Hermes that changes it.
-
-**Tests.** `wire::tests` for each direction, a skip, a settled prompt answered late, two bots with the same generation, and the legacy dialect untouched. An e2e round trip with a fake gateway that refuses an answer without its bot.
-
-**Done.** Hermes' record shows `answered` for a card answered by tap, by typed text and by Skip, in the default bot and in another one. The numbers go on #28.
-
 #### BL-03 A question that waits is on screen after a reload or a reconnect
-Lane: server wire, then chat core · Size M · Priority 1 · Closes #22 · Needs BL-02, BL-04 · *Proven* (server half)
+Lane: server wire, then chat core · Size M · Priority 1 · Closes #22 · Needs BL-04 · *Proven* (server half)
 
 **Why.** #22 was left open because "a resume does not list a question that waits". It does: Hermes 1.0's answer to `session.resume` carries them in `prompts` (`H/tui_gateway/contracts/canonical_sessions.py`, `CanonicalSnapshot.prompts`: kind, `prompt_id`, question, choices, `multi_select`, `remaining_s`, `deadline_at`, `restored`). Karga reads it for context only (`questions_in`) and forwards an empty `open_requests`, which is the field the phone reads.
 
 **Change**
-1. In `on_hermes_frame`, for an answer to `session.resume`, append each entry of `prompts` to `open_requests` in the shape and with the id BL-02 uses, once each, and leave `srq-` entries alone.
+1. In `on_hermes_frame`, for an answer to `session.resume`, append each entry of `prompts` to `open_requests` in the shape and with the id a live prompt gets (`karga-prompt-<prompt_id>`, `prompt_request`), once each, and leave `srq-` entries alone.
 2. App: `waitingCards` and `joinOpenChat` (`GatewayChatPort`) must put the card up when the resume says a turn runs, on a cold start, a reopened chat and a reconnect.
 3. While a card waits the line does not read "Thinking" (`waitingOnPerson` already does this once the card is there).
 

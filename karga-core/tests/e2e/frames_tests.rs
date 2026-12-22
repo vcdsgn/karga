@@ -495,7 +495,8 @@ async fn every_frame_reaches_a_bot_of_the_server_and_no_other_profile() {
 /// BL-01 (karga-dev #28) end to end, through the real router and its guard: a phone answers an approval in a
 /// chat of the second bot, and the frame the gateway gets names that bot. Hermes routes on `profile` first
 /// and strips it for this verb itself, so the authority's four-key check still passes. Without a profile the
-/// frame is the four keys, as before.
+/// frame is the four keys, as before. BL-02: the question itself reaches the phone as the approval request it
+/// knows (`karga-prompt-<id>`), not as the event the gateway sent.
 #[tokio::test]
 async fn an_approval_answered_in_another_bot_reaches_that_bot() {
     let up = FakeUpstream::bind().await;
@@ -513,17 +514,21 @@ async fn an_approval_answered_in_another_bot_reaches_that_bot() {
         TM::Text(t) => assert_eq!(t, ready, "gateway.ready reaches the phone as it came"),
         other => panic!("expected gateway.ready, got {other:?}"),
     }
-    // A question in a chat of `ops`, asked at the generation its event carries.
+    // A question in a chat of `ops`, asked at the generation its event carries. The phone got no word of
+    // the chat's bot here, so the answer names the bot the phone names, as before.
     const CHAT: &str = "local-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
     const ASK: &str = "srq-000000000000000000000000";
     let asked = serde_json::json!({"jsonrpc":"2.0","method":"event","params":{"type":"approval.request","session_id":CHAT,"payload":{"prompt_id":ASK,"kind":"approval","execution_generation":4,"command":"ls"}}});
     upstream.send(TM::Text(asked.to_string())).await.unwrap();
-    // The phone sees the question as it came.
+    // The phone gets the approval request the relay would make for an old client, under an id of ours.
     let seen: serde_json::Value = match recv_msg(&mut cli, RECV_SLACK).await {
         TM::Text(t) => serde_json::from_str(&t).unwrap(),
         other => panic!("expected the question, got {other:?}"),
     };
-    assert_eq!(seen, asked);
+    assert_eq!(
+        seen,
+        serde_json::json!({"jsonrpc":"2.0","id":format!("karga-prompt-{ASK}"),"method":"approval","params":{"session_id":CHAT,"request_id":ASK,"command":"ls"}})
+    );
 
     // Answered in ops: the frame that reaches the gateway names ops, next to the four keys.
     cli.send(TM::Text(
@@ -543,7 +548,9 @@ async fn an_approval_answered_in_another_bot_reaches_that_bot() {
         serde_json::json!({"session_id":CHAT,"execution_generation":4,"prompt_id":ASK,"choice":"once","profile":"ops"})
     );
 
-    // Answered in the default bot, without a profile: the four keys, as before.
+    // Answered in the default bot, without a profile: the chat was the phone's word in the frame before
+    // (`ops`), so that is where the answer goes now (BL-02: a frame that names a chat and its bot says
+    // which bot the chat is in, and the answer follows it).
     cli.send(TM::Text(
         serde_json::json!({"jsonrpc":"2.0","id":10,"method":"approval.respond","params":{"session_id":CHAT,"request_id":ASK,"choice":"deny"}})
             .to_string(),
@@ -557,6 +564,192 @@ async fn an_approval_answered_in_another_bot_reaches_that_bot() {
     assert_eq!(sent["id"], 10);
     assert_eq!(
         sent["params"],
-        serde_json::json!({"session_id":CHAT,"execution_generation":4,"prompt_id":ASK,"choice":"deny"})
+        serde_json::json!({"session_id":CHAT,"execution_generation":4,"prompt_id":ASK,"choice":"deny","profile":"ops"})
     );
+
+    // A chat the phone never named a bot for: answered without a profile, the four keys, as before.
+    const OTHER: &str = "local-0000000000000000000000000000000000000000000000000000000000000000";
+    const ASK2: &str = "srq-000000000000000000000001";
+    let asked = serde_json::json!({"jsonrpc":"2.0","method":"event","params":{"type":"approval.request","session_id":OTHER,"payload":{"prompt_id":ASK2,"kind":"approval","execution_generation":2,"command":"ls"}}});
+    upstream.send(TM::Text(asked.to_string())).await.unwrap();
+    let seen: serde_json::Value = match recv_msg(&mut cli, RECV_SLACK).await {
+        TM::Text(t) => serde_json::from_str(&t).unwrap(),
+        other => panic!("expected the question, got {other:?}"),
+    };
+    assert_eq!(seen["id"], format!("karga-prompt-{ASK2}"));
+    cli.send(TM::Text(
+        serde_json::json!({"jsonrpc":"2.0","id":11,"method":"approval.respond","params":{"session_id":OTHER,"request_id":ASK2,"choice":"once"}})
+            .to_string(),
+    ))
+    .await
+    .unwrap();
+    let sent: serde_json::Value = match recv_msg(&mut upstream, RECV_SLACK).await {
+        TM::Text(t) => serde_json::from_str(&t).unwrap(),
+        other => panic!("expected the answer upstream, got {other:?}"),
+    };
+    assert_eq!(sent["id"], 11);
+    assert_eq!(
+        sent["params"],
+        serde_json::json!({"session_id":OTHER,"execution_generation":2,"prompt_id":ASK2,"choice":"once"})
+    );
+}
+
+/// BL-02 end to end, through the real router, guard and both pumps: a fake gateway that, like the real one,
+/// takes a respond call only when it names the bot the chat is in. A question in the second bot is answered by
+/// a response frame, by `clarify.lock` and by a skip, each reaching the gateway as a `clarify.respond` with
+/// that bot; the gateway's settling and its reply to the call never reach the phone; and a `stale_generation`
+/// refusal sends the call once more, with the generation the gateway named.
+#[tokio::test]
+async fn a_question_in_the_second_bot_is_answered_in_that_bot_by_every_way_the_phone_answers() {
+    let up = FakeUpstream::bind().await;
+    let side =
+        spawn_sidecar_with_bots(up.addr.port(), IDLE, &[&test_key(1)], "default", &["ops"]).await;
+    let mut cli = signed_connect(side.addr, &test_key(1))
+        .await
+        .expect("upgrade");
+    let mut upstream = up.accept().await;
+    const CHAT: &str = "local-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    const STORED: &str = "local-fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
+
+    /// What one side sent, as JSON.
+    async fn json_from<S>(ws: &mut S) -> serde_json::Value
+    where
+        S: futures_util::Stream<Item = Result<TM, tokio_tungstenite::tungstenite::Error>> + Unpin,
+    {
+        match recv_msg(ws, RECV_SLACK).await {
+            TM::Text(t) => serde_json::from_str(&t).expect("json"),
+            other => panic!("expected a text frame, got {other:?}"),
+        }
+    }
+    // The fake gateway takes a respond call only for the bot the chat is in, as the authority does
+    // (`gateway/session_controls.py`, `_dispatch_checked`): one for another bot finds no such prompt.
+    async fn taken(upstream: &mut UpWs, prompt: &str, answer: &str, generation: i64) -> String {
+        let sent = json_from(upstream).await;
+        assert_eq!(sent["method"], "clarify.respond", "{sent}");
+        assert_eq!(
+            sent["params"]["profile"], "ops",
+            "the chat is in ops: without its name the authority looks in the default bot ({sent})"
+        );
+        assert_eq!(sent["params"]["session_id"], CHAT);
+        assert_eq!(sent["params"]["prompt_id"], prompt);
+        assert_eq!(sent["params"]["answer"], answer);
+        assert_eq!(sent["params"]["execution_generation"], generation);
+        assert_eq!(
+            sent["params"].as_object().unwrap().len(),
+            5,
+            "the four keys and the bot: {sent}"
+        );
+        sent["id"].as_str().unwrap().to_owned()
+    }
+    let ready = r#"{"jsonrpc":"2.0","method":"event","params":{"type":"gateway.ready","payload":{"skin":{},"change_events":true,"heartbeat":true,"resumed_handshake":true,"session_authority":true}}}"#;
+    upstream.send(TM::Text(ready.into())).await.unwrap();
+    match recv_msg(&mut cli, RECV_SLACK).await {
+        TM::Text(t) => assert!(t.contains("gateway.ready")),
+        other => panic!("expected gateway.ready, got {other:?}"),
+    }
+    // The phone opens a chat in `ops`: the gateway gets the create with the bot named and no `source`.
+    cli.send(TM::Text(
+        serde_json::json!({"jsonrpc":"2.0","id":7,"method":"session.create","params":{"source":"karga","profile":"ops"}})
+            .to_string(),
+    ))
+    .await
+    .unwrap();
+    let create = json_from(&mut upstream).await;
+    assert_eq!(create["method"], "session.create");
+    assert_eq!(create["params"]["profile"], "ops");
+    assert!(create["params"].get("source").is_none(), "{create}");
+    upstream.send(TM::Text(
+        serde_json::json!({"jsonrpc":"2.0","id":7,"result":{"session_id":CHAT,"stored_session_id":STORED,"execution_generation":4,"running":true,"info":{"title":null}}}).to_string(),
+    )).await.unwrap();
+    let created = json_from(&mut cli).await;
+    assert_eq!(
+        created["result"]["info"]["title"], "",
+        "a null title is made readable, through the pumps"
+    );
+
+    // Hermes asks in that chat; the phone gets the request it knows; nothing else of the event.
+    async fn ask(upstream: &mut UpWs, cli: &mut Ws, prompt: &str) {
+        upstream.send(TM::Text(
+            serde_json::json!({"jsonrpc":"2.0","method":"event","params":{"type":"clarify.request","session_id":CHAT,"execution_generation":4,"payload":{"kind":"clarify","prompt_id":prompt,"execution_generation":4,"question":"Which?","choices":["a","b"],"multi_select":false}}}).to_string(),
+        )).await.unwrap();
+        let seen = json_from(cli).await;
+        assert_eq!(
+            seen,
+            serde_json::json!({"jsonrpc":"2.0","id":format!("karga-prompt-{prompt}"),"method":"clarify","params":{"session_id":CHAT,"questions":[{"qid":prompt,"question":"Which?","choices":["a","b"],"multi_select":false}]}})
+        );
+    }
+    // The gateway settles a prompt and answers the call: the phone gets neither, and the next frame it
+    // reads is the marker after them.
+    async fn settle_and_answer(upstream: &mut UpWs, cli: &mut Ws, id: String, prompt: &str) {
+        upstream.send(TM::Text(
+            serde_json::json!({"jsonrpc":"2.0","method":"event","params":{"type":"clarify.settled","session_id":CHAT,"payload":{"prompt_id":prompt,"execution_generation":4}}}).to_string(),
+        )).await.unwrap();
+        upstream.send(TM::Text(
+            serde_json::json!({"jsonrpc":"2.0","id":id,"result":{"status":"resolved","prompt_id":prompt}}).to_string(),
+        )).await.unwrap();
+        upstream
+            .send(TM::Text(marker(prompt.to_owned())))
+            .await
+            .unwrap();
+        let next = json_from(cli).await;
+        assert_eq!(
+            next["params"]["type"], "message.delta",
+            "neither the settling nor the reply reached the phone: {next}"
+        );
+    }
+    fn marker(prompt: String) -> String {
+        serde_json::json!({"jsonrpc":"2.0","method":"event","params":{"type":"message.delta","session_id":CHAT,"seq":1,"payload":{"text":prompt}}}).to_string()
+    }
+
+    // 1. A response frame with the answer.
+    ask(&mut upstream, &mut cli, "pr-1").await;
+    cli.send(TM::Text(
+        serde_json::json!({"jsonrpc":"2.0","id":"karga-prompt-pr-1","result":{"answers":{"pr-1":"a"}}}).to_string(),
+    ))
+    .await
+    .unwrap();
+    let id = taken(&mut upstream, "pr-1", "a", 4).await;
+    assert!(id.starts_with("karga-answer-"), "{id}");
+    settle_and_answer(&mut upstream, &mut cli, id, "pr-1").await;
+
+    // 2. A `clarify.lock`: the call goes up the same way, and the phone gets the lock's answer.
+    ask(&mut upstream, &mut cli, "pr-2").await;
+    cli.send(TM::Text(
+        serde_json::json!({"jsonrpc":"2.0","id":10,"method":"clarify.lock","params":{"request_id":"karga-prompt-pr-2","question_id":"pr-2","answer":"b"}}).to_string(),
+    ))
+    .await
+    .unwrap();
+    let id = taken(&mut upstream, "pr-2", "b", 4).await;
+    assert_eq!(
+        json_from(&mut cli).await,
+        serde_json::json!({"jsonrpc":"2.0","id":10,"result":{"status":"ok","remaining":[]}})
+    );
+    settle_and_answer(&mut upstream, &mut cli, id, "pr-2").await;
+
+    // 3. A skip.
+    ask(&mut upstream, &mut cli, "pr-3").await;
+    cli.send(TM::Text(
+        serde_json::json!({"jsonrpc":"2.0","id":"karga-prompt-pr-3","result":{"answers":null}})
+            .to_string(),
+    ))
+    .await
+    .unwrap();
+    let id = taken(&mut upstream, "pr-3", "", 4).await;
+    settle_and_answer(&mut upstream, &mut cli, id, "pr-3").await;
+
+    // 4. The gateway refuses the generation: the same call comes once more, at the generation it named, and
+    //    the reply to that one is swallowed like any other.
+    ask(&mut upstream, &mut cli, "pr-4").await;
+    cli.send(TM::Text(
+        serde_json::json!({"jsonrpc":"2.0","id":"karga-prompt-pr-4","result":{"answers":{"pr-4":"d"}}}).to_string(),
+    ))
+    .await
+    .unwrap();
+    let id = taken(&mut upstream, "pr-4", "d", 4).await;
+    upstream.send(TM::Text(
+        serde_json::json!({"jsonrpc":"2.0","id":id,"error":{"code":4001,"message":"stale_generation","data":{"reason":"stale_generation","execution_generation":5}}}).to_string(),
+    )).await.unwrap();
+    let again = taken(&mut upstream, "pr-4", "d", 5).await;
+    assert_ne!(again, id, "the retry is a call of its own");
+    settle_and_answer(&mut upstream, &mut cli, again, "pr-4").await;
 }
