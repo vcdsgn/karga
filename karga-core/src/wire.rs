@@ -37,7 +37,13 @@
 //! without it the answer lands in the default bot, where Hermes finds no such prompt. A null or missing answer
 //! is the empty string, a skip. A `*.settled` event takes a card down that this phone has not answered
 //! (`request.cancel`); one it answered is taken down by the app itself. The prompts open on Hermes are kept for
-//! every socket together ([`Prompts`]): a phone that loses its socket answers on the next one. Hermes' own
+//! every socket together ([`Prompts`]): a phone that loses its socket answers on the next one. A prompt that
+//! already waits when a chat is opened, or a socket comes back, is in no event to translate: Hermes 1.0 lists
+//! it in a resume's answer (`prompts`) and, raw, among the events of a `session.events.since` replay, while
+//! `open_requests` — the field the phone reads its cards from — holds Hermes' own `srq-` requests alone. So
+//! each listed prompt is appended to `open_requests` as the request a live prompt gets, after the `srq-`
+//! entries, and recorded like one ([`Wire::list_prompts`]); one this phone answered a moment before is left
+//! out, the resume having been on its way. Hermes' own
 //! `srq-` requests (a batch clarify, secrets, sudo) pass as they are, both ways, answered by id. The reply to a
 //! respond call minted here never reaches the phone; on `stale_generation` the call is sent once more with the
 //! generation Hermes named ([`Wire::minted_reply`]). Everything else passes as it came: the events, `prompt.submit`
@@ -1483,6 +1489,7 @@ impl Wire {
             changed |= Self::readable(asked.as_ref(), result);
             changed |= self.starts_next(asked.as_ref(), result);
             changed |= Self::from_admissions(asked.as_ref(), result);
+            changed |= self.list_prompts(asked.as_ref(), result);
             changed |= say_karga(result, &self.shared.chats);
             if let Some(Value::Array(rows)) = result.get_mut("sessions") {
                 for row in rows.iter_mut().filter_map(Value::as_object_mut) {
@@ -1706,6 +1713,141 @@ impl Wire {
         changed
     }
 
+    /// What an answer lists as waiting on Hermes, in the field the phone reads its cards from
+    /// (`open_requests`, karga #22): the `prompts` of a resume's answer (a `session.activate`'s too), and
+    /// the prompts a `session.events.since` replay opens and no later event of its list settles. Hermes
+    /// 1.0 fills `open_requests` with its own `srq-` requests alone, so a question that waited when a chat
+    /// was opened, or a socket came back, was on no card. Each is appended after those, as the request a
+    /// live prompt gets ([`prompt_request`]), under the id the phone knows. The phone keys a card by id, so
+    /// one asked on this socket already is listed again; one this phone answered here a moment before is
+    /// not, the resume having been on its way ([`Card`]). Each is recorded in the ledger, with the chat,
+    /// the generation and the bot, and counts as asked here, so that its settling reaches the phone and its
+    /// answer is taken; a prompt the replay settles leaves the ledger and this socket's marks. The replay's
+    /// `events` are not changed.
+    fn list_prompts(&mut self, asked: Option<&Asked>, result: &mut Map<String, Value>) -> bool {
+        let Some(asked) = asked else {
+            return false;
+        };
+        // What waits: (kind, id, chat, payload, generation).
+        let mut waiting: Vec<(Kind, String, String, Value, Option<i64>)> = Vec::new();
+        match asked.method.as_str() {
+            "session.resume" => {
+                let Some(chat) = result.get("session_id").and_then(Value::as_str) else {
+                    return false;
+                };
+                for entry in result
+                    .get("prompts")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                {
+                    let kind = match entry.get("kind").and_then(Value::as_str) {
+                        Some("approval") => Kind::Approval,
+                        Some("clarify") => Kind::Clarify,
+                        _ => continue,
+                    };
+                    let Some(id) = str_of(entry, "prompt_id").filter(|id| !id.is_empty()) else {
+                        continue;
+                    };
+                    waiting.push((
+                        kind,
+                        id.to_owned(),
+                        chat.to_owned(),
+                        entry.clone(),
+                        entry.get("execution_generation").and_then(Value::as_i64),
+                    ));
+                }
+            }
+            "session.events.since" => {
+                for event in result
+                    .get("events")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                {
+                    let Some(payload) = event.get("payload").filter(|payload| payload.is_object())
+                    else {
+                        continue;
+                    };
+                    let Some(id) = str_of(payload, "prompt_id").filter(|id| !id.is_empty()) else {
+                        continue;
+                    };
+                    match str_of(event, "type") {
+                        Some(kind @ ("approval.request" | "clarify.request")) => {
+                            // Without its chat nothing could answer it.
+                            let Some(chat) = str_of(event, "session_id") else {
+                                continue;
+                            };
+                            let kind = if kind == "clarify.request" {
+                                Kind::Clarify
+                            } else {
+                                Kind::Approval
+                            };
+                            let generation = [
+                                event.get("execution_generation"),
+                                payload.get("execution_generation"),
+                            ]
+                            .into_iter()
+                            .flatten()
+                            .find_map(Value::as_i64);
+                            waiting.push((
+                                kind,
+                                id.to_owned(),
+                                chat.to_owned(),
+                                payload.clone(),
+                                generation,
+                            ));
+                        }
+                        Some("approval.settled" | "clarify.settled") => {
+                            // Settled in the replay: it leaves the ledger and this socket's marks, and is
+                            // listed no more, wherever the list opened it.
+                            waiting.retain(|(_, open, ..)| open != id);
+                            self.shared.prompts.settle(id);
+                            self.cards.take(id);
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            _ => return false,
+        }
+        let mut changed = false;
+        for (kind, id, chat, payload, generation) in waiting {
+            // Answered from this phone a moment ago, and still listed: not again. An answer Hermes
+            // refused for good put the card back up, and then it is listed (`minted_reply`).
+            if self.cards.get(&id) == Some(&Card::Answered) {
+                continue;
+            }
+            let request = prompt_request(kind, &chat, &id, &payload);
+            let listed = json!({
+                "id": request["id"],
+                "method": request["method"],
+                "params": request["params"],
+            });
+            if result.get("open_requests").is_none_or(Value::is_null) {
+                result.insert("open_requests".to_owned(), json!([]));
+            }
+            let Some(Value::Array(open)) = result.get_mut("open_requests") else {
+                break;
+            };
+            open.push(listed);
+            let generation = generation.or_else(|| self.generation(&chat)).unwrap_or(-1);
+            let bot = self.sessions.get(&chat).cloned().flatten();
+            self.shared.prompts.open(
+                &id,
+                OpenPrompt {
+                    session: chat,
+                    generation,
+                    kind,
+                    bot,
+                },
+            );
+            self.cards.insert(&id, Card::Up);
+            changed = true;
+        }
+        changed
+    }
+
     /// Chats Karga opened: the answer to a `session.create` sent through here, a row Hermes still marks `karga`.
     fn learn_chats(&mut self, frame: &Value, asked: Option<&str>) {
         let Some(result) = frame.get("result").filter(|result| result.is_object()) else {
@@ -1884,7 +2026,10 @@ fn questions_in(frame: &Value, session: &Option<String>) -> Vec<Question> {
 
 /// The request the phone knows for a prompt Hermes asked through an event: the shape the dashboard's relay
 /// makes for an old client (`OldPromptWire._request`), under an id of ours. One function: a resume's `prompts`
-/// list asks the same way (BL-03).
+/// list asks the same way (BL-03). A null on a field is as good as absent, for the phone's models read
+/// none; and an approval's `timeout_s` is what Hermes says is left of it (`remaining_s`, rounded down: a
+/// snapshot's entry carries it for a prompt with a deadline) where it says, else the timeout it was asked
+/// with.
 fn prompt_request(kind: Kind, session: &str, prompt_id: &str, payload: &Value) -> Value {
     let params = match kind {
         Kind::Approval => {
@@ -1892,10 +2037,16 @@ fn prompt_request(kind: Kind, session: &str, prompt_id: &str, payload: &Value) -
                 .as_object()
                 .expect("an object")
                 .clone();
-            for key in ["command", "description", "choices", "timeout_s", "edit"] {
-                if let Some(value) = payload.get(key) {
+            let said = |key: &str| payload.get(key).filter(|value| !value.is_null());
+            for key in ["command", "description", "choices", "edit"] {
+                if let Some(value) = said(key) {
                     params.insert(key.to_owned(), value.clone());
                 }
+            }
+            if let Some(left) = payload.get("remaining_s").and_then(Value::as_f64) {
+                params.insert("timeout_s".to_owned(), json!(left.floor() as i64));
+            } else if let Some(timeout) = said("timeout_s") {
+                params.insert("timeout_s".to_owned(), timeout.clone());
             }
             params
         }
@@ -4327,5 +4478,493 @@ mod tests {
         .unwrap();
         assert_eq!(out["result"]["inflight"]["user"], "Quarterly report");
         assert_eq!(out["result"]["queued"], json!({"user": "Second"}));
+    }
+
+    // ── BL-03: a question that waits is on screen after a reload or a reconnect ──────────────────
+
+    /// One prompt as Hermes 1.0 lists it in a resume's `prompts` (`CanonicalPendingPrompt`), at generation 4
+    /// in CHAT: an approval or a clarify, as its live event carries it.
+    fn listed(kind: &str, id: &str) -> Value {
+        match kind {
+            "clarify" => {
+                json!({"kind":"clarify","prompt_id":id,"execution_generation":4,"question":"Which?","choices":["a","b"],"multi_select":false})
+            }
+            _ => {
+                json!({"kind":"approval","prompt_id":id,"execution_generation":4,"command":"ls","description":"List the folder","choices":["once","deny"]})
+            }
+        }
+    }
+
+    /// The phone's card for prompt `id` of that kind, as a resume or a replay lists it: an `open_requests`
+    /// entry in the shape a live prompt's request has.
+    fn entry(kind: &str, id: &str) -> Value {
+        match kind {
+            "clarify" => {
+                json!({"id":format!("karga-prompt-{id}"),"method":"clarify","params":{"session_id":CHAT,"questions":[{"qid":id,"question":"Which?","choices":["a","b"],"multi_select":false}]}})
+            }
+            _ => {
+                json!({"id":format!("karga-prompt-{id}"),"method":"approval","params":{"session_id":CHAT,"request_id":id,"command":"ls","description":"List the folder","choices":["once","deny"]}})
+            }
+        }
+    }
+
+    /// A resume's answer with these prompts waiting and `open_requests` as Hermes sent it.
+    fn resumable(prompts: Value, open_requests: Value) -> Value {
+        let mut result = snapshot(true, json!([]));
+        result["prompts"] = prompts;
+        result["open_requests"] = open_requests;
+        result
+    }
+
+    /// The phone replays CHAT's events, and Hermes answers `result`: the answer as the phone gets it.
+    fn replay_answer(wire: &mut Wire, result: Value) -> Value {
+        wire.on_phone_frame(
+            json!({"jsonrpc":"2.0","id":3,"method":"session.events.since","params":{"session_id":CHAT,"last_seen":0}}).to_string(),
+        );
+        serde_json::from_str(&to_phone(wire, reply(3, result))).unwrap()
+    }
+
+    /// One recorded event as a replay lists them: an event frame's `params` (`gateway/session_events.py`,
+    /// `publish`).
+    fn recorded(kind: &str, payload: Value, seq: i64) -> Value {
+        json!({"type":kind,"session_id":CHAT,"execution_generation":4,"replay_epoch":"e","seq":seq,"payload":payload})
+    }
+
+    /// A replay's answer with these events and no open request of Hermes' own.
+    fn replayed(events: Value) -> Value {
+        json!({"events":events,"latest_seq":9,"truncated":false,"count":events.as_array().map(Vec::len).unwrap_or(0),"epoch":"e","open_requests":[]})
+    }
+
+    /// A server with `default` and `ops`, as two wires over one ledger share it.
+    fn two_bots_shared() -> Shared {
+        let roster = crate::bots::Roster::new("default");
+        roster.learn(&[("ops".to_owned(), true)]);
+        Shared::in_memory_with(roster)
+    }
+
+    /// The probe: a resume with one `prompts` entry reaches the phone with one `open_requests` entry, in the
+    /// shape and under the id a live prompt gets; both kinds. Each is in the ledger at its generation and
+    /// counts as asked here: its settling reaches the phone.
+    #[test]
+    fn a_resume_lists_the_prompts_that_wait_as_open_requests() {
+        let mut wire = canonical();
+        let out = resume_answer(
+            &mut wire,
+            resumable(json!([listed("approval", "pr-1")]), json!([])),
+        );
+        assert_eq!(
+            out["result"]["open_requests"],
+            json!([entry("approval", "pr-1")])
+        );
+        assert_eq!(
+            wire.shared.prompts.get("pr-1"),
+            Some(OpenPrompt {
+                session: CHAT.to_owned(),
+                generation: 4,
+                kind: Kind::Approval,
+                bot: None,
+            })
+        );
+        assert_eq!(
+            wire.on_hermes_frame(settled("approval", "pr-1")),
+            FromHermes::ToPhone(
+                json!({"jsonrpc":"2.0","method":"event","params":{"type":"request.cancel","session_id":CHAT,"payload":{"id":"karga-prompt-pr-1","method":"approval","reason":"resolved"}}}).to_string()
+            ),
+            "the card was asked here: its settling reaches the phone"
+        );
+        let out = resume_answer(
+            &mut wire,
+            resumable(json!([listed("clarify", "pr-2")]), json!([])),
+        );
+        assert_eq!(
+            out["result"]["open_requests"],
+            json!([entry("clarify", "pr-2")])
+        );
+        assert_eq!(
+            wire.shared.prompts.get("pr-2").map(|prompt| prompt.kind),
+            Some(Kind::Clarify)
+        );
+        assert_eq!(
+            wire.on_hermes_frame(settled("clarify", "pr-2")),
+            FromHermes::ToPhone(
+                json!({"jsonrpc":"2.0","method":"event","params":{"type":"request.cancel","session_id":CHAT,"payload":{"id":"karga-prompt-pr-2","method":"clarify","reason":"resolved"}}}).to_string()
+            )
+        );
+    }
+
+    /// Hermes' own `srq-` entries come first and are not touched; `open_requests` is made when it is null or
+    /// absent, and only when there is something to add. A `session.activate`'s answer is read as a resume's.
+    #[test]
+    fn an_srq_entry_comes_first_untouched_and_a_null_open_requests_is_made() {
+        let mut wire = canonical();
+        let srq = json!({"id":"srq-000000000000000000000000","method":"sudo","params":{"session_id":CHAT,"request_id":"srq-000000000000000000000000","command":"ls"}});
+        let out = resume_answer(
+            &mut wire,
+            resumable(json!([listed("approval", "pr-1")]), json!([srq])),
+        );
+        assert_eq!(
+            out["result"]["open_requests"],
+            json!([srq, entry("approval", "pr-1")])
+        );
+        // A null is as good as absent.
+        let out = resume_answer(
+            &mut wire,
+            resumable(json!([listed("approval", "pr-1")]), Value::Null),
+        );
+        assert_eq!(
+            out["result"]["open_requests"],
+            json!([entry("approval", "pr-1")])
+        );
+        // Nothing waiting: a null stays null.
+        let out = resume_answer(&mut wire, resumable(json!([]), Value::Null));
+        assert_eq!(out["result"]["open_requests"], Value::Null);
+        // Nothing waiting and nothing there: the answer is not touched.
+        let mut none = resumable(json!([]), Value::Null);
+        none.as_object_mut().unwrap().remove("open_requests");
+        wire.on_phone_frame(
+            json!({"jsonrpc":"2.0","id":2,"method":"session.resume","params":{"session_id":CHAT}})
+                .to_string(),
+        );
+        let frame = reply(2, none);
+        assert_eq!(to_phone(&mut wire, frame.clone()), frame);
+        // A `session.activate` goes up as a resume; its answer is read as one's here too.
+        rewritten(wire.on_phone_frame(
+            json!({"jsonrpc":"2.0","id":5,"method":"session.activate","params":{"session_id":CHAT}}).to_string(),
+        ));
+        let out: Value = serde_json::from_str(&to_phone(
+            &mut wire,
+            reply(5, resumable(json!([listed("clarify", "pr-2")]), json!([]))),
+        ))
+        .unwrap();
+        assert_eq!(
+            out["result"]["open_requests"],
+            json!([entry("clarify", "pr-2")])
+        );
+    }
+
+    /// Only a resume's and a replay's answers are listed from: another method's, with prompts listed, passes
+    /// as it came.
+    #[test]
+    fn an_answer_to_another_method_lists_nothing() {
+        let mut wire = canonical();
+        wire.on_phone_frame(
+            json!({"jsonrpc":"2.0","id":7,"method":"session.create","params":{"source":"karga"}})
+                .to_string(),
+        );
+        let frame = reply(7, resumable(json!([listed("approval", "pr-1")]), json!([])));
+        assert_eq!(to_phone(&mut wire, frame.clone()), frame);
+        assert_eq!(wire.cards.get("pr-1"), None, "no card was asked here");
+    }
+
+    /// A prompt this socket asked already, by a live event or an earlier resume, is listed again — the phone
+    /// keys its card by id — and nothing is doubled in the ledger.
+    #[test]
+    fn a_prompt_asked_already_is_listed_again_and_nothing_is_doubled() {
+        let mut wire = canonical();
+        let out = resume_answer(
+            &mut wire,
+            resumable(json!([listed("clarify", "pr-1")]), json!([])),
+        );
+        assert_eq!(
+            out["result"]["open_requests"],
+            json!([entry("clarify", "pr-1")])
+        );
+        let out = resume_answer(
+            &mut wire,
+            resumable(
+                json!([listed("clarify", "pr-1"), listed("approval", "pr-2")]),
+                json!([]),
+            ),
+        );
+        assert_eq!(
+            out["result"]["open_requests"],
+            json!([entry("clarify", "pr-1"), entry("approval", "pr-2")]),
+            "once each, whatever came before"
+        );
+        assert_eq!(wire.shared.prompts.len(), 2);
+        assert_eq!(wire.cards.get("pr-1"), Some(&Card::Up));
+        // Asked live as well, in between: still one, and still the card the settling takes down.
+        ask(&mut wire, "clarify", "pr-1");
+        let out = resume_answer(
+            &mut wire,
+            resumable(json!([listed("clarify", "pr-1")]), json!([])),
+        );
+        assert_eq!(
+            out["result"]["open_requests"],
+            json!([entry("clarify", "pr-1")])
+        );
+        assert_eq!(wire.shared.prompts.len(), 2);
+        assert!(matches!(
+            wire.on_hermes_frame(settled("clarify", "pr-1")),
+            FromHermes::ToPhone(_)
+        ));
+    }
+
+    /// A prompt this phone answered a moment ago and that the resume still lists (it was on its way) is not
+    /// listed again: the app takes that card down itself. An answer Hermes refuses for good is not an
+    /// answer: the card is up again, and listed. The mark goes when the prompt settles.
+    #[test]
+    fn a_prompt_answered_here_a_moment_ago_is_not_listed_again() {
+        let mut wire = canonical();
+        ask(&mut wire, "clarify", "pr-1");
+        let sent = rewritten(wire.on_phone_frame(
+            response("karga-prompt-pr-1", json!({"answers": {"pr-1": "a"}})).to_string(),
+        ));
+        assert_eq!(wire.cards.get("pr-1"), Some(&Card::Answered));
+        let out = resume_answer(
+            &mut wire,
+            resumable(json!([listed("clarify", "pr-1")]), json!([])),
+        );
+        assert_eq!(
+            out["result"]["open_requests"],
+            json!([]),
+            "{}",
+            out["result"]
+        );
+        // Refused for good: the card is up again, and listed.
+        wire.on_hermes_frame(
+            json!({"jsonrpc":"2.0","id":sent["id"],"error":{"code":4001,"message":"storage_unavailable","data":{"reason":"storage_unavailable"}}}).to_string(),
+        );
+        assert_eq!(wire.cards.get("pr-1"), Some(&Card::Up));
+        let out = resume_answer(
+            &mut wire,
+            resumable(json!([listed("clarify", "pr-1")]), json!([])),
+        );
+        assert_eq!(
+            out["result"]["open_requests"],
+            json!([entry("clarify", "pr-1")])
+        );
+        // The same for an approval the app answers its own way, `approval.respond`.
+        ask(&mut wire, "approval", "pr-2");
+        rewritten(wire.on_phone_frame(
+            json!({"jsonrpc":"2.0","id":9,"method":"approval.respond","params":{"session_id":CHAT,"request_id":"pr-2","choice":"once"}}).to_string(),
+        ));
+        assert_eq!(wire.cards.get("pr-2"), Some(&Card::Answered));
+        let out = resume_answer(
+            &mut wire,
+            resumable(json!([listed("approval", "pr-2")]), json!([])),
+        );
+        assert_eq!(out["result"]["open_requests"], json!([]));
+        wire.on_hermes_frame(
+            json!({"jsonrpc":"2.0","id":9,"error":{"code":4001,"message":"storage_unavailable","data":{"reason":"storage_unavailable"}}}).to_string(),
+        );
+        let out = resume_answer(
+            &mut wire,
+            resumable(json!([listed("approval", "pr-2")]), json!([])),
+        );
+        assert_eq!(
+            out["result"]["open_requests"],
+            json!([entry("approval", "pr-2")])
+        );
+        // Answered and taken: the mark stays while the prompt waits, for a resume on its way; it goes when
+        // the prompt settles, and no cancel follows an answer this phone gave.
+        ask(&mut wire, "clarify", "pr-3");
+        rewritten(wire.on_phone_frame(
+            response("karga-prompt-pr-3", json!({"answers": {"pr-3": "a"}})).to_string(),
+        ));
+        assert_eq!(wire.cards.get("pr-3"), Some(&Card::Answered));
+        assert_eq!(
+            wire.on_hermes_frame(settled("clarify", "pr-3")),
+            FromHermes::Dropped
+        );
+        assert_eq!(
+            wire.cards.get("pr-3"),
+            None,
+            "the mark went with the prompt"
+        );
+    }
+
+    /// The answer to a card a resume listed reaches the right bot on a socket that never saw the event: the
+    /// ledger keeps the chat's bot from the socket that did. A prompt the new socket lists counts as asked
+    /// there: its settling reaches the phone.
+    #[test]
+    fn an_answer_to_a_listed_card_reaches_the_right_bot_on_a_new_socket() {
+        let shared = two_bots_shared();
+        let mut first = Wire::new(shared.clone());
+        to_phone(&mut first, READY_CANONICAL.to_owned());
+        opened_in_ops(&mut first);
+        ask(&mut first, "clarify", "pr-1");
+        ask(&mut first, "clarify", "pr-2");
+        drop(first);
+        let mut second = Wire::new(shared.clone());
+        to_phone(&mut second, READY_CANONICAL.to_owned());
+        let out = resume_answer(
+            &mut second,
+            resumable(
+                json!([listed("clarify", "pr-1"), listed("clarify", "pr-2")]),
+                json!([]),
+            ),
+        );
+        assert_eq!(
+            out["result"]["open_requests"],
+            json!([entry("clarify", "pr-1"), entry("clarify", "pr-2")])
+        );
+        // Settled elsewhere: the phone hears of it on this socket.
+        assert!(matches!(
+            second.on_hermes_frame(settled("clarify", "pr-2")),
+            FromHermes::ToPhone(_)
+        ));
+        // Answered here: with the bot the chat is in, though this socket never heard it.
+        let out = rewritten(second.on_phone_frame(
+            response("karga-prompt-pr-1", json!({"answers": {"pr-1": "a"}})).to_string(),
+        ));
+        assert_eq!(
+            out["params"],
+            json!({"session_id":CHAT,"execution_generation":4,"prompt_id":"pr-1","answer":"a","profile":"ops"})
+        );
+    }
+
+    /// A replay's raw events: a prompt opened and not settled later in the list is listed as a resume lists
+    /// it, with the generation from the event or its payload; one settled in the list leaves the ledger and
+    /// this socket's marks. The events themselves are not changed.
+    #[test]
+    fn a_replay_lists_the_prompts_it_opens_and_settles_the_ones_it_settles() {
+        let mut wire = canonical();
+        // Asked live, so the ledger and this socket know it; the replay will settle it.
+        ask(&mut wire, "clarify", "pr-2");
+        // The generation on the payload alone, for one.
+        let mut on_payload = recorded(
+            "clarify.request",
+            json!({"kind":"clarify","prompt_id":"pr-4","execution_generation":6,"question":"Which?","choices":["a"],"multi_select":true}),
+            5,
+        );
+        on_payload
+            .as_object_mut()
+            .unwrap()
+            .remove("execution_generation");
+        let events = json!([
+            recorded(
+                "clarify.request",
+                json!({"kind":"clarify","prompt_id":"pr-1","execution_generation":4,"question":"Which?","choices":["a","b"],"multi_select":false}),
+                1
+            ),
+            recorded(
+                "clarify.request",
+                json!({"kind":"clarify","prompt_id":"pr-2","execution_generation":4,"question":"Which?","choices":["a"],"multi_select":false}),
+                2
+            ),
+            recorded(
+                "clarify.settled",
+                json!({"prompt_id":"pr-2","execution_generation":4}),
+                3
+            ),
+            recorded(
+                "approval.request",
+                json!({"kind":"approval","prompt_id":"pr-3","command":"ls","choices":["once","deny"]}),
+                4
+            ),
+            on_payload,
+            recorded("message.delta", json!({"text":"x"}), 6),
+        ]);
+        let out = replay_answer(&mut wire, replayed(events.clone()));
+        assert_eq!(
+            out["result"]["open_requests"],
+            json!([
+                entry("clarify", "pr-1"),
+                // What the event carried, and nothing more: this one said no description.
+                json!({"id":"karga-prompt-pr-3","method":"approval","params":{"session_id":CHAT,"request_id":"pr-3","command":"ls","choices":["once","deny"]}}),
+                json!({"id":"karga-prompt-pr-4","method":"clarify","params":{"session_id":CHAT,"questions":[{"qid":"pr-4","question":"Which?","choices":["a"],"multi_select":true}]}})
+            ]),
+            "opened and never settled, in order"
+        );
+        assert_eq!(out["result"]["events"], events, "the replay is not changed");
+        assert!(
+            wire.shared.prompts.get("pr-2").is_none(),
+            "settled in the replay: out of the ledger"
+        );
+        assert_eq!(wire.cards.get("pr-2"), None, "and its mark on this socket");
+        assert_eq!(
+            wire.shared
+                .prompts
+                .get("pr-3")
+                .map(|prompt| (prompt.kind, prompt.generation)),
+            Some((Kind::Approval, 4)),
+            "the event's generation"
+        );
+        assert_eq!(
+            wire.shared
+                .prompts
+                .get("pr-4")
+                .map(|prompt| prompt.generation),
+            Some(6),
+            "the payload's"
+        );
+        assert_eq!(
+            wire.cards.get("pr-3"),
+            Some(&Card::Up),
+            "asked here by the listing"
+        );
+        assert!(matches!(
+            wire.on_hermes_frame(settled("approval", "pr-3")),
+            FromHermes::ToPhone(_)
+        ));
+        // Settled alone: a prompt this socket asked live leaves too, with its mark, and nothing is listed.
+        ask(&mut wire, "clarify", "pr-9");
+        let out = replay_answer(
+            &mut wire,
+            replayed(json!([recorded(
+                "clarify.settled",
+                json!({"prompt_id":"pr-9"}),
+                7
+            )])),
+        );
+        assert_eq!(out["result"]["open_requests"], json!([]));
+        assert!(wire.shared.prompts.get("pr-9").is_none());
+        assert_eq!(wire.cards.get("pr-9"), None);
+    }
+
+    /// The card's `timeout_s` is what Hermes says is left, rounded down; without that, the timeout the prompt
+    /// was asked with. A null on a field the card copies is as good as absent: the phone's models read none.
+    #[test]
+    fn a_listed_cards_timeout_is_the_time_left_and_a_null_field_is_left_out() {
+        let mut wire = canonical();
+        let mut left = listed("approval", "pr-1");
+        left["remaining_s"] = json!(41.7);
+        left["timeout_s"] = json!(120);
+        let mut plain = listed("approval", "pr-2");
+        plain["timeout_s"] = json!(120);
+        let mut bare = listed("approval", "pr-3");
+        bare["command"] = Value::Null;
+        bare["description"] = Value::Null;
+        bare["edit"] = Value::Null;
+        bare["timeout_s"] = Value::Null;
+        let out = resume_answer(&mut wire, resumable(json!([left, plain, bare]), json!([])));
+        let open = out["result"]["open_requests"].as_array().unwrap();
+        assert_eq!(open[0]["params"]["timeout_s"], 41, "{}", open[0]);
+        assert_eq!(open[1]["params"]["timeout_s"], 120);
+        assert!(open[2]["params"].get("timeout_s").is_none(), "{}", open[2]);
+        assert!(open[2]["params"].get("command").is_none());
+        assert_eq!(
+            keys(&open[2]["params"]),
+            ["choices", "request_id", "session_id"]
+        );
+    }
+
+    /// On the legacy wire the answer is the apps' own already: byte for byte, a resume's and a replay's, and
+    /// no card is asked here.
+    #[test]
+    fn on_the_legacy_wire_a_resume_and_a_replay_pass_byte_for_byte() {
+        let mut wire = Wire::new(Shared::in_memory());
+        to_phone(&mut wire, READY_LEGACY.to_owned());
+        wire.on_phone_frame(
+            json!({"jsonrpc":"2.0","id":2,"method":"session.resume","params":{"session_id":CHAT}})
+                .to_string(),
+        );
+        let frame = reply(2, resumable(json!([listed("approval", "pr-1")]), json!([])));
+        assert_eq!(to_phone(&mut wire, frame.clone()), frame);
+        wire.on_phone_frame(
+            json!({"jsonrpc":"2.0","id":3,"method":"session.events.since","params":{"session_id":CHAT,"last_seen":0}}).to_string(),
+        );
+        let frame = reply(
+            3,
+            replayed(json!([recorded(
+                "clarify.request",
+                json!({"kind":"clarify","prompt_id":"pr-2","question":"Which?","choices":["a"]}),
+                1
+            )])),
+        );
+        assert_eq!(to_phone(&mut wire, frame.clone()), frame);
+        assert_eq!(wire.cards.get("pr-1"), None);
+        assert_eq!(wire.cards.get("pr-2"), None);
     }
 }

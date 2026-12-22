@@ -753,3 +753,159 @@ async fn a_question_in_the_second_bot_is_answered_in_that_bot_by_every_way_the_p
     assert_ne!(again, id, "the retry is a call of its own");
     settle_and_answer(&mut upstream, &mut cli, again, "pr-4").await;
 }
+
+/// BL-03 end to end, through the real router, guard and both pumps: a question is asked in a chat of the
+/// second bot, the phone's socket drops, and on the next socket — whose step never saw the event — the
+/// resume's answer carries the questions that wait as open requests, the field the phone reads cards
+/// from. A card the listing put up comes down with Hermes' settling; the answer the phone gives on the new
+/// socket reaches the gateway as a `clarify.respond` with the bot's name, which the ledger kept from the
+/// first.
+#[tokio::test]
+async fn a_question_that_waited_through_a_dropped_socket_is_answered_on_the_next() {
+    use tokio::net::TcpListener;
+    // Two sockets of the phone, so two connections of the gateway: one accepted per socket.
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind upstream");
+    let side = spawn_sidecar_with_bots(
+        listener.local_addr().unwrap().port(),
+        IDLE,
+        &[&test_key(1)],
+        "default",
+        &["ops"],
+    )
+    .await;
+    async fn accept(listener: &TcpListener) -> UpWs {
+        let (stream, _) = listener.accept().await.expect("upstream accept");
+        tokio_tungstenite::accept_async(stream)
+            .await
+            .expect("upstream handshake")
+    }
+    async fn json_from<S>(ws: &mut S) -> serde_json::Value
+    where
+        S: futures_util::Stream<Item = Result<TM, tokio_tungstenite::tungstenite::Error>> + Unpin,
+    {
+        match recv_msg(ws, RECV_SLACK).await {
+            TM::Text(t) => serde_json::from_str(&t).expect("json"),
+            other => panic!("expected a text frame, got {other:?}"),
+        }
+    }
+    async fn ready(upstream: &mut UpWs, cli: &mut Ws) {
+        let ready = r#"{"jsonrpc":"2.0","method":"event","params":{"type":"gateway.ready","payload":{"skin":{},"change_events":true,"heartbeat":true,"resumed_handshake":true,"session_authority":true}}}"#;
+        upstream.send(TM::Text(ready.to_owned())).await.unwrap();
+        match recv_msg(cli, RECV_SLACK).await {
+            TM::Text(t) => assert!(t.contains("gateway.ready"), "{t}"),
+            other => panic!("expected gateway.ready, got {other:?}"),
+        }
+    }
+    const CHAT: &str = "local-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    const STORED: &str = "local-fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
+
+    // 1. The first socket: the phone opens a chat in `ops`, and Hermes asks in it. The phone gets the
+    //    request it knows and does not answer yet.
+    let mut cli = signed_connect(side.addr, &test_key(1))
+        .await
+        .expect("upgrade");
+    let mut upstream = accept(&listener).await;
+    ready(&mut upstream, &mut cli).await;
+    cli.send(TM::Text(
+        serde_json::json!({"jsonrpc":"2.0","id":7,"method":"session.create","params":{"source":"karga","profile":"ops"}})
+            .to_string(),
+    ))
+    .await
+    .unwrap();
+    let create = json_from(&mut upstream).await;
+    assert_eq!(create["method"], "session.create");
+    assert_eq!(create["params"]["profile"], "ops");
+    upstream
+        .send(TM::Text(
+            serde_json::json!({"jsonrpc":"2.0","id":7,"result":{"session_id":CHAT,"stored_session_id":STORED,"execution_generation":4,"running":true,"info":{"title":null}}}).to_string(),
+        ))
+        .await
+        .unwrap();
+    json_from(&mut cli).await;
+    upstream
+        .send(TM::Text(
+            serde_json::json!({"jsonrpc":"2.0","method":"event","params":{"type":"clarify.request","session_id":CHAT,"execution_generation":4,"payload":{"kind":"clarify","prompt_id":"pr-1","execution_generation":4,"question":"Which?","choices":["a","b"],"multi_select":false}}}).to_string(),
+        ))
+        .await
+        .unwrap();
+    let seen = json_from(&mut cli).await;
+    assert_eq!(
+        seen["id"], "karga-prompt-pr-1",
+        "the question, as the request the phone knows: {seen}"
+    );
+
+    // 2. The phone's socket drops, the question waiting.
+    drop(cli);
+    drop(upstream);
+
+    // 3. A new socket, whose step never saw the event. The phone resumes the stored chat as the app does,
+    //    naming no bot; Hermes' answer carries the question in `prompts` and no open request of its own.
+    let mut cli = signed_connect(side.addr, &test_key(1))
+        .await
+        .expect("upgrade again");
+    let mut upstream = accept(&listener).await;
+    ready(&mut upstream, &mut cli).await;
+    cli.send(TM::Text(
+        serde_json::json!({"jsonrpc":"2.0","id":2,"method":"session.resume","params":{"session_id":STORED,"source":"karga"}})
+            .to_string(),
+    ))
+    .await
+    .unwrap();
+    let resume = json_from(&mut upstream).await;
+    assert_eq!(resume["method"], "session.resume");
+    assert_eq!(resume["params"]["session_id"], STORED);
+    let question = serde_json::json!({"kind":"clarify","prompt_id":"pr-1","execution_generation":4,"question":"Which?","choices":["a","b"],"multi_select":false});
+    let other = serde_json::json!({"kind":"clarify","prompt_id":"pr-2","execution_generation":4,"question":"Why?","choices":["c"],"multi_select":false});
+    upstream
+        .send(TM::Text(
+            serde_json::json!({"jsonrpc":"2.0","id":2,"result":{"session_id":CHAT,"stored_session_id":STORED,"execution_generation":4,"authority_epoch":3,"replay_epoch":"e","messages":[],"message_count":0,"running":true,"pending":[],"prompts":[question, other],"open_requests":[],"info":{"title":null}}}).to_string(),
+        ))
+        .await
+        .unwrap();
+    let resumed = json_from(&mut cli).await;
+    assert_eq!(resumed["id"], 2);
+    assert_eq!(
+        resumed["result"]["open_requests"],
+        serde_json::json!([
+            {"id":"karga-prompt-pr-1","method":"clarify","params":{"session_id":CHAT,"questions":[{"qid":"pr-1","question":"Which?","choices":["a","b"],"multi_select":false}]}},
+            {"id":"karga-prompt-pr-2","method":"clarify","params":{"session_id":CHAT,"questions":[{"qid":"pr-2","question":"Why?","choices":["c"],"multi_select":false}]}}
+        ]),
+        "the questions that wait are on cards: {resumed}"
+    );
+    assert_eq!(
+        resumed["result"]["prompts"],
+        serde_json::json!([question, other]),
+        "Hermes' own list is where it was"
+    );
+
+    // 4. The second is settled elsewhere: a card the listing put up on this socket comes down with the
+    //    cancel, as a live event's does.
+    upstream
+        .send(TM::Text(
+            serde_json::json!({"jsonrpc":"2.0","method":"event","params":{"type":"clarify.settled","session_id":CHAT,"payload":{"prompt_id":"pr-2","execution_generation":4}}}).to_string(),
+        ))
+        .await
+        .unwrap();
+    let cancel = json_from(&mut cli).await;
+    assert_eq!(
+        cancel,
+        serde_json::json!({"jsonrpc":"2.0","method":"event","params":{"type":"request.cancel","session_id":CHAT,"payload":{"id":"karga-prompt-pr-2","method":"clarify","reason":"resolved"}}})
+    );
+
+    // 5. The phone answers the first: the gateway gets the call with the bot's name, which this socket
+    //    never heard: the ledger kept it from the first one.
+    cli.send(TM::Text(
+        serde_json::json!({"jsonrpc":"2.0","id":"karga-prompt-pr-1","result":{"answers":{"pr-1":"a"}}}).to_string(),
+    ))
+    .await
+    .unwrap();
+    let sent = json_from(&mut upstream).await;
+    assert_eq!(sent["method"], "clarify.respond", "{sent}");
+    assert_eq!(
+        sent["params"],
+        serde_json::json!({"session_id":CHAT,"execution_generation":4,"prompt_id":"pr-1","answer":"a","profile":"ops"}),
+        "answered in ops, as the chat was opened"
+    );
+}

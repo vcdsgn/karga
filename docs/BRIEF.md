@@ -154,9 +154,9 @@ Written 2026-12-22 from a read of the whole repository at `a2ff4516`, the open i
 
 | Lane | Files | Order |
 | --- | --- | --- |
-| Server wire | `C/wire.rs` | BL-03, then the server half of BL-11 |
+| Server wire | `C/wire.rs` | the server half of BL-11 |
 | Server push | `C/observer.rs` | BL-05 |
-| Chat core | `A/ui/karga/chat/GatewayChatPort.kt`, `A/ui/chat/TypedChat.kt` | BL-07, BL-09, BL-08, BL-10, BL-16, BL-11, BL-12, BL-54, BL-40, BL-31, BL-32 |
+| Chat core | `A/ui/karga/chat/GatewayChatPort.kt`, `A/ui/chat/TypedChat.kt` | BL-07, BL-09, BL-08, BL-10, BL-16, BL-03, BL-11, BL-12, BL-54, BL-40, BL-31, BL-32 |
 | Notices | `A/notify/`, `A/ClientRuntime.kt`, `A/MainActivity.kt` | BL-13, BL-14, BL-15, BL-35, BL-33 |
 | Screens | `A/ui/chat/KargaChatScreen.kt`, `KargaChatStage.kt`, `KargaChatsHost.kt` | BL-20 to BL-27, then BL-36, BL-37, BL-46 |
 | Mac | `karga-client-macos/` | BL-50, BL-51, BL-52 |
@@ -167,18 +167,17 @@ Written 2026-12-22 from a read of the whole repository at `a2ff4516`, the open i
 ### Stage 1: nothing is lost, and every answer arrives
 
 #### BL-03 A question that waits is on screen after a reload or a reconnect
-Lane: server wire, then chat core · Size M · Priority 1 · Closes #22 · Needs BL-04 · *Proven* (server half)
+Lane: chat core · Size M · Priority 1 · Closes #22 · With the app half of BL-04 · *Proven* · The server half is built
 
-**Why.** #22 was left open because "a resume does not list a question that waits". It does: Hermes 1.0's answer to `session.resume` carries them in `prompts` (`H/tui_gateway/contracts/canonical_sessions.py`, `CanonicalSnapshot.prompts`: kind, `prompt_id`, question, choices, `multi_select`, `remaining_s`, `deadline_at`, `restored`). Karga reads it for context only (`questions_in`) and forwards an empty `open_requests`, which is the field the phone reads.
+karga-core lists the approvals and questions that wait in `open_requests`, the field the phone shows cards from, in the answers to `session.resume` and to a replay.
 
 **Change**
-1. In `on_hermes_frame`, for an answer to `session.resume`, append each entry of `prompts` to `open_requests` in the shape and with the id a live prompt gets (`karga-prompt-<prompt_id>`, `prompt_request`), once each, and leave `srq-` entries alone.
-2. App: `waitingCards` and `joinOpenChat` (`GatewayChatPort`) must put the card up when the resume says a turn runs, on a cold start, a reopened chat and a reconnect.
-3. While a card waits the line does not read "Thinking" (`waitingOnPerson` already does this once the card is there).
+1. App: `waitingCards` and `joinOpenChat` (`GatewayChatPort`) must put the card up when the resume says a turn runs, on a cold start, a reopened chat and a reconnect, and take down one the server no longer lists: a replay carries `approval.settled` and `clarify.settled` as they came, which the app does not read.
+2. While a card waits the line does not read "Thinking" (`waitingOnPerson` already does this once the card is there).
 
-**Tests.** The probe that failed: a resume with one `prompts` entry reaches the phone with one `open_requests` entry. `GatewayChatWatchTest`: the card is on the running turn after a cold open and after a reconnect, once, and leaves when settled elsewhere.
+**Tests.** `GatewayChatWatchTest`: the card is on the running turn after a cold open and after a reconnect, once, and leaves when settled elsewhere.
 
-**Done.** On a device: raise a question, kill the app, open it, answer. Hermes' record says `answered`. The same after 35 s offline.
+**Done.** `scripts/qa-karga-device.py question-after-kill` and `question-offline` pass, and Hermes' record says `answered`.
 
 #### BL-04 A chat opened while the bot works says so
 Lane: chat core, with BL-03 · Size S · Priority 1 · Part of #22 and #23 · *Read* · The server half is built
