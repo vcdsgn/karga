@@ -82,9 +82,8 @@ internal fun KargaChatsHost(
     /** Flow 17: the drawer is open over the chat. */
     drawer: Boolean,
     onDrawer: (Boolean) -> Unit,
-    /** The chat on screen, so deleting it clears the screen; set when a chat opens, cleared by New chat. */
+    /** The chat on screen, the controller's (BL-10), so the drawer marks it and deleting it clears the screen. */
     openId: String?,
-    onOpenId: (String?) -> Unit,
     /** The paired server address, shown in the drawer. */
     serverHost: String,
     onOpenAutomations: () -> Unit,
@@ -197,7 +196,6 @@ internal fun KargaChatsHost(
                 },
                 onNewChat = {
                     chat.newChat()
-                    onOpenId(null)
                     onDrawer(false)
                 },
                 onTasks = {},
@@ -217,9 +215,9 @@ internal fun KargaChatsHost(
                     }
                     onOpenCapabilities()
                 },
+                // a reply still running keeps its chat on screen: the controller marks the open chat only when it takes the switch
                 onChat = { id ->
-                    // a reply still running keeps its chat on screen: the open chat changes only when the switch was made
-                    if (chat.openChat(id)) onOpenId(id)
+                    chat.openChat(id)
                     onDrawer(false)
                 },
                 onChatActions = { id -> actionsFor = chatRows.firstOrNull { it.id == id } },
@@ -247,7 +245,7 @@ internal fun KargaChatsHost(
             results = filterChats(chatRows, searchQuery).map { KargaChatSearchResult(it.id, it.title) },
             openId = openId,
             onOpen = { id ->
-                if (chat.openChat(id)) onOpenId(id)
+                chat.openChat(id)
                 searching = false
             },
             onActions = { id -> actionsFor = chatRows.firstOrNull { it.id == id } },
@@ -423,10 +421,7 @@ internal fun KargaChatsHost(
                     deleteFor = null
                     scope.launch {
                         if (chat.deleteChat(deleteChat.id)) {
-                            if (openId == deleteChat.id) {
-                                chat.newChat()
-                                onOpenId(null)
-                            }
+                            if (openId == deleteChat.id) chat.newChat()
                             chatRows = chat.chats()
                         }
                     }

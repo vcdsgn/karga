@@ -9,6 +9,7 @@ import com.karga.android.net.InMemoryWatermarks
 import com.karga.android.net.ScriptedTransport
 import com.karga.android.net.SessionStore
 import com.karga.android.net.TestFrames
+import com.karga.android.ui.chat.ChatOpen
 import com.karga.android.ui.chat.ChatSummary
 import com.karga.android.ui.chat.ModelChoiceRow
 import com.karga.android.ui.chat.ModelChoiceProvider
@@ -120,7 +121,7 @@ class GatewayChatComputeTest {
         assertTrue("nothing is mapped before the answer", h.compute.uses.get() == 0)
         h.answerLatest("session.resume", resumed("user" to "Hi", "assistant" to "Hello"))
         runCurrent()
-        assertEquals(listOf(TypedChatTurn("Hi", "Hello", TypedChatTurn.Status.Complete)), opened.await())
+        assertEquals(listOf(TypedChatTurn("Hi", "Hello", TypedChatTurn.Status.Complete)), (opened.await() as ChatOpen.Opened).turns)
         assertEquals("stored-1", h.port.openStoredChat.value)
         assertTrue("the rows were mapped on compute", h.compute.uses.get() > 0)
     }

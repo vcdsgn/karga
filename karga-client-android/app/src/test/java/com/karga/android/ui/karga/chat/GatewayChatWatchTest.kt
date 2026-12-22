@@ -9,12 +9,16 @@ import com.karga.android.net.InMemoryWatermarks
 import com.karga.android.net.ScriptedTransport
 import com.karga.android.net.SessionStore
 import com.karga.android.net.TestFrames
+import com.karga.android.ui.chat.ChatOpen
 import com.karga.android.ui.chat.ChatResync
 import com.karga.android.ui.chat.SettingResult
 import com.karga.android.ui.chat.TypedChatController
 import com.karga.android.ui.chat.TypedChatTurn
 import com.karga.android.ui.chat.TypedChatUpdate
+import kotlin.coroutines.CoroutineContext
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlin.coroutines.EmptyCoroutineContext
 import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -27,7 +31,9 @@ import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.put
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -59,8 +65,21 @@ private fun ScriptedTransport.answerLatest(method: String, result: String) {
 @Config(sdk = [34], application = Application::class)
 class GatewayChatWatchTest {
 
+    /** A dispatcher that keeps what it is given until [run]: the port's compute, held back. */
+    private class HeldCompute : CoroutineDispatcher() {
+        private val kept = ArrayDeque<Runnable>()
+
+        override fun dispatch(context: CoroutineContext, block: Runnable) {
+            kept += block
+        }
+
+        fun run() {
+            while (kept.isNotEmpty()) kept.removeFirst().run()
+        }
+    }
+
     /** The chat port over a scripted socket: the test answers every request exactly once. */
-    private class Harness(val scope: TestScope) {
+    private class Harness(val scope: TestScope, compute: CoroutineContext = EmptyCoroutineContext) {
         val transport = ScriptedTransport()
         val watermarks = InMemoryWatermarks()
         val client = GatewayClient(
@@ -74,10 +93,13 @@ class GatewayChatWatchTest {
         val clients = MutableStateFlow<GatewayClient?>(client)
         /** The socket of the client built in the first one's place, once there is one. */
         var laterTransport: ScriptedTransport? = null
+
+        /** The client published now: the first, or the one built in its place by the last [replaced]. */
+        private var current: GatewayClient = client
         val sessions = InMemorySessionStore()
         /** karga #29: the app back in the foreground, as MainActivity.onStart says it through the runtime. */
         val returns = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
-        val port = GatewayChatPort(clients, sessions, scope = scope.backgroundScope, returns = returns)
+        val port = GatewayChatPort(clients, sessions, scope = scope.backgroundScope, returns = returns, compute = compute)
 
         /** BL-09: Hermes 1.0's first frame says the chats are behind a session authority, each counted in an epoch of its own. */
         var sessionAuthority = false
@@ -106,7 +128,7 @@ class GatewayChatWatchTest {
          * stopped, a new one is built on a new socket with the same watermarks, started and published. Online here.
          */
         fun replaced(): ScriptedTransport {
-            client.stop()
+            current.stop()
             scope.runCurrent()
             val wire = ScriptedTransport()
             val built = GatewayClient(
@@ -117,6 +139,7 @@ class GatewayChatWatchTest {
                 backoff = BackoffPolicy(jitterRatio = 0.0),
             )
             laterTransport = wire
+            current = built
             built.start()
             clients.value = built
             scope.runCurrent()
@@ -833,6 +856,18 @@ class GatewayChatWatchTest {
         assertEquals("the card goes with the rows, on the running turn", listOf(approvalOf("srq-81")), after.waiting)
     }
 
+    /** Answers the newest frame of [method] with a refusal, as Hermes does; [data] is the error's data. */
+    private fun ScriptedTransport.refuseLatest(method: String, code: Int, message: String, data: String? = null) {
+        val request = sent.last { it.contains("\"$method\"") }
+        val id = Json.parseToJsonElement(request).jsonObject.getValue("id").jsonPrimitive.content
+        val error = buildJsonObject {
+            put("code", code)
+            put("message", message)
+            data?.let { put("data", Json.parseToJsonElement(it)) }
+        }
+        frame("""{"jsonrpc":"2.0","id":$id,"error":$error}""")
+    }
+
     /** `session.resume`'s answer with the transcript left out (`defer_history`, Hermes 1.0.0): what runs, and nothing else. */
     private fun deferred(running: Boolean, inflightUser: String? = null, inflightAssistant: String = "") =
         """{"session_id":"rt-1","stored_session_id":"stored-1","message_count":2,"messages":[],"hydrating":false,"running":$running,"info":{}""" +
@@ -845,12 +880,42 @@ class GatewayChatWatchTest {
     private fun resumedRows(running: Boolean, rows: String, inflight: String = "") =
         """{"session_id":"rt-1","stored_session_id":"stored-1","message_count":0,"messages":[$rows],"running":$running,"info":{}$inflight}"""
 
+    /**
+     * The chat is on screen as a launch leaves it: its rows were read for the screen ([GatewayChatPort.history]), so a
+     * return to the app and a reconnect that missed nothing trust the screen to hold them (BL-08). The follower's join
+     * is answered before, as the setups that follow it expect.
+     */
+    private suspend fun TestScope.restored(h: Harness) {
+        val restoring = backgroundScope.async { h.port.history() }
+        runCurrent()
+        h.answerLatest("session.resume", resumed(running = false, "user" to "Hi", "assistant" to "Hello"))
+        runCurrent()
+        assertEquals("the rows, as turns", listOf(TypedChatTurn("Hi", "Hello", TypedChatTurn.Status.Complete)), (restoring.await() as ChatOpen.Opened).turns)
+    }
+
+    /** The open chat on screen with its rows, nothing running, its follower joined: what a launch or an open leaves. */
+    private suspend fun TestScope.screenReady(h: Harness) {
+        following(h)
+        h.answerLatest("session.resume", resumed(running = false, "user" to "Hi", "assistant" to "Hello"))
+        runCurrent()
+        restored(h)
+    }
+
+    /** Answers the replay request of the chat [session] on this socket: whole, or cut by the server. */
+    private fun ScriptedTransport.answerReplayOf(session: String, latestSeq: Long, truncated: Boolean) {
+        val request = sent.last { it.contains("\"session.events.since\"") && it.contains("\"session_id\":\"$session\"") }
+        frame(TestFrames.respondTo(request, TestFrames.eventsSinceResult("e2", latestSeq = latestSeq, truncated = truncated)))
+    }
+
+    private fun ScriptedTransport.resumesReadingRows(): Int = sent.count { it.contains("\"session.resume\"") && !leavesTranscriptOut(it) }
+
     /** The phone's own turn with the first piece of its reply on screen, on the first socket; what the screen was shown. */
     private suspend fun TestScope.ownTurnStarted(h: Harness): MutableList<TypedChatUpdate> {
         h.sessions.save(SessionStore.OwnSession(storedSessionId = "stored-1", runtimeSessionId = "rt-1"))
         following(h)
         h.answerLatest("session.resume", resumed(running = false, "user" to "Hi", "assistant" to "Hello"))
         runCurrent()
+        restored(h)
         val own = mutableListOf<TypedChatUpdate>()
         backgroundScope.launch { h.port.send("Look this up").collect { own += it } }
         runCurrent()
@@ -944,6 +1009,27 @@ class GatewayChatWatchTest {
         settle()
         assertFalse(resyncs.last().running)
         assertEquals("Done", resyncs.last().turns?.last()?.reply)
+    }
+
+    /**
+     * BL-08: the launch's open has not delivered the chat's rows (its read was refused, or still waits), and the socket
+     * drops and comes back with a whole replay. The screen holds none of the chat, so the re-attach reads them, once.
+     */
+    @Test
+    fun `a reconnect with none of the chat on screen reads the rows, though the replay is whole`() = wired { h ->
+        h.sessions.save(SessionStore.OwnSession(storedSessionId = "stored-1", runtimeSessionId = "rt-1"))
+        val (_, resyncs) = following(h)
+        h.answerLatest("session.resume", deferred(running = false))
+        runCurrent()
+        assertTrue("nothing was read: the follower's join asked without the rows", h.frames("session.resume").all(::leavesTranscriptOut))
+        val wire = droppedAndReplaced(h)
+        wire.answerLatest("session.events.since", TestFrames.eventsSinceResult("e2", latestSeq = 81, truncated = false))
+        runCurrent()
+        assertEquals("the re-attach asks for the transcript: the screen holds none of it", 1, wire.sent.count { it.contains("\"session.resume\"") && !leavesTranscriptOut(it) })
+        wire.answerLatest("session.resume", resumed(running = false, "user" to "Hi", "assistant" to "Hello"))
+        settle()
+        assertEquals("and the rows go to the screen", listOf(TypedChatTurn("Hi", "Hello", TypedChatTurn.Status.Complete)), resyncs.last().turns)
+        assertEquals("read once", 1, wire.sent.count { it.contains("\"session.resume\"") })
     }
 
     /**
@@ -1384,6 +1470,7 @@ class GatewayChatWatchTest {
         val (_, resyncs) = following(h)
         h.answerLatest("session.resume", resumed(running = false, "user" to "Hi", "assistant" to "Hello"))
         runCurrent()
+        restored(h)
         val asked = h.frames("session.resume").size
         returning(h)
         assertEquals(asked + 1, h.frames("session.resume").size)
@@ -1391,6 +1478,24 @@ class GatewayChatWatchTest {
         settle()
         assertEquals("nothing is read for a chat where nothing runs", asked + 1, h.frames("session.resume").size)
         assertTrue("and nothing is said about it", resyncs.isEmpty())
+    }
+
+    /** BL-08: back in an idle chat whose rows the screen never got (the open that was to bring them was refused): they are read. */
+    @Test
+    fun `back in an idle chat with none of its rows on screen, they are read`() = wired { h ->
+        h.sessions.save(SessionStore.OwnSession(storedSessionId = "stored-1", runtimeSessionId = "rt-1"))
+        val (_, resyncs) = following(h)
+        h.answerLatest("session.resume", deferred(running = false))
+        runCurrent()
+        val asked = h.frames("session.resume").size
+        returning(h)
+        h.answerLatest("session.resume", deferred(running = false))
+        runCurrent()
+        assertEquals("the transcript is read although nothing runs", asked + 2, h.frames("session.resume").size)
+        h.answerLatest("session.resume", resumed(running = false, "user" to "Hi", "assistant" to "Hello"))
+        settle()
+        assertEquals(listOf(TypedChatTurn("Hi", "Hello", TypedChatTurn.Status.Complete)), resyncs.last().turns)
+        assertFalse(resyncs.last().running)
     }
 
     /**
@@ -1609,7 +1714,7 @@ class GatewayChatWatchTest {
         fun other(answer: String) = answer.replace("rt-1", "rt-2").replace("stored-1", "stored-2")
         answerRequest(h, 3, other(resumed(running = true, "user" to "Later", inflightUser = "Later", inflightAssistant = "Wor")))
         runCurrent()
-        assertEquals("the stored chat is read once", listOf(TypedChatTurn("Later", "Wor", TypedChatTurn.Status.Sending, turnId = "joined")), opening.await())
+        assertEquals("the stored chat is read once", listOf(TypedChatTurn("Later", "Wor", TypedChatTurn.Status.Sending, turnId = "joined")), (opening.await() as ChatOpen.Opened).turns)
         // its follower joins it: asked about, without the rows
         runCurrent()
         assertEquals("the first chat's join, this chat's read, its join", 3, h.frames("session.resume").size)
@@ -1648,7 +1753,7 @@ class GatewayChatWatchTest {
         runCurrent()
         answerRequest(h, 2, deferred(running = true, inflightUser = "From the Mac", inflightAssistant = "Look"))
         runCurrent()
-        assertEquals(listOf(TypedChatTurn("From the Mac", "Look", TypedChatTurn.Status.Sending, turnId = "joined")), opening.await())
+        assertEquals(listOf(TypedChatTurn("From the Mac", "Look", TypedChatTurn.Status.Sending, turnId = "joined")), (opening.await() as ChatOpen.Opened).turns)
 
         // the watcher is replaced: the next joins the chat, asked about without the rows
         first.cancel()
@@ -1687,6 +1792,406 @@ class GatewayChatWatchTest {
         val about = lines.single { it.endsWith("omit=true") }
         assertTrue("the transcript's two rows: $whole", whole.startsWith("resume rows=2 "))
         assertTrue("asked about, without its rows: $about", about.startsWith("resume rows=0 "))
+    }
+
+    // ── BL-10 r2: the re-attach reads the open chat's own replay verdict ────────────────────────────
+
+    /**
+     * BL-10 r2 (a fault of BL-09 seen on a device): the client says `Replayed` for every chat it has a watermark of,
+     * and the re-attach acted on the first to come, of whatever chat. Another chat's cut replay beside the open chat's
+     * whole one read the open chat's transcript for nothing, whichever answer came first.
+     */
+    @Test
+    fun `another chat's cut replay beside the open chat's whole one reads nothing, in either order`() {
+        for (otherFirst in listOf(true, false)) cutBesideWhole(otherFirst)
+    }
+
+    private fun cutBesideWhole(otherFirst: Boolean) = wired { h ->
+        h.sessions.save(SessionStore.OwnSession(storedSessionId = "stored-1", runtimeSessionId = "rt-1"))
+        screenReady(h)
+        // the phone has a watermark of another chat too, long gone on the server
+        h.watermarks.setSeq("rt-9", 30)
+        val wire = droppedAndReplaced(h)
+        if (otherFirst) {
+            wire.answerReplayOf("rt-9", 30, truncated = true)
+            runCurrent()
+            wire.answerReplayOf("rt-1", 81, truncated = false)
+        } else {
+            wire.answerReplayOf("rt-1", 81, truncated = false)
+            runCurrent()
+            wire.answerReplayOf("rt-9", 30, truncated = true)
+        }
+        runCurrent()
+        assertEquals("the open chat's own replay was whole: its transcript is not read", 0, wire.resumesReadingRows())
+        assertEquals("and it is asked about once, without its rows", 1, wire.sent.count { it.contains("\"session.resume\"") })
+        wire.answerLatest("session.resume", deferred(running = false))
+        settle()
+    }
+
+    /** BL-10 r2: the other way round, another chat's whole replay beside the open chat's cut one hid that text was lost. */
+    @Test
+    fun `the open chat's cut replay beside another's whole one is read once, in either order`() {
+        for (otherFirst in listOf(true, false)) cutBesideWholeOther(otherFirst)
+    }
+
+    private fun cutBesideWholeOther(otherFirst: Boolean) = wired { h ->
+        h.sessions.save(SessionStore.OwnSession(storedSessionId = "stored-1", runtimeSessionId = "rt-1"))
+        screenReady(h)
+        h.watermarks.setSeq("rt-9", 30)
+        val wire = droppedAndReplaced(h)
+        if (otherFirst) {
+            wire.answerReplayOf("rt-9", 30, truncated = false)
+            runCurrent()
+            wire.answerReplayOf("rt-1", 81, truncated = true)
+        } else {
+            wire.answerReplayOf("rt-1", 81, truncated = true)
+            runCurrent()
+            wire.answerReplayOf("rt-9", 30, truncated = false)
+        }
+        runCurrent()
+        assertEquals("the open chat's replay was cut: its transcript is read, once", 1, wire.resumesReadingRows())
+        wire.answerLatest("session.resume", resumed(running = false, "user" to "Hi", "assistant" to "Hello"))
+        settle()
+    }
+
+    /** BL-10 r2: no watermark for the open chat means no verdict: the transcript is read, whatever another chat's says. */
+    @Test
+    fun `no watermark for the open chat reads its transcript once`() = wired { h ->
+        h.sessions.save(SessionStore.OwnSession(storedSessionId = "stored-1", runtimeSessionId = "rt-1"))
+        screenReady(h)
+        // the watermark of another chat alone (the open chat's was forgotten, or never kept on this phone)
+        h.watermarks.setSeq("rt-9", 30)
+        org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofSeconds(6))
+        val wire = h.replaced()
+        assertTrue("the open chat has no replay to wait for", wire.sent.none { it.contains("\"session.events.since\"") && it.contains("\"rt-1\"") })
+        wire.answerReplayOf("rt-9", 30, truncated = false)
+        runCurrent()
+        assertEquals(1, wire.resumesReadingRows())
+        wire.answerLatest("session.resume", resumed(running = false, "user" to "Hi", "assistant" to "Hello"))
+        settle()
+    }
+
+    /**
+     * BL-10 r2: a cold start. The screen asks for the chat before the socket is up (NotConnected; it asks again 500 ms
+     * after the connection comes, as an open does that found it up at once), and the replays of the watermarked chats
+     * are answered first. The re-attach that follows them leaves the chat to that open, which reads it once. Before,
+     * the re-attach read it too: twice on every launch where the socket came up after the screen had asked.
+     */
+    @Test
+    fun `a cold start reads the transcript once`() = runTest {
+        val h = Harness(this)
+        h.sessions.save(SessionStore.OwnSession(storedSessionId = "stored-1", runtimeSessionId = "rt-1"))
+        // the phone has been up for a while, as at any launch after the first
+        org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofSeconds(60))
+        // the watermarks of the last connection, as the phone keeps them
+        h.watermarks.setEpoch("e2")
+        h.watermarks.setSeq("rt-1", 80)
+        h.watermarks.setSeq("rt-9", 30)
+        val controller = TypedChatController(h.port, backgroundScope)
+        h.client.start()
+        runCurrent()
+        controller.loadHistory()
+        runCurrent()
+        assertTrue("the launch's open waits for the connection", controller.state.value.loadingChat)
+        assertTrue(h.frames("session.resume").isEmpty())
+
+        // the socket comes up shortly after the screen asked
+        advanceTimeBy(300)
+        h.transport.frame(TestFrames.gatewayReady("e2"))
+        runCurrent()
+        h.answerLatest("client.capabilities", """{"server_requests":[]}""")
+        runCurrent()
+        h.transport.answerReplayOf("rt-1", 81, truncated = false)
+        h.transport.answerReplayOf("rt-9", 31, truncated = false)
+        runCurrent()
+        assertEquals("the replays are over, and the re-attach leaves the chat to the open that waited", 0, h.frames("session.resume").count(::asksForTranscript))
+
+        advanceTimeBy(500)
+        runCurrent()
+        assertEquals("the open's own read", 1, h.frames("session.resume").count(::asksForTranscript))
+        answerResume(h, whole = true, resumed(running = false, "user" to "Hi", "assistant" to "Hello"))
+        runCurrent()
+        // the follower's join asks about the chat, without its rows
+        answerResume(h, whole = false, deferred(running = false))
+        settle()
+        assertEquals("and no second one", 1, h.frames("session.resume").count(::asksForTranscript))
+        assertEquals("the open's read and the join's ask", 2, h.frames("session.resume").size)
+        assertEquals(listOf(TypedChatTurn("Hi", "Hello", TypedChatTurn.Status.Complete)), controller.state.value.turns)
+        h.client.stop()
+        runCurrent()
+    }
+
+    /** BL-10 r2: a second connection's verdicts are its own: a replay it did not answer is no whole replay. */
+    @Test
+    fun `a second connection does not reuse the first one's verdict`() = wired { h ->
+        h.sessions.save(SessionStore.OwnSession(storedSessionId = "stored-1", runtimeSessionId = "rt-1"))
+        screenReady(h)
+        val wire = droppedAndReplaced(h)
+        wire.answerReplayOf("rt-1", 81, truncated = false)
+        runCurrent()
+        assertEquals("the first connection: the open chat's replay was whole, nothing is read", 0, wire.resumesReadingRows())
+        wire.answerLatest("session.resume", deferred(running = false))
+        settle()
+
+        // the socket drops again; this time the server no longer holds the chat's events and refuses the replay
+        org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofSeconds(6))
+        val again = h.replaced()
+        again.frame(TestFrames.respondErrorTo(again.sent.last { it.contains("\"session.events.since\"") }, 4001, "not_found"))
+        runCurrent()
+        assertEquals("no verdict on this connection: the transcript is read", 1, again.resumesReadingRows())
+        again.answerLatest("session.resume", resumed(running = false, "user" to "Hi", "assistant" to "Hello"))
+        settle()
+    }
+
+    /**
+     * BL-10: the rows are made under the port's settlement lock, before the follower's join can be answered. With the
+     * port's compute held back, the join waits for the rows, so the screen has them before any of the join's updates
+     * can reach it (before, the join was answered first, and its turn's start was dropped by a screen still loading).
+     */
+    @Test
+    fun `a chat's rows are made before its follower can join it`() = runTest {
+        val held = HeldCompute()
+        val h = Harness(this, compute = held)
+        h.start()
+        val (watched, _) = following(h)
+        val opened = backgroundScope.async { h.port.openChat("stored-1") }
+        runCurrent()
+        assertEquals(1, h.frames("session.resume").size)
+        h.answerLatest("session.resume", resumed(running = true, "user" to "Hi", inflightUser = "Hi", inflightAssistant = "Wor"))
+        runCurrent()
+        assertFalse("the rows are still being made", opened.isCompleted)
+        assertEquals("the join waits for them: the chat is asked about once", 1, h.frames("session.resume").size)
+
+        held.run()
+        runCurrent()
+        assertEquals("then the follower joins, asked without the rows", 2, h.frames("session.resume").size)
+        assertTrue(leavesTranscriptOut(h.frames("session.resume").last()))
+        assertEquals(ChatOpen.Opened(listOf(TypedChatTurn("Hi", "Wor", TypedChatTurn.Status.Sending, turnId = "joined"))), opened.await())
+        h.answerLatest("session.resume", deferred(running = true, inflightUser = "Hi", inflightAssistant = "Wor"))
+        // the join's own rows are made on compute too
+        repeat(3) {
+            runCurrent()
+            held.run()
+        }
+        settle()
+        assertEquals(listOf(TypedChatUpdate.TurnStarted("joined", "Hi", "Wor", own = false)), watched)
+        h.client.stop()
+        runCurrent()
+    }
+
+    /**
+     * BL-10: a resume the server could not answer now is asked again after a wait. The wait is outside the settlement
+     * lock, so nothing that needs the chat settled waits for it; and an open that lost meanwhile asks no more.
+     */
+    @Test
+    fun `an open that waits to ask the server again holds nothing, and asks no more once it lost`() = wired { h ->
+        val refused = backgroundScope.async { h.port.openChat("stored-1") }
+        runCurrent()
+        h.transport.refuseLatest("session.resume", 4001, "runtime_draining", """{"reason":"runtime_draining"}""")
+        runCurrent()
+        assertFalse("the open waits for its second ask", refused.isCompleted)
+        assertEquals(1, h.frames("session.resume").size)
+
+        // the screen leaves the chat for a new one meanwhile: the record is forgotten at once, not after the wait
+        h.port.leaveChat()
+        val forgotten = backgroundScope.async { h.port.forgetSession() }
+        runCurrent()
+        assertTrue("nothing waits for the open's wait", forgotten.isCompleted)
+        assertNull(h.sessions.own())
+
+        advanceTimeBy(2_000L)
+        runCurrent()
+        assertEquals("asked once: the open that lost asks no more", 1, h.frames("session.resume").size)
+        assertEquals(ChatOpen.Failed(null), refused.await())
+    }
+
+    // ── BL-08: a chat opened before the connection is up ───────────────────────────────────────────
+
+    /** Answers the newest `session.resume` that asks for the transcript ([whole]) or leaves it out, as the server does. */
+    private fun answerResume(h: Harness, whole: Boolean, result: String) {
+        val wire = h.transport.sent.last { it.contains("\"session.resume\"") && asksForTranscript(Json.parseToJsonElement(it).jsonObject) == whole }
+        h.transport.frame(TestFrames.respondTo(wire, result))
+    }
+
+    /**
+     * BL-10: two chats are opened quickly. The first is resumed first, and its answer arrives when the second is already
+     * the wanted one: it writes nothing (no record, no stored chat on screen, nothing for the watcher), and the second
+     * chat's answer makes that chat the current one, with its watcher and the transcript read for it.
+     */
+    @Test
+    fun `of two opens, the answer that lost writes nothing, and the second chat is the one on the port`() = wired { h ->
+        val (watched, _) = following(h)
+        val first = backgroundScope.async { h.port.openChat("stored-1") }
+        runCurrent()
+        fun sessionOf(frame: JsonObject): String? = frame["params"]!!.jsonObject["session_id"]?.jsonPrimitive?.content
+        assertEquals("the first chat is resumed first", listOf("stored-1"), h.frames("session.resume").map(::sessionOf))
+        val second = backgroundScope.async { h.port.openChat("stored-2") }
+        runCurrent()
+        assertEquals("the second waits for the first's answer", 1, h.frames("session.resume").size)
+
+        // the first's answer arrives now, with the second already wanted
+        h.answerLatest("session.resume", resumed(running = false, "user" to "Hi", "assistant" to "Hello"))
+        runCurrent()
+        assertEquals(ChatOpen.Failed(null), first.await())
+        assertNull("no record of it is kept", h.sessions.own())
+        assertNull("it is not the chat on screen", h.port.openStoredChat.value)
+        assertEquals("and the watcher is told nothing of it", emptyList<TypedChatUpdate>(), watched)
+
+        // the second is resumed, and its answer makes it the current chat
+        fun other(answer: String) = answer.replace("rt-1", "rt-2").replace("stored-1", "stored-2")
+        h.answerLatest("session.resume", other(resumed(running = true, "user" to "Later", inflightUser = "Later", inflightAssistant = "Wor")))
+        runCurrent()
+        assertEquals(ChatOpen.Opened(listOf(TypedChatTurn("Later", "Wor", TypedChatTurn.Status.Sending, turnId = "joined"))), second.await())
+        assertEquals(SessionStore.OwnSession(storedSessionId = "stored-2", runtimeSessionId = "rt-2", mintedShell = false), h.sessions.own())
+        assertEquals("stored-2", h.port.openStoredChat.value)
+        // its follower joins it, asked about without the rows, and finds its running turn in the rows read as it opened:
+        // the transcript kept is the second chat's, not the one that lost
+        runCurrent()
+        val join = h.frames("session.resume").last()
+        assertEquals("stored-2", sessionOf(join))
+        assertTrue("asked without the rows: $join", leavesTranscriptOut(join))
+        h.answerLatest("session.resume", other(deferred(running = true, inflightUser = "Later", inflightAssistant = "Wor")))
+        settle()
+        assertEquals(
+            "two transcripts asked: the first chat's, lost, and the second's; its join reads nothing more: ${h.frames("session.resume").map(::sessionOf)}",
+            listOf("stored-1", "stored-2"),
+            h.frames("session.resume").filter(::asksForTranscript).map(::sessionOf),
+        )
+        assertEquals("and nothing is asked after the join", 3, h.frames("session.resume").size)
+        assertEquals(listOf(TypedChatUpdate.TurnStarted("joined", "Later", "Wor", own = false)), watched)
+    }
+
+    /**
+     * BL-08: an open with no connection waits for it. New chat meanwhile drops it: when the socket comes up, the chat is
+     * neither read nor joined, and no chat is current.
+     */
+    @Test
+    fun `an open that waits for the connection is dropped by New chat`() = runTest {
+        val h = Harness(this)
+        h.sessions.save(SessionStore.OwnSession(storedSessionId = "stored-1", runtimeSessionId = "rt-1"))
+        val controller = TypedChatController(h.port, backgroundScope)
+        h.client.start()
+        runCurrent()
+        controller.loadHistory()
+        runCurrent()
+        assertTrue("the launch's open waits", controller.state.value.loadingChat)
+        assertTrue("nothing is asked without a socket", h.frames("session.resume").isEmpty())
+
+        controller.newChat()
+        runCurrent()
+        assertNull("the record is gone", h.sessions.own())
+        advanceTimeBy(16_000L)
+        h.transport.frame(TestFrames.gatewayReady("e2"))
+        runCurrent()
+        h.answerLatest("client.capabilities", """{"server_requests":[]}""")
+        settle()
+        assertTrue("the socket is up", h.client.status.value is com.karga.android.net.TransportStatus.Online)
+        assertTrue("nothing of the chat is asked: neither its rows nor its join: ${h.transport.sent.map { it.take(60) }}", h.frames("session.resume").isEmpty())
+        assertEquals(emptyList<TypedChatTurn>(), controller.state.value.turns)
+        assertFalse(controller.state.value.loadingChat)
+        h.client.stop()
+        runCurrent()
+    }
+
+    /**
+     * BL-08, the probe: the app starts with the socket down (Tailscale waking), and it comes up after the 15 s the
+     * launch's read used to wait. The chat is read once it is up, and the screen showed placeholders until then, never
+     * the greeting of a chat that has a record.
+     */
+    @Test
+    fun `a launch with the socket up after 16 s shows the stored chat`() = runTest {
+        val h = Harness(this)
+        h.sessions.save(SessionStore.OwnSession(storedSessionId = "stored-1", runtimeSessionId = "rt-1"))
+        val controller = TypedChatController(h.port, backgroundScope)
+        // the socket is not up: the client is connecting, and no `gateway.ready` came
+        h.client.start()
+        runCurrent()
+        controller.loadHistory()
+        runCurrent()
+        assertTrue("placeholders while it waits for the connection", controller.state.value.loadingChat)
+        advanceTimeBy(16_000L)
+        runCurrent()
+        assertTrue("still placeholders, not the greeting, past the 15 s", controller.state.value.loadingChat)
+        assertTrue("nothing was asked", h.frames("session.resume").isEmpty())
+
+        h.transport.frame(TestFrames.gatewayReady("e2"))
+        runCurrent()
+        // the capabilities are answered by name: the chat is already being asked for beside them
+        h.answerLatest("client.capabilities", """{"server_requests":[]}""")
+        runCurrent()
+        assertTrue("the socket is up", h.client.status.value is com.karga.android.net.TransportStatus.Online)
+        // the chat is read now, once the connection is up: the transcript is asked for (the follower's join asks
+        // about the chat beside it, without the rows)
+        assertTrue("the transcript is asked for: ${h.transport.sent.map { it.take(60) }}", h.frames("session.resume").any(::asksForTranscript))
+        answerResume(h, whole = true, resumed(running = false, "user" to "Hi", "assistant" to "Hello"))
+        runCurrent()
+        answerResume(h, whole = false, deferred(running = false))
+        settle()
+        assertEquals(listOf(TypedChatTurn("Hi", "Hello", TypedChatTurn.Status.Complete)), controller.state.value.turns)
+        assertFalse(controller.state.value.loadingChat)
+        assertEquals("read once", 1, h.frames("session.resume").count(::asksForTranscript))
+        h.client.stop()
+        runCurrent()
+    }
+
+    /**
+     * BL-08: the screen holds nothing of the chat (the launch's read was refused, so the chat is the greeting), and the
+     * socket comes back with a whole replay. The re-attach used to trust the replay and leave the transcript out, so the
+     * chat stayed blank; it is read while the screen holds none of it.
+     */
+    @Test
+    fun `a reconnect with nothing of the chat on screen reads the transcript`() = wired { h ->
+        h.sessions.save(SessionStore.OwnSession(storedSessionId = "stored-1", runtimeSessionId = "rt-1"))
+        val controller = TypedChatController(h.port, backgroundScope)
+        val (_, resyncs) = following(h)
+        controller.loadHistory()
+        settle()
+        // the server refuses the launch's resume: the screen is the greeting, with no row of the chat
+        h.transport.refuseLatest("session.resume", 4001, "invalid_params", """{"reason":"invalid_params"}""")
+        runCurrent()
+        h.answerLatest("session.resume", deferred(running = false))
+        settle()
+        assertTrue(controller.state.value.turns.isEmpty())
+        assertFalse(controller.state.value.loadingChat)
+
+        h.watermarks.setSeq("rt-1", 70)
+        val wire = droppedAndReplaced(h)
+        wire.answerLatest("session.events.since", TestFrames.eventsSinceResult("e2", latestSeq = 80, truncated = false))
+        runCurrent()
+        val asked = wire.sent.first { it.contains("\"session.resume\"") }
+        assertTrue("the transcript is read: the screen holds none of it: $asked", asksForTranscript(Json.parseToJsonElement(asked).jsonObject))
+        wire.answerLatest("session.resume", resumed(running = false, "user" to "Hi", "assistant" to "Hello"))
+        settle()
+        assertEquals(listOf(TypedChatTurn("Hi", "Hello", TypedChatTurn.Status.Complete)), resyncs.last().turns)
+        assertEquals("and the screen shows them", listOf(TypedChatTurn("Hi", "Hello", TypedChatTurn.Status.Complete)), controller.state.value.turns)
+    }
+
+    /** BL-08: the same on a return to the app with the socket it had: nothing runs, and the screen holds no row of the chat. */
+    @Test
+    fun `back in the app with nothing of the chat on screen, the transcript is read`() = wired { h ->
+        h.sessions.save(SessionStore.OwnSession(storedSessionId = "stored-1", runtimeSessionId = "rt-1"))
+        val controller = TypedChatController(h.port, backgroundScope)
+        val (_, resyncs) = following(h)
+        controller.loadHistory()
+        settle()
+        h.transport.refuseLatest("session.resume", 4001, "invalid_params", """{"reason":"invalid_params"}""")
+        runCurrent()
+        h.answerLatest("session.resume", deferred(running = false))
+        settle()
+        assertTrue(controller.state.value.turns.isEmpty())
+        assertEquals("the launch's read, refused, is the only one that asked for the transcript", 1, h.frames("session.resume").count(::asksForTranscript))
+
+        val before = h.frames("session.resume").size
+        returning(h)
+        runCurrent()
+        h.answerLatest("session.resume", deferred(running = false))
+        runCurrent()
+        assertEquals("asked about once, then read", before + 2, h.frames("session.resume").size)
+        assertTrue("the transcript is read: the screen holds none of it", asksForTranscript(h.frames("session.resume").last()))
+        h.answerLatest("session.resume", resumed(running = false, "user" to "Hi", "assistant" to "Hello"))
+        settle()
+        assertEquals(listOf(TypedChatTurn("Hi", "Hello", TypedChatTurn.Status.Complete)), resyncs.last().turns)
+        assertEquals(listOf(TypedChatTurn("Hi", "Hello", TypedChatTurn.Status.Complete)), controller.state.value.turns)
     }
 
     /**

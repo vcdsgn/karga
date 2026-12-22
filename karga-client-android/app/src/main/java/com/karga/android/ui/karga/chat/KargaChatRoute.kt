@@ -93,8 +93,9 @@ internal fun KargaChatRoute(
     val ui by karga.host.ui.collectAsState()
     // the stored chat's earlier turns, once, when the chat opens (F06, after a restart)
     LaunchedEffect(Unit) { karga.chat.loadHistory() }
-    // the chat on screen, so deleting it clears the screen; set when a chat opens, cleared by New chat
-    var openId by remember { mutableStateOf<String?>(null) }
+    // the chat on screen, so deleting it clears the screen: the controller's own (BL-10), the chat being opened from
+    // the moment it is asked for and the one before again when it could not be, null on a new chat
+    val openId = state.openId
     // a word raised over the chat (Copied, a saved secret, a refused model switch). The chat screen draws it, beneath
     // every page; the Servers surfaces raise theirs here too.
     var toast by remember { mutableStateOf<String?>(null) }
@@ -122,7 +123,7 @@ internal fun KargaChatRoute(
             // F39.03: a bot that needs you opens at its request, over the chat; any other switch keeps the drawer
             // open on the bot's chats (F38.03)
             val needsYou = ui.all.firstOrNull { it.name == name }?.mark == com.karga.android.net.BotMark.NeedsYou
-            openId = switcher.switchTo(name, openId)
+            switcher.switchTo(name)
             if (needsYou) drawer = false
         }
     }
@@ -132,7 +133,7 @@ internal fun KargaChatRoute(
                 onBotOpenConsumed()
                 if (botsUi?.all?.any { it.name == request.bot } != true) return@collect
                 switchBot(request.bot)
-                request.storedId?.let { id -> if (karga.chat.openChat(id)) openId = id }
+                request.storedId?.let { id -> karga.chat.openChat(id) }
             }
         }
     }
@@ -156,7 +157,6 @@ internal fun KargaChatRoute(
             media = media,
             mediaScope = mediaScope,
             openId = openId,
-            onOpenId = { openId = it },
             toast = toast,
             onToast = { toast = it },
             onMenu = { drawer = true },
@@ -173,7 +173,6 @@ internal fun KargaChatRoute(
             drawer = drawer,
             onDrawer = { drawer = it },
             openId = openId,
-            onOpenId = { openId = it },
             serverHost = serverHost,
             onOpenAutomations = { automationsOpen = true },
             onOpenCapabilities = {
@@ -234,7 +233,7 @@ internal fun KargaChatRoute(
             onSettingsOpen = { botsPage = it },
             turnCount = state.turns.size,
             onSwitch = switchBot,
-            onReturn = { name -> openId = switcher.returnTo(name) },
+            onReturn = { name -> switcher.returnTo(name) },
             onDemoChange = { demo?.ask() },
         )
     }

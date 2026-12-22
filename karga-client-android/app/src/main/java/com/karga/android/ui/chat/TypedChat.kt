@@ -21,6 +21,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.flow.takeWhile
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -110,7 +112,7 @@ internal object WaitingKeep {
     }.getOrDefault(emptyList())
 }
 
-private fun waitingKey(chat: String) = "waiting_messages.$chat"
+internal fun waitingKey(chat: String) = "waiting_messages.$chat"
 
 /** karga-dev #24: kept for [chat]; an empty line removes what was kept. */
 internal fun List<WaitingMessage>.keepWaiting(prefs: android.content.SharedPreferences, chat: String) {
@@ -126,6 +128,25 @@ internal const val ATTACH_FAILED_REASON = "Could not attach. Try again."
 
 /** BL-06: the rule, as a debug build of the app checks every change of the chat's state against it. */
 internal const val OWN_THREAD_RULE = "The chat's state changes on one thread only, and this change came from another thread"
+
+/**
+ * What came of opening a stored chat (F17), the one answer of [TypedChatPort.openChat] and [TypedChatPort.history]: one
+ * operation, one result. Before, "no turns" stood for every outcome, so a chat with no messages read as one that could
+ * not be opened, and a missing connection as a chat that was empty.
+ */
+internal sealed interface ChatOpen {
+    /** The chat is open on the server and is the current one; [turns] is its transcript, which can be empty. */
+    data class Opened(val turns: List<TypedChatTurn>) : ChatOpen
+
+    /** The server refused the chat, or did not answer: [reason] is its own words, null when it said nothing. Nothing changed. */
+    data class Failed(val reason: String?) : ChatOpen
+
+    /** There was no connection to ask. Nothing changed; the chat is asked for once the connection is up. */
+    data object NotConnected : ChatOpen
+
+    /** [TypedChatPort.history]: the phone holds no stored chat, so there is nothing to restore. */
+    data object None : ChatOpen
+}
 
 /** The context counters for this chat (F21), from session.usage. A null field is unknown, and nothing is guessed. */
 internal data class ContextUsage(val model: String, val used: Long?, val max: Long?, val percent: Int?, val compressions: Int)
@@ -328,8 +349,8 @@ internal fun interface TypedChatPort {
     /** Karga chats for the drawer (F17), newest first. Empty when they cannot be listed. */
     suspend fun chats(): List<ChatSummary> = emptyList()
 
-    /** Opens a stored chat and returns its turns (F17). Empty when it cannot be opened. */
-    suspend fun openChat(id: String): List<TypedChatTurn> = emptyList()
+    /** Opens a stored chat and says what came of it (F17, [ChatOpen]). A port that keeps no chats answers [ChatOpen.Failed]. */
+    suspend fun openChat(id: String): ChatOpen = ChatOpen.Failed(null)
 
     suspend fun renameChat(id: String, title: String, requestKey: String): ChatRenameResult = ChatRenameResult.Unavailable
 
@@ -459,8 +480,11 @@ internal fun interface TypedChatPort {
      */
     fun watch(): Flow<TypedChatUpdate> = emptyFlow()
 
-    /** The earlier turns of the stored chat, oldest first, so a restart shows the conversation again (F06). */
-    suspend fun history(): List<TypedChatTurn> = emptyList()
+    /**
+     * The earlier turns of the stored chat, so a restart shows the conversation again (F06): what came of reading it
+     * ([ChatOpen]). A port with no stored chat answers [ChatOpen.None].
+     */
+    suspend fun history(): ChatOpen = ChatOpen.None
 
     /**
      * The screen has left its chat for a new one: from this moment no chat is current, until one is opened or a send
@@ -769,6 +793,17 @@ internal data class TypedChatState(
     val composerNote: String? = null,
     /** karga-dev #24, #21: messages typed while a reply ran or another waited, oldest first. Each goes as the next turn when nothing runs. */
     val waiting: List<WaitingMessage> = emptyList(),
+    /**
+     * A stored chat could not be opened (F17): the chat before is on screen as it was, a banner above the composer says
+     * so, and its Retry opens the chat again. It goes with the next open, a new chat, a bot switch or a send.
+     */
+    val openFailed: Boolean = false,
+    /**
+     * BL-10: the stored id of the chat on screen, as the drawer marks it. The one being opened, from the moment it is
+     * asked for; the one before again when it could not be opened; null on a new chat, on a bot switch whose chat could
+     * not be opened, and for the chat a launch restores. The controller alone writes it.
+     */
+    val openId: String? = null,
 ) {
     val busy: Boolean get() = turns.lastOrNull()?.status == TypedChatTurn.Status.Sending
 
@@ -849,7 +884,7 @@ internal data class TypedChatState(
     }.copy(draft = "", draftSource = PromptSource.Typed)
 
     fun begin(): TypedChatState = if (canSend) {
-        copy(draft = "", draftSource = PromptSource.Typed, composerNote = null, turns = turns + TypedChatTurn(draft, source = draftSource))
+        copy(draft = "", draftSource = PromptSource.Typed, composerNote = null, openFailed = false, turns = turns + TypedChatTurn(draft, source = draftSource))
     } else this
 
     /** karga-dev #24, #21: the draft and what is staged with it become the next waiting message; the composer is empty. */
@@ -872,6 +907,22 @@ internal data class TypedChatState(
         staged = messages.flatMap { it.staged } + staged,
         composerNote = note,
     )
+
+    /**
+     * BL-10: the chat that was being opened did not open. What was sent while it loaded was for that chat and not for
+     * the one that stays on screen: it goes back to the composer, its text before what is typed now and its pictures
+     * with the draft's. (A chat on its way starts with nothing waiting, so all that waits was sent for it.)
+     */
+    fun unsent(): TypedChatState {
+        val back = waiting
+        if (back.isEmpty()) return this
+        return copy(
+            waiting = emptyList(),
+            draft = (back.map { it.text } + draft.takeIf { it.isNotBlank() }).filterNotNull().joinToString("\n\n"),
+            draftSource = back.firstOrNull()?.source ?: draftSource,
+            staged = back.flatMap { it.staged } + staged,
+        )
+    }
 
     fun apply(update: TypedChatUpdate): TypedChatState {
         if (update is TypedChatUpdate.TurnStarted) return turnStarted(update)
@@ -1025,6 +1076,13 @@ internal data class TypedChatState(
 }
 
 /**
+ * BL-08: how long an open that found the connection up waits before it asks the port again. The connection can say
+ * Online for a moment while the port's ask fails at once (the status is written on another thread): without the wait
+ * the two would spin on the chat's thread.
+ */
+private const val REASK_MS = 500L
+
+/**
  * UI-thread confined. The composition owns the scope and cancels it on exit. Open for the demo's stand-in (K58), which
  * turns every change into the call-to-action sheet; the reads are the base's.
  *
@@ -1046,6 +1104,17 @@ internal open class TypedChatController(
     private var active: Job? = null
     private var attachmentSeq = 0
     private var generation = 0L
+    /**
+     * Counted at the start of every open, new chat and bot switch (BL-10): an open whose count is no longer the newest
+     * gives up when its answer comes. A send does not count: its message waits for the chat being opened, and goes
+     * when it is open.
+     */
+    private var opens = 0L
+    /**
+     * The open under way (BL-10). It is cancelled as another open, a new chat or a bot switch starts: that is the giving
+     * up, so the port's read of the chat that lost ends at once and holds nothing ([opens] stays as the second line).
+     */
+    private var opening: Job? = null
     /** The timer of the composer's line (Flow 44, W6): replaced whenever a new line comes, a no-op once the line is gone. */
     private var noteTimer: Job? = null
 
@@ -1068,6 +1137,10 @@ internal open class TypedChatController(
         scope.launch {
             try {
                 port.watch().collect { update ->
+                    // while a stored chat loads, no update of a turn is taken: it is the chat before's (the port has not
+                    // moved yet) or runs ahead of the rows the open is about to bring, as no resync is ([resyncTurns]).
+                    // The composer's line is the port's word on what was sent meanwhile, and is taken
+                    if (mutableState.value.loadingChat && update !is TypedChatUpdate.ComposerNote) return@collect
                     val was = mutableState.value
                     mutableState.write { it.apply(update) }
                     ended(was)
@@ -1147,7 +1220,7 @@ internal open class TypedChatController(
         if (server.isNullOrEmpty()) return
         if (update.running) {
             // a turn runs on the server while nothing runs here (the phone joined it, M2.0): it is shown in flight
-            if (serverRunning != null) mutableState.write { current.copy(turns = server, runningTurnId = serverRunning.turnId) }
+            if (serverRunning != null) mutableState.write { current.copy(turns = server, runningTurnId = serverRunning.turnId).rowsCame() }
             return
         }
         val last = current.turns.lastOrNull()
@@ -1160,8 +1233,15 @@ internal open class TypedChatController(
             (last?.turnId != null && server.endsWith(last.prompt) && server.last().reply != last.reply) ||
             // one whose prompt the phone never learned (the server was slow to say whose turn it was): its row is empty here
             (last?.turnId != null && last.prompt.isBlank())
-        if (missed) mutableState.write { current.copy(turns = server, runningTurnId = null) }
+        if (missed) mutableState.write { current.copy(turns = server, runningTurnId = null).rowsCame() }
     }
+
+    /**
+     * BL-10: the rows on screen came from the port, after a return to the app or a reconnect. For the chat a launch
+     * restores they are the chat's own, so the line of its failed open is over; after a failed open from the drawer the
+     * port never moved, and they are the chat before's: the line stays ([failedOpen] names the chat that did not open).
+     */
+    private fun TypedChatState.rowsCame(): TypedChatState = if (openFailed && failedOpen == null) copy(openFailed = false) else this
 
     /** The phone's own turn is over: its stream is stopped, and a late update of it is ignored. */
     private fun endOwn(state: TypedChatState) {
@@ -1382,6 +1462,19 @@ internal open class TypedChatController(
 
     open fun send() {
         val before = mutableState.value
+        // BL-10: a stored chat is on its way. The port is not on it yet (without a connection its record is still the
+        // chat before's, and with one the chat is not resumed until the rows are read), so nothing goes now: the message
+        // waits as this chat's, and goes when the chat is open. A file still going up belongs to it, as below.
+        if (before.loadingChat) {
+            if (before.staged.any { it.attachment.state is KargaAttachState.Uploading }) {
+                mutableState.write { before.copy(composerNote = com.karga.android.ui.karga.chat.KargaChatCopy.STILL_UPLOADING) }
+                noteShown()
+                return
+            }
+            if (before.draft.isBlank()) return
+            mutableState.write { before.held() }
+            return
+        }
         // karga-dev #24: a message typed while the bot waits on a question or a value is that card's answer, and
         // reaches the bot at once. A steer would wait for the card: Hermes delivers steers once the current tool
         // batch ends, and joins those typed meanwhile into one row.
@@ -1487,11 +1580,11 @@ internal open class TypedChatController(
      * Submits [message] as the next turn with the bubble showing [display]: a command's `send` directive (F20.04),
      * where Hermes' text goes on the wire and the user keeps the command as typed. The staged files are not this
      * turn's: they stay in the composer. False, and nothing sent, while a reply is running: a command does not steer
-     * it, and the caller keeps the text.
+     * it, and the caller keeps the text. The same while a stored chat loads (BL-10): the port is not on it yet.
      */
     open fun submit(message: String, display: String): Boolean {
         val base = mutableState.value
-        if (base.busy || message.isBlank() || display.isBlank()) return false
+        if (base.busy || base.loadingChat || message.isBlank() || display.isBlank()) return false
         // an attachment still uploading is not this turn's either; the command waits
         if (base.staged.any { it.attachment.state is KargaAttachState.Uploading }) return false
         val request = ++generation
@@ -1570,6 +1663,12 @@ internal open class TypedChatController(
     private var historyLoaded = false
 
     /**
+     * The chat Retry opens again ([retryOpen]): the stored id of a chat that could not be opened; null for the chat a
+     * launch restores. It says nothing while [TypedChatState.openFailed] is false.
+     */
+    private var failedOpen: String? = null
+
+    /**
      * How many chats have been shown on this screen: a new chat, one opened from the list, a bot's chat, or the last one
      * a launch restored. The screen reads a chat's model and level again whenever it changes: the restored chat is on
      * screen with no chat id of its own, so New chat over it changed nothing the screen reads by (karga-dev #27: the
@@ -1590,30 +1689,173 @@ internal open class TypedChatController(
     /** The turn the port marked as running in a transcript it read: none when the server has nothing in flight. */
     private fun runningId(turns: List<TypedChatTurn>): String? = turns.lastOrNull { it.turnId != null && it.status == TypedChatTurn.Status.Sending }?.turnId
 
-    /** Loads the stored chat's earlier turns, once. A chat that already has turns is left as it is. */
+    /** Loads the stored chat's earlier turns, once: the chat a launch restores (F06). A chat that already has turns is left as it is. */
     fun loadHistory() {
         if (historyLoaded) return
         historyLoaded = true
-        mutableState.write { if (it.turns.isEmpty()) it.copy(loadingChat = true) else it }
-        scope.launch {
-            val turns = try {
-                port.history()
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (failure: Exception) {
-                emptyList()
+        restore()
+    }
+
+    /** The chat a launch restores is read and shown; again from Retry when it could not be (F17). */
+    private fun restore() {
+        val mine = ++opens
+        // a chat that already has turns is left as it is: its rows are read, which settles the chat on the port, and not shown
+        val had = mutableState.value.turns.isNotEmpty()
+        mutableState.write { if (it.turns.isEmpty()) it.copy(loadingChat = true, openFailed = false) else it }
+        open(mine, retry = null, read = { port.history() }, opened = { turns -> if (!had && turns.isNotEmpty()) shown.write { it + 1 } }) { result, live ->
+            when {
+                result is ChatOpen.Opened && had -> live.copy(loadingChat = false, openFailed = false)
+                // a turn the server has running as the chat is read is shown in flight, and followed (M2.0)
+                result is ChatOpen.Opened ->
+                    live.copy(turns = result.turns + live.turns, runningTurnId = runningId(result.turns) ?: live.runningTurnId, loadingChat = false, openFailed = false)
+                result == ChatOpen.None -> live.copy(loadingChat = false, openFailed = false)
+                // refused, or not answered: a launch has no chat before, so the greeting stays, with the line
+                else -> live.copy(loadingChat = false, openFailed = true)
             }
-            val restored = turns.isNotEmpty() && mutableState.value.turns.isEmpty()
-            mutableState.write {
-                if (restored) {
-                    // a turn the server has running as the chat is read is shown in flight, and followed (M2.0)
-                    it.copy(turns = turns, loadingChat = false, runningTurnId = runningId(turns))
-                } else {
-                    it.copy(loadingChat = false)
-                }
-            }
-            if (restored) shown.write { it + 1 }
         }
+    }
+
+    /**
+     * Replaces the chat on screen with a stored one (F17). Ignored while a reply is running, a turn waiting on an
+     * approval or a question included: it returns false, and the caller keeps the current chat as the open one.
+     * Returns true when the chat is being loaded.
+     */
+    fun openChat(id: String): Boolean {
+        if (mutableState.value.busy && !opensWhileBusy) return false
+        generation++
+        shown.write { it + 1 }
+        val mine = ++opens
+        val before = mutableState.value
+        // the chat being opened shows placeholders at once, not the previous chat and not the empty greeting, and is the
+        // chat on screen from now on (its id marks it in the drawer). The draft stays and can be edited: what is typed
+        // and staged from here on is the chat's when it opens
+        mutableState.write { TypedChatState(draft = before.draft, draftSource = before.draftSource, loadingChat = true, openId = id) }
+        open(mine, retry = id, read = { port.openChat(id) }) { result, live ->
+            if (result is ChatOpen.Opened) {
+                // a turn the server has running as the chat is read is shown in flight, and followed (M2.0)
+                live.copy(turns = result.turns + live.turns, runningTurnId = runningId(result.turns) ?: live.runningTurnId, loadingChat = false)
+            } else {
+                // the chat before comes back as it was, with what was typed and staged meanwhile (what was sent is back in
+                // the composer, and the chat's own waiting alone stays): the port never moved
+                live.copy(
+                    turns = before.turns + live.turns,
+                    runningTurnId = before.runningTurnId ?: live.runningTurnId,
+                    staged = before.staged + live.staged,
+                    waiting = before.waiting + live.waiting,
+                    loadingChat = false,
+                    openFailed = true,
+                    openId = before.openId,
+                )
+            }
+        }
+        return true
+    }
+
+    /**
+     * Bots (F38.01–F38.05): the bot on screen changed. The chat on screen is left as it is on the server — a reply
+     * still running keeps running in its own bot — and [id], that bot's chat, opens in its place with [draft] in the
+     * composer; null opens a new chat. A chat that cannot be opened leaves that bot's new chat, with the line that says
+     * so, never the other bot's.
+     */
+    fun switchBot(id: String?, draft: String) {
+        generation++
+        shown.write { it + 1 }
+        active?.cancel()
+        opening?.cancel()
+        if (id == null) {
+            opens++
+            leaveForNewChat()
+            mutableState.write { TypedChatState(draft = draft) }
+            return
+        }
+        val mine = ++opens
+        mutableState.write { TypedChatState(draft = draft, loadingChat = true, openId = id) }
+        open(
+            mine,
+            retry = id,
+            read = { port.openChat(id) },
+            // a chat that cannot be opened leaves a new chat: no chat is current, as a new chat leaves none
+            failed = { leaveForNewChat() },
+        ) { result, live ->
+            if (result is ChatOpen.Opened) {
+                live.copy(turns = result.turns + live.turns, runningTurnId = runningId(result.turns) ?: live.runningTurnId, loadingChat = false)
+            } else {
+                live.copy(loadingChat = false, openFailed = true, openId = null)
+            }
+        }
+    }
+
+    /**
+     * One operation opens a stored chat on screen, for the three ways a chat comes up (F17): from the list, by a
+     * launch's restore, with its bot. [read] asks the port for it. With no connection the answer is [ChatOpen.NotConnected]
+     * at once: the screen keeps its placeholders, with the connection line, and the chat is asked again once the
+     * connection is up, for as long as [mine] is the newest open; the greeting is never shown for a chat that has a
+     * record. The open before, if one is under way, is cancelled first, and this one is cancelled by the next open, new
+     * chat or bot switch: that is [opens]' second line. When [mine] is no longer [opens] as an answer lands, the answer
+     * gives up silently and nothing is written. What was typed and staged meanwhile is the state as it is when the
+     * answer lands, which [show] is given, never a snapshot from before the load; what was sent meanwhile waited for
+     * this chat: it goes as the chat's when the chat is open, and comes back to the composer when it is not. A chat
+     * that cannot be opened leaves its line, and [retry] is the chat Retry opens then (null for the chat a launch
+     * restores); [failed] is what else that means, and [opened] is told the rows that were shown.
+     */
+    private fun open(
+        mine: Long,
+        retry: String?,
+        read: suspend () -> ChatOpen,
+        failed: () -> Unit = {},
+        opened: (List<TypedChatTurn>) -> Unit = {},
+        show: (ChatOpen, TypedChatState) -> TypedChatState,
+    ) {
+        // while the screen shows a chat on its way, what is sent waits for that chat: it comes back if the chat does not open
+        val held = mutableState.value.loadingChat
+        opening?.cancel()
+        opening = scope.launch {
+            var result = ask(read)
+            while (result == ChatOpen.NotConnected) {
+                // BL-08: wait for the connection. It can still say Online for a moment while the ask fails at once (the
+                // status is written on another thread), so a connection that is up at once is waited for a moment longer
+                // before the ask: never a spin on the chat's thread
+                val up = withTimeoutOrNull(REASK_MS) { port.connection().first { it == ConnectionNote.Online }; true } ?: false
+                if (up) delay(REASK_MS) else port.connection().first { it == ConnectionNote.Online }
+                if (mine != opens) return@launch
+                result = ask(read)
+            }
+            if (mine != opens) return@launch
+            if (result is ChatOpen.Opened) {
+                failedOpen = null
+                mutableState.write { show(result, it) }
+                opened(result.turns)
+                // what was sent while the chat loaded goes now, as its next turn
+                scope.launch { release() }
+            } else {
+                failedOpen = retry
+                mutableState.write { live -> show(result, if (held) live.unsent() else live) }
+                failed()
+            }
+        }
+    }
+
+    /** The port's answer; one the port could not give at all is a failure with no reason. */
+    private suspend fun ask(read: suspend () -> ChatOpen): ChatOpen = try {
+        read()
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (failure: Exception) {
+        ChatOpen.Failed(null)
+    }
+
+    /**
+     * Retry on the line of a chat that could not be opened (F17): the same chat is opened again, as [openChat] opens
+     * one, and the chat a launch restores is read again. Nothing while no line is shown, and nothing when a reply is
+     * running and [openChat] refuses.
+     */
+    fun retryOpen() {
+        if (!mutableState.value.openFailed) return
+        val id = failedOpen ?: run {
+            restore()
+            return
+        }
+        openChat(id)
     }
 
     /** The chats for the drawer (F17). */
@@ -1633,68 +1875,6 @@ internal open class TypedChatController(
     /** A Hermes setting, read only (Settings, F24). */
     open suspend fun setApprovalMode(mode: String): Boolean? = port.setApprovalMode(mode)
     suspend fun setting(key: String): String? = port.setting(key)
-
-    /**
-     * Replaces the chat on screen with a stored one (F17). Ignored while a reply is running, a turn waiting on an
-     * approval or a question included: it returns false, and the caller keeps the current chat as the open one.
-     * Returns true when the chat is being loaded.
-     */
-    fun openChat(id: String): Boolean {
-        if (mutableState.value.busy && !opensWhileBusy) return false
-        generation++
-        shown.write { it + 1 }
-        val before = mutableState.value
-        // the chat being opened shows placeholders at once, not the previous chat and not the empty greeting
-        mutableState.write { TypedChatState(draft = before.draft, loadingChat = true) }
-        scope.launch {
-            val turns = try {
-                port.openChat(id)
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (failure: Exception) {
-                emptyList()
-            }
-            // a chat that could not be loaded leaves the one before it, never its placeholders
-            mutableState.write { if (turns.isNotEmpty()) TypedChatState(draft = before.draft, turns = turns, runningTurnId = runningId(turns)) else before.copy(loadingChat = false) }
-        }
-        return true
-    }
-
-    /**
-     * Bots (F38.01–F38.05): the bot on screen changed. The chat on screen is left as it is on the server — a reply
-     * still running keeps running in its own bot — and [id], that bot's chat, opens in its place with [draft] in the
-     * composer; null opens a new chat. A chat that cannot be opened leaves a new chat, never the other bot's.
-     */
-    fun switchBot(id: String?, draft: String) {
-        generation++
-        shown.write { it + 1 }
-        val mine = generation
-        active?.cancel()
-        if (id == null) {
-            leaveForNewChat()
-            mutableState.write { TypedChatState(draft = draft) }
-            return
-        }
-        mutableState.write { TypedChatState(draft = draft, loadingChat = true) }
-        scope.launch {
-            val turns = try {
-                port.openChat(id)
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (failure: Exception) {
-                emptyList()
-            }
-            if (generation != mine) return@launch
-            val typed = mutableState.value.draft
-            if (turns.isEmpty()) {
-                port.leaveChat()
-                port.forgetSession()
-                mutableState.write { TypedChatState(draft = typed) }
-            } else {
-                mutableState.write { TypedChatState(draft = typed, turns = turns, runningTurnId = runningId(turns)) }
-            }
-        }
-    }
 
     /**
      * Whether a stored chat opens over one whose reply is still running. The chat says no (the reply can be stopped
@@ -1887,8 +2067,10 @@ internal open class TypedChatController(
 
     open fun newChat() {
         generation++
+        opens++
         shown.write { it + 1 }
         active?.cancel()
+        opening?.cancel()
         leaveForNewChat()
         mutableState.write { TypedChatState() }
     }

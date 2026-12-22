@@ -23,8 +23,12 @@ import com.karga.android.contract.payloadAs
 import com.karga.android.contract.resultAs
 import com.karga.android.domain.SlashCommands
 import com.karga.android.net.AgentPrompt
+import com.karga.android.net.ClientStoppedException
+import com.karga.android.net.ConnectionLostException
 import com.karga.android.net.GatewayClient
+import com.karga.android.net.NotConnectedException
 import com.karga.android.net.Refusal
+import com.karga.android.net.RpcTimeoutException
 import com.karga.android.net.SessionStore
 import com.karga.android.net.TransportStatus
 import com.karga.android.net.SentPicture
@@ -49,6 +53,7 @@ import com.karga.android.ui.chat.resumedTurns
 import com.karga.android.ui.chat.isNoticeTurn
 import com.karga.android.ui.chat.sentAttachments
 import com.karga.android.ui.chat.ChatBranchResult
+import com.karga.android.ui.chat.ChatOpen
 import com.karga.android.ui.chat.ChatRenameResult
 import com.karga.android.ui.chat.ChatSummary
 import com.karga.android.ui.chat.ScheduleVerdict
@@ -202,18 +207,27 @@ internal class GatewayChatPort(
             chatResyncs.tryEmit(ChatResync(turns = null, running = false, askedAt = System.nanoTime()))
             return
         }
-        // one reconnect replays every chat it saw, one signal each: the open chat is re-attached once
-        val now = android.os.SystemClock.elapsedRealtime()
-        if (now - lastReattach < REATTACH_ONCE_MS) return
-        lastReattach = now
+        // BL-10 r2: one signal per connection, once its replays are over. A chat's own Replayed said nothing about the
+        // open chat: the first to come was acted on, of whatever chat, so its `truncated` was another chat's (a whole
+        // replay of the open chat was read again, and a cut one was trusted)
+        if (signal !is com.karga.android.net.ResyncSignal.Settled) return
+        // BL-10 r2: an open under way, or one that answered NotConnected and is still wanted, attaches the chat itself:
+        // the controller asks again as soon as the connection is up, and that resume attaches the chat. A re-attach
+        // here read the transcript a second time on a cold start
+        if (openingChat == wanted || awaitingOpen == wanted) return
         val own = sessions.own() ?: return
         val stored = own.storedSessionId ?: return
         val client = clients.value ?: return
+        // asked now: a return to the app right after this asks nothing more for [REATTACH_ONCE_MS]
+        lastReattach = android.os.SystemClock.elapsedRealtime()
         // karga #23: a whole replay brought everything that happened while no socket was attached, and the router
         // passed it on, so the screen is up to date: the transcript is not read again (V's chat: 553 KB, 16 s, on
         // every return to the app). The answer still re-attaches the chat on the server, and says what runs there
         // and what it waits for. Read before the running turn is named below: this is what the router says runs.
-        val whole = signal is com.karga.android.net.ResyncSignal.Replayed && !signal.truncated
+        // BL-10 r2: whole is the open chat's own verdict, on this connection, by its runtime id or its stored id;
+        // without one (no watermark, or a replay refused) the transcript is read
+        val verdict = signal.verdicts[own.runtimeSessionId] ?: signal.verdicts[stored]
+        val whole = verdict != null && !verdict.truncated
         val routerRuns = runningTurnId != null || ownRunning
         try {
             val askedAt = System.nanoTime()
@@ -225,7 +239,9 @@ internal class GatewayChatPort(
                 // under [settling] from the resume on: a read for the chat on screen that fires as the connection is back
                 // waits for this, and asks with the runtime id the server gives the chat now, not with the one it had before
                 val resumed = settling.withLock {
-                    val deferred = whole
+                    // BL-08: the transcript is left out only while the screen holds the chat's rows ([rowsDelivered]): a
+                    // chat whose open is still waiting, or whose rows never came, is read although the replay is whole
+                    val deferred = whole && rowsDelivered
                     // the count is the one at the answer that carries the rows
                     val first = client.sessionResume(
                         SessionResumeParams(sessionId = stored, source = "karga", deferHistory = deferred, omitMessages = deferred),
@@ -279,6 +295,8 @@ internal class GatewayChatPort(
      */
     private suspend fun settleOnReturn() {
         val client = onlineNow() ?: return
+        // an open under way, or one awaited, brings the chat's rows and attaches the chat itself: nothing to settle (BL-10 r2)
+        if (openingChat == wanted || awaitingOpen == wanted) return
         val now = android.os.SystemClock.elapsedRealtime()
         if (now - lastReattach < REATTACH_ONCE_MS) return
         lastReattach = now
@@ -293,8 +311,9 @@ internal class GatewayChatPort(
                 val first = client.sessionResume(SessionResumeParams(sessionId = stored, source = "karga", deferHistory = true, omitMessages = true))
                 rememberRuntime(first)
                 val serverRuns = first.running == true
-                // nothing runs anywhere: there is nothing to settle
-                if (!routerRuns && !serverRuns) {
+                // nothing runs anywhere, and the screen holds the chat's rows: there is nothing to settle. Without
+                // them (BL-08: an open still waiting, or one that was refused) the transcript is read for what it holds
+                if (!routerRuns && !serverRuns && rowsDelivered) {
                     android.util.Log.i(TAG, "return: chat asked, nothing runs")
                     return
                 }
@@ -308,7 +327,7 @@ internal class GatewayChatPort(
                     ownRunning -> true
                     else -> false
                 }
-                if (sameTurn) {
+                if (sameTurn && rowsDelivered) {
                     resyncWith(first, null, askedAt)
                     android.util.Log.i(TAG, "return: chat asked, the reply on screen runs on")
                     return
@@ -534,6 +553,34 @@ internal class GatewayChatPort(
      */
     private val leftForNew = MutableStateFlow(false)
 
+    /**
+     * Counted at the start of every open ([openChat], [history]) and at every leaving of a chat ([leaveChat],
+     * [forgetSession]): the wanted open of the moment. A resume's answer makes its chat the current one only while the
+     * open that asked for it is still the wanted one, compared under [settling] once the answer is in (BL-10): two chats
+     * opened quickly left the port on the slower one's, and the screen on the other. An answer that lost writes nothing.
+     */
+    private var wanted = 0L
+
+    /**
+     * Whether the screen holds the open chat's rows (BL-08): set as an open or a re-attach reads them, or as the phone
+     * starts a chat of its own, and cleared when the screen leaves its chat. A reconnect that missed nothing, and a
+     * return to the app, ask for the chat without its transcript only while this is set. Before, one whole replay was
+     * taken for a screen that was up to date, and a chat whose open was still waiting, or was refused, stayed blank.
+     */
+    private var rowsDelivered = false
+
+    /**
+     * BL-10 r2: the open that is reading its chat now ([settleChat] is under way), and the wanted open that answered
+     * [ChatOpen.NotConnected] and waits for the connection (-1: none; the count of an open starts at 1). Either attaches the chat itself, the second once
+     * the controller asks again as the connection is up, so a re-attach leaves the chat alone meanwhile: it would read
+     * the transcript a second time. The waiting number goes stale as [wanted] moves on: another open, a new chat, a forget.
+     */
+    @Volatile
+    private var openingChat = -1L
+
+    @Volatile
+    private var awaitingOpen = -1L
+
     /** The watcher's channel, open while the chat is followed; the router runs while it is. */
     @Volatile
     private var watchChannel: SendChannel<TypedChatUpdate>? = null
@@ -700,10 +747,13 @@ internal class GatewayChatPort(
      * Thinking, no reply ever").
      */
     private suspend fun followOne(scope: CoroutineScope, out: SendChannel<TypedChatUpdate>, stored: String) {
-        // the client the runtime serves, once its connection is up (it may have changed while the phone waited)
-        val client = awaitOnline()?.let { clients.value ?: it } ?: return
         val me = Any()
         followerToken = me
+        // the client the runtime serves, once its connection is up (it may have changed while the phone waited), for
+        // however long that takes: a follower ends when its chat is replaced or the watch ends, and until then the chat
+        // is wanted (BL-08: a launch before the socket is up must still join the chat when it comes; the follower used
+        // to give up after [HISTORY_WAIT_MS], and the chat had no live watcher from then on)
+        val client = awaitOnlineUnchecked() ?: return
         holding = true
         routerRunning = true
         try {
@@ -850,6 +900,9 @@ internal class GatewayChatPort(
 
     /** A turn that runs on the server as the phone joins it is shown from the server's rows and followed from here. */
     private suspend fun joinOpenChat(client: GatewayClient, stored: String) {
+        // the screen has left this chat for a new one while the follower waited for the connection (BL-08): there is
+        // no chat to join, and nothing of this one may become current again
+        if (leftForNew.value) return
         // BL-09: asked without its rows. Before, the chat was read whole a second time here, after [openChat] or
         // [history] had read it. A transcript still being read is waited for first, so this answer says what runs
         // after it; nothing running, nothing more is read
@@ -1102,6 +1155,7 @@ internal class GatewayChatPort(
         if (shown != null) positionStream(shown)
         rowsHoldStream = shown == null || shown == resumed.inflight?.assistant.orEmpty()
         resyncWith(resumed, turns, askedAt)
+        rowsDelivered = true
         return shown
     }
 
@@ -1734,42 +1788,119 @@ internal class GatewayChatPort(
         ChatBranchResult.Unconfirmed
     }
 
-    /** Opens a stored chat (F17): resumes it on the server, makes it the current chat, and returns its turns. */
-    override suspend fun openChat(id: String): List<TypedChatTurn> {
-        val client = awaitOnline() ?: return emptyList()
+    /**
+     * Opens a stored chat (F17): resumes it on the server, makes it the current chat, and says what came of it
+     * ([ChatOpen]). The chat becomes the current one only if this open is still the wanted one when its answer arrives
+     * ([wanted]): an answer that lost to another open, a new chat or a forget writes nothing, so the port and the screen
+     * always name the same chat. Without a connection it answers [ChatOpen.NotConnected] at once and asks nothing:
+     * the caller asks again once the socket is up.
+     */
+    override suspend fun openChat(id: String): ChatOpen {
+        val mine = ++wanted
+        val client = onlineNow() ?: return notConnected(mine)
         return try {
-            // under [settling] from the resume on: a read for the chat on screen that fires now waits for it, and then
-            // asks for this chat's session, not for the chat that was on screen before
-            val resumed = settling.withLock {
-                // BL-09: kept for the join that follows, which asks without the rows
-                val read = TranscriptRead(id)
-                val resumed = client.sessionResume(SessionResumeParams(sessionId = id, source = "karga"), onAnswer = read.answered)
-                read.resumed = resumed
-                transcriptRead = read
-                val stored = resumed.storedSessionId ?: id
-                read.stored = stored
-                remember(
-                    SessionStore.OwnSession(
-                        storedSessionId = stored,
-                        runtimeSessionId = resumed.sessionId,
-                        mintedShell = false,
-                    ),
-                )
-                openChat.value = stored
-                ownStored.value = openChat.value
-                openRuntime = resumed.sessionId
-                resumed
-            }
-            val stored = resumed.storedSessionId ?: id
-            if (resumed.running == true) positionStream(resumed.inflight?.assistant)
-            // the pictures this phone kept for the chat's rows go back on their messages (F19.05, issue #4)
-            rowsOf(resumed, stored, JOINED_TURN_ID)
+            settleChat(client, SessionStore.OwnSession(storedSessionId = id, runtimeSessionId = id), mine)
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (failure: Exception) {
             android.util.Log.w(TAG, "openChat: failed: ${failure.javaClass.simpleName}")
-            emptyList()
+            notOpened(failure)
         }
+    }
+
+    /**
+     * The resume that settles a stored chat as the current one: the one read of [openChat] and [history] (BL-10), and
+     * the chat's rows as turns. [settling] is held for one ask at a time, and for the rows made of its answer, so that
+     * a read for the chat on screen that fires meanwhile waits for it and then asks for this chat's session, not for
+     * the chat that was on screen before; and that the follower's join ([awaitSettled]) and the screen's open both
+     * have the rows before any of the join's updates can reach the screen (BL-10). Between two asks the lock is let go:
+     * the waits are outside it, and before each new ask [wanted] is compared, so an open that was overtaken meanwhile
+     * (another open, a new chat, a forget) gives up and holds nothing ([ChatOpen.Failed] with no reason); one that lost
+     * as its answer arrived writes nothing, so the port and the screen always name the same chat, and a later join finds
+     * no transcript of the chat that lost. BL-09: the answer is kept for the join that follows, which asks without the
+     * rows. [base] is the chat's record as it is kept: asked by its stored id, kept with its title and the runtime id
+     * the server gives the chat now.
+     *
+     * @throws RpcException a refusal that stands
+     */
+    private suspend fun settleChat(client: GatewayClient, base: SessionStore.OwnSession, mine: Long): ChatOpen {
+        // this open attaches the chat now: no re-attach has to, and no open that waited for the connection is left (BL-10 r2)
+        awaitingOpen = -1L
+        openingChat = mine
+        try {
+            return askedUntilSettled(client, SessionResumeParams(sessionId = base.storedSessionId, source = "karga"), base, mine)
+        } finally {
+            // an open that was overtaken ends after the next one began, and takes nothing from it
+            if (openingChat == mine) openingChat = -1L
+        }
+    }
+
+    /** [settleChat]'s asks, one lock at a time. */
+    private suspend fun askedUntilSettled(client: GatewayClient, params: SessionResumeParams, base: SessionStore.OwnSession, mine: Long): ChatOpen {
+        var again = 0
+        while (true) {
+            val settled: Any? = settling.withLock {
+                if (wanted != mine) return@withLock LOST
+                val read = TranscriptRead(base.storedSessionId)
+                val resumed = try {
+                    readTranscript(client, params, read.answered)
+                } catch (refused: RpcException) {
+                    // a resume the server could not answer now (`runtime_draining`, the store unavailable) is asked again
+                    // after 2, 4 and 8 s, as a prompt is ([submitUntilTaken]), and the fourth refusal stands: a resume is a
+                    // read, so asking again costs nothing
+                    if (refused.refusal() != Refusal.TryLater || again == RETRY_WAITS_MS.size) throw refused
+                    android.util.Log.w(TAG, "resume refused for now, asking again in ${RETRY_WAITS_MS[again]} ms")
+                    again++
+                    return@withLock AGAIN
+                }
+                if (wanted != mine) return@withLock LOST
+                read.resumed = resumed
+                read.stored = resumed.storedSessionId ?: base.storedSessionId
+                transcriptRead = read
+                remember(base.copy(storedSessionId = read.stored, runtimeSessionId = resumed.sessionId, mintedShell = false))
+                openChat.value = read.stored
+                ownStored.value = openChat.value
+                openRuntime = resumed.sessionId
+                // the chat's turn that runs is shown from these rows: a piece that streams next continues from their end
+                if (resumed.running == true) positionStream(resumed.inflight?.assistant)
+                rowsDelivered = true
+                android.util.Log.i(TAG, "chat settled messages=${resumed.messages.size}")
+                // the pictures this phone kept for the chat's rows go back on their messages (F19.05, issue #4)
+                ChatOpen.Opened(rowsOf(resumed, read.stored, JOINED_TURN_ID))
+            }
+            when (settled) {
+                LOST -> return ChatOpen.Failed(null)
+                AGAIN -> delay(RETRY_WAITS_MS[again - 1])
+                else -> return settled as ChatOpen
+            }
+        }
+    }
+
+    /**
+     * One ask for a chat's transcript (BL-10). One the server did not answer in time is asked once more before it
+     * stands (Hermes builds the chat's agent inside `session.resume`: a long chat on a slow provider can take more than
+     * the request's 30 s). [answered] runs where the answer arrives, before its rows are made elsewhere (BL-06).
+     *
+     * @throws RpcException the server's refusal
+     */
+    private suspend fun readTranscript(client: GatewayClient, params: SessionResumeParams, answered: () -> Unit): SessionResumeResult = try {
+        client.sessionResume(params, onAnswer = answered)
+    } catch (slow: RpcTimeoutException) {
+        android.util.Log.w(TAG, "resume not answered in time, asking again")
+        client.sessionResume(params, onAnswer = answered)
+    }
+
+    /** No connection for the open [mine]: the controller asks again once the socket is up, and that resume attaches the chat, so no re-attach has to (BL-10 r2). */
+    private fun notConnected(mine: Long): ChatOpen {
+        awaitingOpen = mine
+        return ChatOpen.NotConnected
+    }
+
+    /** What a failure to resume a chat leaves for the screen: no connection is [ChatOpen.NotConnected] (the caller asks again once the socket is up); a refusal stands, in Hermes' words. */
+    private fun notOpened(failure: Exception): ChatOpen = when (failure) {
+        is NotConnectedException, is ConnectionLostException, is ClientStoppedException -> ChatOpen.NotConnected
+        is RpcException -> ChatOpen.Failed(failure.refusalText())
+        else -> ChatOpen.Failed(null)
     }
 
     /** The client once its connection is up, or null after [HISTORY_WAIT_MS]. A client object exists before its socket does. */
@@ -1777,6 +1908,16 @@ internal class GatewayChatPort(
         val live = clients.filterNotNull().first()
         live.status.first { it is TransportStatus.Online }
         live
+    }
+
+    /**
+     * The client the runtime serves once its connection is up, for as long as the caller runs: [awaitOnline] without
+     * its limit, for a chat's follower (BL-08). The client published when the socket comes up, the one served then.
+     */
+    private suspend fun awaitOnlineUnchecked(): GatewayClient? {
+        val live = clients.filterNotNull().first()
+        live.status.first { it is TransportStatus.Online }
+        return clients.value ?: live
     }
 
     /**
@@ -2815,13 +2956,17 @@ internal class GatewayChatPort(
     }
 
     override fun leaveChat() {
+        wanted++
         leftForNew.value = true
         ownStored.value = null
         openRuntime = null
+        rowsDelivered = false
     }
 
     override suspend fun forgetSession() {
+        wanted++
         ownStored.value = null
+        rowsDelivered = false
         settling.withLock { sessions.clear() }
     }
 
@@ -2833,6 +2978,8 @@ internal class GatewayChatPort(
 
     /** The chat on screen is no chat: its record is gone, and nothing is current until a chat is opened or sent to. */
     private suspend fun forgetChat() {
+        wanted++
+        rowsDelivered = false
         sessions.clear()
         openChat.value = null
         ownStored.value = openChat.value
@@ -2840,55 +2987,19 @@ internal class GatewayChatPort(
     }
 
     /**
-     * The stored chat, resumed on the server, as turns. A stored session the server no longer has is forgotten, so the
-     * next send opens a new chat. Waits briefly for the connection, so a chat opened at launch still loads.
+     * The stored chat, resumed on the server, as turns: what came of reading it ([ChatOpen]). A stored session the server
+     * no longer has is forgotten, so the next send opens a new chat. No connection answers [ChatOpen.NotConnected] at
+     * once, however long the socket takes: the caller asks again once it is up (BL-08; the read used to wait
+     * [HISTORY_WAIT_MS] and then answer "no turns", and a socket that came up later left the chat blank for good).
      */
-    override suspend fun history(): List<TypedChatTurn> {
-        val stored = sessions.own() ?: return emptyList()
-        // a client object exists before its socket is up, so wait for the connection, not just the object
-        val client = withTimeoutOrNull(HISTORY_WAIT_MS) {
-            val live = clients.filterNotNull().first()
-            live.status.first { it is TransportStatus.Online }
-            live
-        }
-        if (client == null) {
-            android.util.Log.w(TAG, "history: no connection within ${HISTORY_WAIT_MS} ms")
-            return emptyList()
-        }
+    override suspend fun history(): ChatOpen {
+        val mine = ++wanted
+        val stored = sessions.own() ?: return ChatOpen.None
+        val client = onlineNow() ?: return notConnected(mine)
         return try {
-            val params = SessionResumeParams(sessionId = stored.storedSessionId, source = "karga")
-            // Hermes builds the chat's agent inside session.resume (a long chat on a slow provider can take more than
-            // the request's 30 s): a resume it did not answer in time is asked once more before the chat shows empty
             // under [settling] from the resume on, as an open is: a read that fires meanwhile asks for the chat as the
             // server holds it now
-            val resumed = settling.withLock {
-                // BL-09: kept for the join that follows, which asks without the rows
-                val read = TranscriptRead(stored.storedSessionId)
-                val resumed = try {
-                    client.sessionResume(params, onAnswer = read.answered)
-                } catch (slow: com.karga.android.net.RpcTimeoutException) {
-                    android.util.Log.w(TAG, "history: resume not answered in time, asking again")
-                    client.sessionResume(params, onAnswer = read.answered)
-                }
-                read.resumed = resumed
-                read.stored = resumed.storedSessionId ?: stored.storedSessionId
-                transcriptRead = read
-                remember(
-                    stored.copy(
-                        storedSessionId = resumed.storedSessionId ?: stored.storedSessionId,
-                        runtimeSessionId = resumed.sessionId,
-                        mintedShell = false,
-                    ),
-                )
-                openChat.value = resumed.storedSessionId ?: stored.storedSessionId
-                ownStored.value = openChat.value
-                openRuntime = resumed.sessionId
-                resumed
-            }
-            android.util.Log.i(TAG, "history: resumed messages=${resumed.messages.size}")
-            // the chat's turn that runs is shown from these rows: a piece that streams next continues from their end
-            if (resumed.running == true) positionStream(resumed.inflight?.assistant)
-            rowsOf(resumed, resumed.storedSessionId ?: stored.storedSessionId, JOINED_TURN_ID)
+            settleChat(client, stored, mine)
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (rejected: RpcException) {
@@ -2897,10 +3008,10 @@ internal class GatewayChatPort(
             // only a chat the server no longer has is forgotten (BL-07): one it cannot answer for now, or refuses to
             // resume for another reason, is still the phone's, and is resumed again next time
             if (rejected.refusal() == Refusal.Gone) settling.withLock { forgetChat() }
-            emptyList()
+            notOpened(rejected)
         } catch (failure: Exception) {
             android.util.Log.w(TAG, "history: failed: ${failure.javaClass.simpleName}: ${failure.message}")
-            emptyList()
+            notOpened(failure)
         }
     }
 
@@ -3125,6 +3236,8 @@ internal class GatewayChatPort(
             ),
         )
         ownStored.value = created.storedSessionId
+        // a chat the phone started is on screen whole, as an opened one is after its rows (BL-08)
+        rowsDelivered = true
         return created.sessionId
     }
 
@@ -3138,12 +3251,12 @@ internal class GatewayChatPort(
         /** Hermes' `agent.fallback_notice.FALLBACK_STATUS_KIND`: the switch to a fallback model, shown while it answers. */
         const val FALLBACK_STATUS_KIND = "fallback"
 
-        /** How long a chat waits for the connection before it opens empty. */
+        /** How long a call waits for the connection before it answers that it could not be made; a chat's open and its follower wait as long as it takes. */
         const val HISTORY_WAIT_MS = 15_000L
 
         const val TAG = "KargaChat"
 
-        /** Signals within this window belong to the same reconnect. */
+        /** A return to the app within this window after the re-attach of a connection asks nothing more: it just asked what the server holds (BL-10 r2: the re-attach itself comes once per connection, so it needs no window). */
         const val REATTACH_ONCE_MS = 5_000L
 
         /** The id the port gives a running turn it joined (M2.0): its real id came before the phone listened. One Hermes started without an id gets `JOINED_TURN_ID:n`. */
@@ -3155,7 +3268,11 @@ internal class GatewayChatPort(
         /** How long before the server is asked again about a turn it did not say whose it is, when that request failed at once. */
         const val JOIN_RESUME_RETRY_MS = 2_000L
 
-        /** The waits before a prompt the server could not take now is sent again, the same send (BL-07); a fourth refusal stands. */
+        /** What [settleChat] finds in its lock when the open was overtaken ([LOST]) or the server could not answer now ([AGAIN]); any other value is the chat's [ChatOpen]. */
+        private val LOST = Any()
+        private val AGAIN = Any()
+
+        /** The waits before a prompt the server could not take now is sent again, the same send (BL-07), and before a resume it could not answer now is asked again (BL-10); a fourth refusal stands. */
         val RETRY_WAITS_MS = longArrayOf(2_000L, 4_000L, 8_000L)
     }
 }

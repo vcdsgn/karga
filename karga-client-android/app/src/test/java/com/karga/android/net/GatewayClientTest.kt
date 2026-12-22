@@ -187,7 +187,8 @@ class GatewayClientTest {
             goOnline(transport, "e1")
 
             assertEquals(TransportStatus.Online("e1"), client.status.value)
-            assertEquals(listOf<ResyncSignal>(ResyncSignal.Fresh), resyncSignals)
+            // BL-10 r2: the replays of the connection are over (there was nothing to replay), said once, with no verdict
+            assertEquals(listOf<ResyncSignal>(ResyncSignal.Fresh, ResyncSignal.Settled(emptyMap())), resyncSignals)
             assertEquals("e1", watermarks.snapshot().epoch)
             assertTrue("no events.since on a fresh connect", transport.sent.none { it.contains("session.events.since") })
         } finally {
@@ -598,11 +599,67 @@ class GatewayClientTest {
                     listOf(ResyncSignal.Replayed("s1", 1, false)),
                     resyncSignals.filterIsInstance<ResyncSignal.Replayed>(),
                 )
+                // BL-10 r2: the refused session has no verdict; the one answered has
+                assertEquals(
+                    listOf(ResyncSignal.Settled(mapOf("s1" to ReplayVerdict("s1", count = 1, truncated = false, latestSeq = 7)))),
+                    resyncSignals.filterIsInstance<ResyncSignal.Settled>(),
+                )
                 assertTrue("'$message': one refused session is no failed setup", transport.up)
                 assertEquals("'$message': the socket stays up", 1, transport.connectCount.get())
             } finally {
                 collectors.forEach { it.cancel() }; client.stop(); runCurrent()
             }
+        }
+    }
+
+    /**
+     * BL-10 r2: the signal that the replays of a connection are over comes once they are, before the connection settles,
+     * and carries what that connection's replays answered. A second connection hands out nothing of the first's.
+     */
+    @Test
+    fun `settled says what this connection's replays answered, once they are over, and never an earlier connection's`() = runTest {
+        val transport = ScriptedTransport()
+        val watermarks = InMemoryWatermarks()
+        watermarks.setEpoch("e1")
+        watermarks.setSeq("s1", 5)
+        val client = newClient(transport, watermarks)
+        val signals = mutableListOf<ResyncSignal>()
+        val collector = launch { client.resync.toList(signals) }
+        try {
+            client.start()
+            runCurrent()
+            transport.frame(TestFrames.gatewayReady("e1"))
+            runCurrent()
+            transport.frame(TestFrames.respondTo(transport.sent.first { it.contains("client.capabilities") }, """{"server_requests":[]}"""))
+            runCurrent()
+            assertTrue("not said while a replay is unanswered", signals.filterIsInstance<ResyncSignal.Settled>().isEmpty())
+            transport.frame(
+                TestFrames.respondTo(
+                    transport.sent.first { it.contains("session.events.since") },
+                    TestFrames.eventsSinceResult(epoch = "e1", latestSeq = 7, truncated = true),
+                ),
+            )
+            runCurrent()
+            val first = signals.filterIsInstance<ResyncSignal.Settled>().single()
+            assertEquals(mapOf("s1" to ReplayVerdict("s1", count = 0, truncated = true, latestSeq = 7)), first.verdicts)
+
+            // the socket drops and comes back: the server no longer holds the session, so its replay is refused and
+            // nothing is answered on this connection
+            transport.close(1000, "gone")
+            runCurrent()
+            advanceTimeBy(500)
+            runCurrent()
+            assertEquals("reconnected", 2, transport.connectCount.get())
+            transport.frame(TestFrames.gatewayReady("e1"))
+            runCurrent()
+            transport.frame(TestFrames.respondTo(transport.sent.last { it.contains("client.capabilities") }, """{"server_requests":[]}"""))
+            transport.frame(TestFrames.respondErrorTo(transport.sent.last { it.contains("session.events.since") }, 4001, "not_found"))
+            runCurrent()
+            val settled = signals.filterIsInstance<ResyncSignal.Settled>()
+            assertEquals("once per connection", 2, settled.size)
+            assertEquals("the first connection's verdict is not handed out again", emptyMap<String, ReplayVerdict>(), settled.last().verdicts)
+        } finally {
+            collector.cancel(); client.stop(); runCurrent()
         }
     }
 
@@ -650,6 +707,7 @@ class GatewayClientTest {
             runCurrent()
             goOnline(transport, "e1")
 
+            // BL-10 r2: a restarted backend is Full's whole word: no Settled follows it
             assertEquals(listOf<ResyncSignal>(ResyncSignal.Full("e1", "e0")), resyncSignals)
             val snapshot = watermarks.snapshot()
             assertEquals("e1", snapshot.epoch)

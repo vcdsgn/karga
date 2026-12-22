@@ -16,6 +16,7 @@ import com.karga.android.domain.ModelPicker
 import com.karga.android.net.SttSettings
 import com.karga.android.stt.SttController
 import com.karga.android.stt.StubEngine
+import com.karga.android.ui.chat.ChatOpen
 import com.karga.android.ui.chat.ChatSummary
 import com.karga.android.ui.chat.ContextUsage
 import com.karga.android.ui.chat.ModelChoiceProvider
@@ -140,8 +141,8 @@ class ModelSwitchFlowTest {
         /** karga-dev #27: the chat a launch restores, with its own level while it is the chat on screen; null: none. */
         var restored: String? = null
 
-        override suspend fun history() =
-            restored?.let { listOf(TypedChatTurn(prompt = "Hi", status = TypedChatTurn.Status.Complete)) } ?: emptyList()
+        override suspend fun history(): ChatOpen =
+            restored?.let { ChatOpen.Opened(listOf(TypedChatTurn(prompt = "Hi", status = TypedChatTurn.Status.Complete))) } ?: ChatOpen.None
 
         override fun leaveChat() {
             restored = null
@@ -151,7 +152,7 @@ class ModelSwitchFlowTest {
         var effortGate: CompletableDeferred<Unit>? = null
 
         /** A stored chat opens, with one turn. */
-        override suspend fun openChat(id: String) = listOf(TypedChatTurn(prompt = "Hi", status = TypedChatTurn.Status.Complete))
+        override suspend fun openChat(id: String) = ChatOpen.Opened(listOf(TypedChatTurn(prompt = "Hi", status = TypedChatTurn.Status.Complete)))
 
         /** The context counters of the chat on screen, read after the same wait; null unless a test sets them. */
         var usage: ContextUsage? = null

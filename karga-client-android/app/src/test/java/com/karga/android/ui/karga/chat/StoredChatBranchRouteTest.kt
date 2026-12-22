@@ -12,6 +12,7 @@ import com.karga.android.net.SttSettings
 import com.karga.android.stt.SttController
 import com.karga.android.stt.StubEngine
 import com.karga.android.ui.chat.ChatBranchResult
+import com.karga.android.ui.chat.ChatOpen
 import com.karga.android.ui.chat.ChatSummary
 import com.karga.android.ui.chat.TypedChatPort
 import com.karga.android.ui.chat.TypedChatTurn
@@ -50,9 +51,9 @@ class StoredChatBranchRouteTest {
         val port = object : TypedChatPort {
             override fun send(text: String) = emptyFlow<TypedChatUpdate>()
             override suspend fun chats() = if (calls.size < 2) originals else originals + ChatSummary("child", "New branch", 3.0)
-            override suspend fun openChat(id: String): List<TypedChatTurn> {
+            override suspend fun openChat(id: String): ChatOpen {
                 opened += id
-                return emptyList()
+                return ChatOpen.Opened(emptyList())
             }
             override suspend fun branchChat(parentId: String, requestKey: String): ChatBranchResult {
                 calls += parentId to requestKey

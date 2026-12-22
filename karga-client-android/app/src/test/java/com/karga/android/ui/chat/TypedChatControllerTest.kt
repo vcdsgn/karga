@@ -106,7 +106,7 @@ class TypedChatControllerTest {
         lateinit var controller: TypedChatController
         val port = object : TypedChatPort {
             override fun send(text: String) = flowOf<TypedChatUpdate>()
-            override suspend fun openChat(id: String) = listOf(TypedChatTurn("Hi", "Hello", TypedChatTurn.Status.Complete))
+            override suspend fun openChat(id: String) = ChatOpen.Opened(listOf(TypedChatTurn("Hi", "Hello", TypedChatTurn.Status.Complete)))
             override fun leaveChat() {
                 calls += "leaveChat with ${controller.state.value.turns.size} turn on screen"
             }
@@ -137,7 +137,7 @@ class TypedChatControllerTest {
     fun `the chat a launch restores counts as shown, and a new chat over it as another`() = runTest {
         val port = object : TypedChatPort {
             override fun send(text: String) = flowOf<TypedChatUpdate>()
-            override suspend fun history() = listOf(TypedChatTurn("Hi", "Hello", TypedChatTurn.Status.Complete))
+            override suspend fun history() = ChatOpen.Opened(listOf(TypedChatTurn("Hi", "Hello", TypedChatTurn.Status.Complete)))
         }
         val controller = TypedChatController(port, this)
         val counts = mutableListOf<Int>()
@@ -162,7 +162,7 @@ class TypedChatControllerTest {
         val calls = mutableListOf<String>()
         val port = object : TypedChatPort {
             override fun send(text: String) = flowOf<TypedChatUpdate>()
-            override suspend fun openChat(id: String) = emptyList<TypedChatTurn>()
+            override suspend fun openChat(id: String): ChatOpen = ChatOpen.Failed(null)
             override fun leaveChat() {
                 calls += "leaveChat"
             }

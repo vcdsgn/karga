@@ -43,21 +43,22 @@ internal class KargaBotSwitcher(
     /** The draft each bot's chat had when the user left it. */
     private val drafts = HashMap<String, String>()
 
-    /** Switches to [name]; returns the stored id of the chat it opens (null: a new chat). */
-    fun switchTo(name: String, openId: String?): String? {
-        val active = bots.ui.value?.active ?: return openId
-        if (name == active) return openId
+    /**
+     * Switches to [name]. The chat it opens is the controller's to say (BL-10, `TypedChatState.openId`): the bot on
+     * screen marks it from the moment the controller takes the switch.
+     */
+    fun switchTo(name: String) {
+        val active = bots.ui.value?.active ?: return
+        if (name == active) return
         drafts[active] = chat.state.value.draft
-        val target = bots.switchTo(name, openId)
+        val target = bots.switchTo(name, chat.state.value.openId)
         chat.switchBot(target, drafts.remove(name).orEmpty())
-        return target
     }
 
     /** The bot on screen left the server (F41.02): the chat returns to [name], which the controller is on already. */
-    fun returnTo(name: String): String? {
+    fun returnTo(name: String) {
         val target = bots.switchTo(name, null)
         chat.switchBot(target, drafts.remove(name).orEmpty())
-        return target
     }
 }
 

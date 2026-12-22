@@ -155,8 +155,8 @@ Written 2026-12-22 from a read of the whole repository at `a2ff4516`, the open i
 | Lane | Files | Order |
 | --- | --- | --- |
 | Server push | `C/observer.rs` | BL-05 |
-| Chat core | `A/ui/karga/chat/GatewayChatPort.kt`, `A/ui/chat/TypedChat.kt` | BL-09, BL-08, BL-10, BL-16, BL-03, BL-11, BL-12, BL-54, BL-40, BL-31, BL-32 |
-| Notices | `A/notify/`, `A/ClientRuntime.kt`, `A/MainActivity.kt` | BL-13, BL-14, BL-15, BL-35, BL-33 |
+| Chat core | `A/ui/karga/chat/GatewayChatPort.kt`, `A/ui/chat/TypedChat.kt` | BL-16, BL-03, BL-11, BL-12, BL-54, BL-56, BL-40, BL-31, BL-32 |
+| Notices | `A/notify/`, `A/ClientRuntime.kt`, `A/MainActivity.kt` | BL-14, BL-15, BL-35, BL-33 |
 | Screens | `A/ui/chat/KargaChatScreen.kt`, `KargaChatStage.kt`, `KargaChatsHost.kt` | BL-20 to BL-27, then BL-36, BL-37, BL-46 |
 | Mac | `karga-client-macos/` | BL-50, BL-51, BL-52 |
 | Any | tools, CI, single files | BL-17, BL-30, BL-34, BL-38, BL-39, BL-41 to BL-45, BL-47, BL-53, BL-55 |
@@ -199,43 +199,6 @@ The wake watcher rings at once, and once per prompt, for the events and the requ
 
 **Done.** On a device in Instant mode, with the app closed: a command that needs approval brings a notice, and the tap opens the card (BL-14).
 
-#### BL-08 A chat opened before the connection is up still appears
-Lane: chat core · Size S · Priority 1 · Part of #23 · *Proven*
-
-**Why.** At launch `history()` waits 15 s for the connection, then answers "no turns", and `loadHistory` runs once. When the socket comes up later the replay is whole, so `reattach` leaves the transcript out ("the screen is up to date") and the chat stays blank under the greeting. Tailscale waking slowly is enough.
-
-**Change**
-1. `history()` and `openChat()` say what happened: loaded, empty, not connected, refused (the result type of BL-10).
-2. On *not connected* the screen keeps its placeholders with the connection line, and the read runs when the socket is up. It never shows the greeting of an empty chat for one that has a record.
-3. `reattach` and `settleOnReturn` read the transcript when the screen holds none of it.
-
-**Tests.** The probe that failed: a launch with the socket up after 16 s shows the chat's turns. Another: placeholders, not the greeting, while it waits.
-
-**Done.** On a device: start the app with Tailscale off, wait 30 s, turn it on. The chat appears without a tap.
-
-#### BL-09 Coming back to a chat costs no transcript, and opening one costs it once
-Lane: chat core · Size S · Priority 1 · Part of #23 · Built; the device step is open
-
-A return and a reconnect ask Hermes without the rows (`omit_messages`), a reconnect asks for its replay under the session's own epoch, and opening a chat reads its transcript once (DESIGN.md, Replay). Each resume's answer is one line of numbers under `VxTurn`.
-
-**Done.** On a device, `/health` `connections` shows under 20 KB for a return that missed nothing, on a chat of 500 rows. The number goes on #23.
-
-#### BL-10 Opening a chat is one operation with one result
-Lane: chat core · Size M · Priority 1 · New · *Proven* (four cases)
-
-**Why.** `TypedChatController.openChat` has no guard and reads "no turns" as failure. (1) New chat while one is loading: the loaded chat replaces the new one. (2) Two chats opened quickly: the slower answer wins. (3) Text typed while a chat loads is thrown away. (4) A chat with no messages: the screen goes back to the previous chat while the port is already on the empty one, so the next message goes to a chat the user does not see.
-
-**Change**
-1. `TypedChatPort.openChat` and `history` return `ChatOpen`: `Opened(turns)` (possibly empty), `Failed(reason)`, `NotConnected`.
-2. Guard with the generation `switchBot` already uses. One function serves opening, restoring and switching bots.
-3. Keep the live draft and staged files, never the snapshot from before the load.
-4. The port makes a chat current only when its open is still the wanted one, so port and screen always name the same chat.
-5. A failure keeps the chat before and says "Couldn't open this chat" with Retry. New copy: V approves it.
-
-**Tests.** The four probes, each as a controller test, and one through the real port for (4).
-
-**Done.** All pass, and no caller compares turns with an empty list to learn of a failure.
-
 #### BL-11 A message is sent once, whatever the connection does
 Lane: chat core · Size L · Priority 1 · Answers an open question of §5 · *Read* · The server half is built
 
@@ -268,13 +231,6 @@ Lane: chat core · Size M · Priority 1 · Closes #21 (points 3 and 4) · Needs 
 **Tests.** A picture, 35 s offline, then the message: one picture on the row. A picture removed on an idle chat: none. Two messages, one picture each: each has its own.
 
 **Done.** The three rounds of #21's last comment repeated on a device, with the server's rows as evidence.
-
-#### BL-13 Notices on a server with one bot follow the rules of F42
-Lane: notices · Size M · Priority 1 · New · Built; the device step is open · Ship it before this section is pushed (SECURITY.md)
-
-Every notice is built from fixed words in one place, with or without a bot's name; none shows the text or the title of a chat, a command, a question, a job's name or its result, and nothing is answered from the shade (DESIGN.md, F42). The release's changelog says that the settings a user made for the Messages and Approvals channels are lost once.
-
-**Done.** Screencaps of an approval and a question on the lock screen and in the shade, with one bot.
 
 #### BL-14 A tapped notice opens what it announced
 Lane: notices · Size S · Priority 1 · #22 requirement 3 · *Read*
@@ -321,7 +277,7 @@ Lane: release · Size S · Priority 1 · Closes #29, #30 · *Reported*, fixed in
 
 **Why.** #29's fix was never seen on a phone. #30's was, and is not published.
 
-**Change.** Run #29's own scenario on a device: background the app while the bot writes, wait for the notice, tap it. Repeat with a background job that ends right after the turn. Take the log lines the issue asks for. Then a release (K77), with V's go.
+**Change.** Run #29's own scenario on a device: background the app while the bot writes, wait for the notice, tap it. Repeat with a background job that ends right after the turn. Take the log lines the issue asks for. Then a release (K77), with V's go. Its changelog says that a user's own settings for the Messages and Approvals notification channels are lost once.
 
 **Done.** Evidence on both issues, and both closed by the release that carries them.
 
@@ -649,6 +605,17 @@ Lane: chat core · Size S · Priority 2 · New · *Read*
 **Tests.** With the scripted transport, both pairs answered in reverse order: one turn, with the newer text.
 
 **Done.** The tests pass.
+
+#### BL-56 A reconnect asks only about chats it can still use
+Lane: chat core · Size S · Priority 2 · New · Seen on a device
+
+**Why.** The app keeps a watermark for every chat it ever heard an event of, and asks `session.events.since` for each on every reconnect: fifteen asks on a phone in use for one day, all but three answered as truncated, with no event. Each ask makes Hermes load that chat again, and the list only grows.
+
+**Change.** Forget a watermark whose replay is truncated and is not the open chat's, and those not touched for some days; ask for the open chat, the scheduled jobs' channel and the chats with a request open, and let the drawer's list say what else is new.
+
+**Tests.** `GatewayClientTest`: a reconnect with ten old watermarks asks for the chats in use only, and a truncated one is asked once.
+
+**Done.** On a device, a reconnect asks for no more than three chats.
 
 #### BL-55 Comments and tests say what the code does, not who asked for it
 Lane: any · Size S · Priority 3 · Hard rule 10 · *Read*

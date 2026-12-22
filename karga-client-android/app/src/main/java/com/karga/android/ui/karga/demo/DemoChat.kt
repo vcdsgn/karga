@@ -7,6 +7,7 @@ import com.karga.android.net.MediaClaim
 import com.karga.android.net.SttSettings
 import com.karga.android.stt.SttController
 import com.karga.android.ui.chat.ChatBranchResult
+import com.karga.android.ui.chat.ChatOpen
 import com.karga.android.ui.chat.ChatExportResult
 import com.karga.android.ui.chat.ChatPinResult
 import com.karga.android.ui.chat.ChatRenameResult
@@ -129,7 +130,7 @@ internal class DemoChatPort(private val ask: () -> Unit) : TypedChatPort {
         if (bot == DemoContent.OPS) DemoContent.opsChats(now) else DemoContent.chats(now)
     }
 
-    override suspend fun history(): List<TypedChatTurn> = DemoContent.conversation(DemoContent.FIRST).orEmpty()
+    override suspend fun history(): ChatOpen = DemoContent.conversation(DemoContent.FIRST)?.let { ChatOpen.Opened(it) } ?: ChatOpen.None
 
     /** The conversation on screen: what the context and the goal are answered for. The first, until another opens. */
     private var showing: String = DemoContent.FIRST
@@ -139,9 +140,9 @@ internal class DemoChatPort(private val ask: () -> Unit) : TypedChatPort {
         showing = id ?: DemoContent.FIRST
     }
 
-    override suspend fun openChat(id: String): List<TypedChatTurn> {
+    override suspend fun openChat(id: String): ChatOpen {
         showing = id
-        return DemoContent.conversation(id).orEmpty()
+        return ChatOpen.Opened(DemoContent.conversation(id).orEmpty())
     }
 
     override suspend fun contextUsage(): ContextUsage? = DemoContent.usageOf(showing)

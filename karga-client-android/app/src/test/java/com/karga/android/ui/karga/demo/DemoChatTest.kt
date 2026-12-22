@@ -12,6 +12,7 @@ import com.karga.android.ui.chat.ChatBranchResult
 import com.karga.android.ui.chat.ChatExportResult
 import com.karga.android.ui.chat.ChatPinResult
 import com.karga.android.ui.chat.ChatRenameResult
+import com.karga.android.ui.chat.ChatOpen
 import com.karga.android.ui.chat.ChatSummary
 import com.karga.android.ui.chat.ConnectionNote
 import com.karga.android.ui.chat.ContextUsage
@@ -93,14 +94,14 @@ class DemoChatTest {
         assertEquals(5, chats.size)
         assertEquals("newest first", chats.map { it.startedAt }.sortedDescending(), chats.map { it.startedAt })
         assertEquals("distinct ids", chats.size, chats.map { it.id }.toSet().size)
-        chats.forEach { assertTrue("'${it.id}' opens", port.openChat(it.id).isNotEmpty()) }
-        assertTrue("an unknown chat opens onto nothing", port.openChat("no-such-chat").isEmpty())
+        chats.forEach { assertTrue("'${it.id}' opens", (port.openChat(it.id) as ChatOpen.Opened).turns.isNotEmpty()) }
+        assertEquals("an unknown chat opens onto nothing", ChatOpen.Opened(emptyList()), port.openChat("no-such-chat"))
         assertEquals(0, asked)
     }
 
     @Test
     fun `the chat opens on the first conversation, and it shows what a still conversation can`() = runTest {
-        val turns = DemoChatPort(ask).history()
+        val turns = (DemoChatPort(ask).history() as ChatOpen.Opened).turns
         assertEquals(DemoContent.conversation(DemoContent.FIRST), turns)
         assertTrue(turns.size >= 3)
         assertTrue(turns.all { it.status == TypedChatTurn.Status.Complete })

@@ -176,9 +176,8 @@ internal fun KargaChatStage(
     /** Files Hermes sends (`MEDIA:` tags), delivered through the server's media relay. */
     media: MediaDelivery?,
     mediaScope: CoroutineScope,
-    /** The chat on screen (a chat opened from the list is its stored id); null on a new chat. */
+    /** The chat on screen, the controller's (BL-10): the stored id of a chat opened from the list, from the moment it is asked for; null on a new chat and for the chat a launch restores. */
     openId: String?,
-    onOpenId: (String?) -> Unit,
     /** A word raised over the chat; the chat screen draws it. */
     toast: String?,
     onToast: (String?) -> Unit,
@@ -382,7 +381,6 @@ internal fun KargaChatStage(
             onGoal = { goal = it },
             onNewChat = {
                 karga.chat.newChat()
-                onOpenId(null)
                 chatModel = null
             },
         )
@@ -397,6 +395,9 @@ internal fun KargaChatStage(
     // or the app runs again: without pictures it returns to the line, with them to the composer, the pictures marked.
     LaunchedEffect(openId, state.waiting) {
         val id = openId ?: return@LaunchedEffect
+        // BL-10: a chat on its way is not kept: what waits in it then is not its own to keep, and keeping an empty line
+        // would remove what was kept for it before the effect below reads it back
+        if (state.loadingChat) return@LaunchedEffect
         state.waiting.keepWaiting(prefs, id)
     }
     LaunchedEffect(openId, state.loadingChat) {
@@ -443,7 +444,6 @@ internal fun KargaChatStage(
         onEditQueued = karga.chat::takeBack,
         onNewChat = {
             karga.chat.newChat()
-            onOpenId(null)
             chatModel = null
         },
         onMenu = onMenu,
@@ -505,6 +505,9 @@ internal fun KargaChatStage(
         },
         toast = toast,
         onToastExpired = { onToast(null) },
+        // BL-10: Retry opens the chat that could not be opened again; the controller marks it as the chat on screen
+        openFailed = state.openFailed,
+        onRetryOpen = { karga.chat.retryOpen() },
     )
     viewer.open?.let { opened ->
         // a dialog has a composition of its own: the viewer keeps its own decoded pages, let go when it closes

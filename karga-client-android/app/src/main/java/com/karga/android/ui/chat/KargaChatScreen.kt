@@ -48,6 +48,7 @@ import com.karga.android.ui.karga.chat.connectionNoticeText
 import com.karga.android.ui.karga.chat.KargaGoal
 import com.karga.android.ui.karga.chat.KargaGoalCopy
 import com.karga.android.ui.karga.chat.KargaNoticeBanner
+import com.karga.android.ui.karga.chat.KargaNoticeTone
 import com.karga.android.ui.karga.chat.KargaCommand
 import com.karga.android.ui.karga.chat.KargaCommandPalette
 import com.karga.android.ui.karga.chat.KargaContextCopy
@@ -240,6 +241,9 @@ internal fun KargaChatScreen(
     /** A transient confirmation above the composer (F10.05, F10.06). It clears itself after 4 s. */
     toast: String? = null,
     onToastExpired: () -> Unit = {},
+    /** BL-10: a stored chat could not be opened: the chat before stays on screen, a banner above the composer says so, and its Retry opens the chat again. */
+    openFailed: Boolean = false,
+    onRetryOpen: () -> Unit = {},
 ) {
     val metrics = rememberKargaMetrics()
     // open reasoning rows, keyed by turn index, so an open row stays open while the list scrolls
@@ -281,8 +285,12 @@ internal fun KargaChatScreen(
                 )
             }
             if (state.turns.isEmpty() && state.loadingChat) {
-                // a stored chat on its way: the shape of a conversation, breathing, until its turns arrive
-                com.karga.android.ui.karga.chat.KargaChatSkeleton(Modifier.fillMaxWidth().weight(1f).padding(horizontal = metrics.gutter(16.dp)))
+                Column(Modifier.fillMaxWidth().weight(1f)) {
+                    // a stored chat on its way: the shape of a conversation, breathing, until its turns arrive
+                    com.karga.android.ui.karga.chat.KargaChatSkeleton(Modifier.fillMaxWidth().weight(1f).padding(horizontal = metrics.gutter(16.dp)))
+                    // BL-10: what was sent meanwhile waits here, as under a running reply
+                    KargaWaitingWhileLoading(state.waiting, metrics::gutter, onEditQueued)
+                }
             } else if (state.turns.isEmpty()) {
                 Column(Modifier.fillMaxWidth().weight(1f)) {
                     Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
@@ -496,6 +504,8 @@ internal fun KargaChatScreen(
                 KargaAboveComposer(
                     toast = toast,
                     onToastExpired = onToastExpired,
+                    openFailed = openFailed,
+                    onRetryOpen = onRetryOpen,
                     commands = commands,
                     onDraftChange = onDraftChange,
                     connection = connection,
@@ -838,14 +848,32 @@ private fun KargaUnderLastTurn(localNotice: String?, localNoticeDetail: String?,
 }
 
 /**
- * What sits above the composer, top to bottom: a toast, the command palette (F20.01), the connection notice, the goal
- * banner (F20.04) and the context banner (F21.01). It is one composable of its own so that [KargaChatScreen] stays a
- * method ART can compile (`scripts/qa-karga-dex.py`).
+ * BL-10: what was sent while the stored chat on screen was on its way waits under its placeholders, drawn as the
+ * transcript draws it (karga-dev #24, #21): the send is seen until the chat is open and it goes. A composable of its
+ * own, so that [KargaChatScreen] stays a method ART can compile.
+ */
+@Composable
+private fun KargaWaitingWhileLoading(waiting: List<WaitingMessage>, gutter: (Dp) -> Dp, onEditQueued: (Int) -> Unit) {
+    waiting.asReversed().forEachIndexed { position, message ->
+        val index = waiting.lastIndex - position
+        Column(Modifier.fillMaxWidth().padding(horizontal = gutter(16.dp)).padding(vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            message.staged.filter { it.attachment.state == KargaAttachState.Ready }.forEach { KargaSentAttachment(it.attachment) }
+            KargaUserMessage(message.text, waits = true, onEdit = { onEditQueued(index) })
+        }
+    }
+}
+
+/**
+ * What sits above the composer, top to bottom: a toast, the command palette (F20.01), the connection notice, the line
+ * of a chat that could not be opened (F17), the goal banner (F20.04) and the context banner (F21.01). It is one
+ * composable of its own so that [KargaChatScreen] stays a method ART can compile (`scripts/qa-karga-dex.py`).
  */
 @Composable
 private fun KargaAboveComposer(
     toast: String?,
     onToastExpired: () -> Unit,
+    openFailed: Boolean,
+    onRetryOpen: () -> Unit,
     commands: List<KargaCommand>,
     onDraftChange: (String) -> Unit,
     connection: ConnectionNote,
@@ -893,6 +921,12 @@ private fun KargaAboveComposer(
             val text = connectionNoticeText(connection)
             Row(Modifier.fillMaxWidth().padding(start = gutter(16.dp), end = gutter(16.dp), top = 4.dp)) {
                 KargaNoticeBanner(text = text, action = null, onAction = {})
+            }
+        }
+        // BL-10: the stored chat could not be opened; the chat before is on screen, and Retry opens it again
+        if (openFailed) {
+            Row(Modifier.fillMaxWidth().padding(start = gutter(16.dp), end = gutter(16.dp), top = 4.dp)) {
+                KargaNoticeBanner(text = KargaChatCopy.CHAT_NOT_OPENED, action = KargaChatCopy.RETRY, onAction = onRetryOpen, tone = KargaNoticeTone.Danger)
             }
         }
         // F20.04: the goal banner while the chat has a goal; its action is Pause, or Resume while it is paused

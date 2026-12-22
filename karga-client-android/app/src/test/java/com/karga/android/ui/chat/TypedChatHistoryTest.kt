@@ -20,9 +20,9 @@ class TypedChatHistoryTest {
         val controller = TypedChatController(object : TypedChatPort {
             override fun send(text: String) = kotlinx.coroutines.flow.emptyFlow<TypedChatUpdate>()
 
-            override suspend fun history(): List<TypedChatTurn> {
+            override suspend fun history(): ChatOpen {
                 asked++
-                return stored
+                return ChatOpen.Opened(stored)
             }
         }, this)
         controller.loadHistory()
@@ -38,7 +38,7 @@ class TypedChatHistoryTest {
         val controller = TypedChatController(object : TypedChatPort {
             override fun send(text: String) = kotlinx.coroutines.flow.emptyFlow<TypedChatUpdate>()
 
-            override suspend fun history(): List<TypedChatTurn> = stored
+            override suspend fun history(): ChatOpen = ChatOpen.Opened(stored)
         }, this)
         controller.edit("new message")
         controller.send()

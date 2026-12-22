@@ -1,6 +1,7 @@
 package com.karga.android.ui.karga.chat
 
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.performClick
 import android.graphics.Bitmap
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.test.assertIsDisplayed
@@ -15,6 +16,7 @@ import com.karga.android.ui.chat.ToolCall
 import com.karga.android.ui.chat.TurnReasoning
 import com.karga.android.ui.chat.TypedChatState
 import com.karga.android.ui.chat.TypedChatTurn
+import com.karga.android.ui.chat.WaitingMessage
 import java.io.File
 import org.junit.Rule
 import org.junit.Test
@@ -35,12 +37,13 @@ class ChatStatesTest {
     private val suggestions = listOf(KargaSuggestion("Check my server", "disk, services, backups"))
     private val question = "Why did the nightly backup fail?"
 
-    private fun screen(state: TypedChatState, dictationOn: Boolean) {
+    private fun screen(state: TypedChatState, dictationOn: Boolean, openFailed: Boolean = false, onRetryOpen: () -> Unit = {}) {
         compose.setContent {
             KargaChatScreen(
                 state = state, model = "Sonnet 4.5", subtitle = "studio · karga", suggestions = suggestions,
                 dictationOn = dictationOn, onDraftChange = {}, onSend = {}, onNewChat = {}, onMenu = {},
                 onModel = {}, onSuggestion = {}, onAttach = {}, onDictate = {}, onStop = {},
+                openFailed = openFailed, onRetryOpen = onRetryOpen,
             )
         }
     }
@@ -70,6 +73,36 @@ class ChatStatesTest {
         compose.onNodeWithContentDescription("Dictate").assertIsDisplayed()
         compose.onNodeWithContentDescription("Send").assertIsDisplayed()
         save("F06.02-chat-typing")
+    }
+
+    /** BL-08: a stored chat on its way (the connection not up yet, or the rows not read) shows placeholders, never the greeting. */
+    @Test
+    fun `a stored chat on its way shows placeholders, not the greeting`() {
+        screen(TypedChatState(loadingChat = true), dictationOn = true)
+        compose.onNodeWithTag(KARGA_GREETING_TAG).assertDoesNotExist()
+        compose.onNodeWithText(suggestions[0].title).assertDoesNotExist()
+        compose.onNodeWithText(KargaChatCopy.CHAT_NOT_OPENED).assertDoesNotExist()
+    }
+
+    /** BL-10: a message sent while the stored chat on screen was on its way waits under the placeholders, seen, as under a running reply. */
+    @Test
+    fun `a stored chat on its way shows what was sent meanwhile`() {
+        screen(TypedChatState(loadingChat = true, waiting = listOf(WaitingMessage("sent meanwhile"), WaitingMessage("and this"))), dictationOn = true)
+        compose.onNodeWithText("sent meanwhile").assertIsDisplayed()
+        compose.onNodeWithText("and this").assertIsDisplayed()
+        compose.onNodeWithTag(KARGA_GREETING_TAG).assertDoesNotExist()
+    }
+
+    /** BL-10: a chat that could not be opened leaves the chat before, with a banner above the composer whose Retry opens it again. */
+    @Test
+    fun `a chat that could not be opened says so above the composer, with Retry`() {
+        var retried = 0
+        screen(TypedChatState(openFailed = true), dictationOn = true, openFailed = true, onRetryOpen = { retried++ })
+        compose.onNodeWithText(KargaChatCopy.CHAT_NOT_OPENED).assertIsDisplayed()
+        compose.onNodeWithText(KargaChatCopy.RETRY).assertIsDisplayed().performClick()
+        org.junit.Assert.assertEquals("Retry opens the chat again", 1, retried)
+        compose.onNodeWithTag(KARGA_GREETING_TAG).assertIsDisplayed()
+        save("F17-chat-not-opened")
     }
 
     @Test

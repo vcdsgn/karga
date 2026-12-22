@@ -10,6 +10,7 @@ import com.karga.android.net.InMemoryWatermarks
 import com.karga.android.net.ScriptedTransport
 import com.karga.android.net.SessionStore
 import com.karga.android.net.TestFrames
+import com.karga.android.ui.chat.ChatOpen
 import com.karga.android.ui.chat.SettingResult
 import com.karga.android.ui.chat.TurnApprovalAnswer
 import com.karga.android.ui.chat.TypedChatController
@@ -380,20 +381,49 @@ class GatewayChatRefusalTest {
     }
 
     @Test
-    fun `runtime_draining at launch leaves the record`() = wired { h ->
+    fun `runtime_draining at launch is asked again, and leaves the record`() = wired { h ->
         h.sessions.save(SessionStore.OwnSession(storedSessionId = "stored-1", runtimeSessionId = "rt-1"))
         val restoring = backgroundScope.async { h.port.history() }
         runCurrent()
         h.refuseLatest("session.resume", 4001, "runtime_draining", """{"reason":"runtime_draining"}""")
         runCurrent()
-        assertTrue(restoring.await().isEmpty())
-        assertEquals("the chat is still the phone's: the server was not ready, the chat is not gone", SessionStore.OwnSession("stored-1", "rt-1"), h.sessions.own())
-        // a refusal that stands is the same: only a chat that is gone is forgotten
+        // a resume the server could not answer now is asked again after 2 s, 4 s and 8 s, as a prompt is (BL-10),
+        // and nothing is forgotten meanwhile
+        advanceTimeBy(2_000L - 1)
+        runCurrent()
+        assertEquals(1, h.frames("session.resume").size)
+        advanceTimeBy(1)
+        runCurrent()
+        assertEquals(2, h.frames("session.resume").size)
+        h.refuseLatest("session.resume", 4001, "runtime_draining", """{"reason":"runtime_draining"}""")
+        runCurrent()
+        advanceTimeBy(4_000L - 1)
+        runCurrent()
+        assertEquals(2, h.frames("session.resume").size)
+        advanceTimeBy(1)
+        runCurrent()
+        assertEquals(3, h.frames("session.resume").size)
+        h.refuseLatest("session.resume", 4001, "runtime_draining", """{"reason":"runtime_draining"}""")
+        runCurrent()
+        advanceTimeBy(8_000L - 1)
+        runCurrent()
+        assertEquals(3, h.frames("session.resume").size)
+        advanceTimeBy(1)
+        runCurrent()
+        assertEquals(4, h.frames("session.resume").size)
+        h.refuseLatest("session.resume", 4001, "runtime_draining", """{"reason":"runtime_draining"}""")
+        runCurrent()
+
+        // then the refusal stands: a failure in Hermes' words, and the chat is still the phone's (the server was not
+        // ready, the chat is not gone)
+        assertEquals(ChatOpen.Failed("runtime_draining"), restoring.await())
+        assertEquals(SessionStore.OwnSession("stored-1", "rt-1"), h.sessions.own())
+        // a refusal that stands from the start is the same: only a chat that is gone is forgotten
         val again = backgroundScope.async { h.port.history() }
         runCurrent()
         h.refuseLatest("session.resume", 4001, "invalid_params", """{"reason":"invalid_params"}""")
         runCurrent()
-        assertTrue(again.await().isEmpty())
+        assertEquals(ChatOpen.Failed("invalid_params"), again.await())
         assertEquals(SessionStore.OwnSession("stored-1", "rt-1"), h.sessions.own())
     }
 
@@ -404,7 +434,7 @@ class GatewayChatRefusalTest {
         runCurrent()
         h.refuseLatest("session.resume", 4001, "not_found", """{"reason":"not_found"}""")
         runCurrent()
-        assertTrue(restoring.await().isEmpty())
+        assertEquals(ChatOpen.Failed("not_found"), restoring.await())
         assertNull(h.sessions.own())
         assertNull(h.port.openStoredChat.value)
     }

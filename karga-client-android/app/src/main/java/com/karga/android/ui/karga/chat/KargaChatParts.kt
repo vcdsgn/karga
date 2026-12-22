@@ -96,6 +96,8 @@ internal object KargaChatCopy {
     const val ATTACH_STILL_ON_SERVER = "Removed here. The server still holds that picture, so it goes with the next message."
     /** BL-07: above the composer, when a message went into a new chat because the one it was typed in is no longer on the server. */
     const val CHAT_GONE_NEW_CHAT = "That chat is no longer on the server. This is a new one."
+    /** BL-10: the banner above the composer when a stored chat could not be opened; its action is [RETRY]. */
+    const val CHAT_NOT_OPENED = "Couldn’t open this chat."
     const val MENU = "Menu"
     const val NEW_CHAT = "New chat"
     const val COPY = "Copy"

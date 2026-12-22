@@ -40,6 +40,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.cancel
@@ -100,8 +101,17 @@ sealed interface ResyncSignal {
     /** Backend restarted (epoch changed): watermarks reset; the session layer re-syncs from scratch. */
     data class Full(val newEpoch: String, val oldEpoch: String?) : ResyncSignal
 
-    /** Missed frames restored for one session via `session.events.since`. */
+    /** Missed frames restored for one session via `session.events.since`. One per watermarked session, in no order. */
     data class Replayed(val sessionId: String, val count: Int, val truncated: Boolean) : ResyncSignal
+
+    /**
+     * BL-10 r2: the replays of a connection are over, and these are the verdicts of the sessions that were answered on
+     * that connection, by session id (none when there was no watermark, or none answered). Once per `gateway.ready` on
+     * a connection that replays or has nothing to replay, before the connection settles as online; not after [Full],
+     * which is the whole word on a restarted backend. A session's own [Replayed] says nothing about any other session: a
+     * chat that took the first to come for its own read another chat's `truncated` as its own, or its own as another's.
+     */
+    data class Settled(val verdicts: Map<String, ReplayVerdict>) : ResyncSignal
 }
 
 /** The call wasn't sent — socket down and queueing not requested. */
@@ -563,17 +573,23 @@ class GatewayClient(
     /** X1-B: the catch-up leg of phase 2 — what the app must know before it can ask for a session. */
     private suspend fun runCatchUp(readyPayload: GatewayReadyPayload) {
         val storedEpoch = watermarks.snapshot().epoch
-        when (ResyncPolicy.decide(storedEpoch, readyPayload.replayEpoch)) {
+        // BL-10 r2: the verdicts are this connection's own, never one kept from before ([replayVerdicts] stays readable
+        // for the session layer); null: a restarted backend, which Full says whole
+        val verdicts: Map<String, ReplayVerdict>? = when (ResyncPolicy.decide(storedEpoch, readyPayload.replayEpoch)) {
             ResyncPolicy.Plan.FRESH -> {
                 watermarks.setEpoch(readyPayload.replayEpoch)
                 _resync.emit(ResyncSignal.Fresh)
+                emptyMap()
             }
             ResyncPolicy.Plan.REPLAY -> replayWatermarkedSessions()
             ResyncPolicy.Plan.FULL -> {
                 watermarks.clear(readyPayload.replayEpoch)
                 _resync.emit(ResyncSignal.Full(readyPayload.replayEpoch, storedEpoch))
+                null
             }
         }
+        // the replays of this connection are over (there were none to run on a first connect)
+        if (verdicts != null) _resync.emit(ResyncSignal.Settled(verdicts))
     }
 
     /** X1-B: release the waiters whose only dependency was the replay verdict. */
@@ -1326,16 +1342,17 @@ class GatewayClient(
 
     // ── reconnect replay ────────────────────────────────────────────────
 
-    private suspend fun replayWatermarkedSessions() {
+    /** The replays of this connection, and what each of them answered; one refused as gone has no verdict (BL-10 r2). */
+    private suspend fun replayWatermarkedSessions(): Map<String, ReplayVerdict> {
         val snapshot = watermarks.snapshot()
         // X1-B (HQ10-04 ii): one trip per watermarked session, and they are
         // independent — the serial `for` made a three-session reconnect pay three RTTs
         // back to back (≈1 s of it on a 320 ms path). Fan out; the per-session order
         // is inside each leg (the ring's own order), so strict ordering is unchanged.
-        coroutineScope {
+        return coroutineScope {
             snapshot.seqs.entries.sortedBy { it.key }.map { (sessionId, lastSeen) ->
                 async { replayOneSession(sessionId, lastSeen, snapshot.sessionEpochs[sessionId]) }
-            }
+            }.awaitAll().filterNotNull().associateBy { it.sessionId }
         }
     }
 
@@ -1345,7 +1362,7 @@ class GatewayClient(
      * read again. A seq kept by an older app has no epoch, and is asked for without one, as before; the older wire's
      * contract refuses a key it does not know, and is never asked this way.
      */
-    private suspend fun replayOneSession(sessionId: String, lastSeen: Long, epoch: String?) {
+    private suspend fun replayOneSession(sessionId: String, lastSeen: Long, epoch: String?): ReplayVerdict? {
         val id = nextRpcId()
         val result = try {
             val response = performRpc(id, Gateway.eventsSince(id, sessionId, lastSeen, epoch.takeIf { isSessionAuthority }))
@@ -1360,7 +1377,7 @@ class GatewayClient(
             // forgotten (BL-07): a server that cannot answer now, or refuses for another reason, ends the replay as before
             if (refused.refusal() != Refusal.Gone) throw refused
             watermarks.removeSeq(sessionId)
-            return
+            return null
         }
         // the epoch the answer's events count in: a session's own on a session authority, none on the older wire
         val sessionEpoch = result.epoch.takeIf { isSessionAuthority }
@@ -1373,13 +1390,14 @@ class GatewayClient(
         seqCache[sessionId] = maxOf(seqCache[sessionId] ?: Long.MIN_VALUE, result.latestSeq)
         // the answer's epoch and its latest seq are kept together
         watermarks.setSeq(sessionId, result.latestSeq, sessionEpoch)
-        replayVerdicts[sessionId] =
-            ReplayVerdict(sessionId, count = result.count.toInt(), truncated = result.truncated, latestSeq = result.latestSeq)
+        val verdict = ReplayVerdict(sessionId, count = result.count.toInt(), truncated = result.truncated, latestSeq = result.latestSeq)
+        replayVerdicts[sessionId] = verdict
         rememberOpenRequests(result.openRequests)
         // BL-06: read after the decode, and in no danger: the settle gate keeps every event and server request of
         // this connection back in [gateBuffer] until the replay and the capabilities are settled, so no withdrawal
         // can be handled before this list, and none that comes after it is undone by it
         _resync.emit(ResyncSignal.Replayed(sessionId, result.count.toInt(), result.truncated))
+        return verdict
     }
 
     /**
