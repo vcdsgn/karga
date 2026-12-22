@@ -49,6 +49,8 @@ The open work is [BRIEF.md §6](docs/BRIEF.md#6-backlog). `grep -n '^#### BL-' d
 7. **Speech never silently leaves the configured infrastructure.** No hidden cloud fallback; a chat endpoint is not an audio endpoint. Do not send recordings or prompts to live providers without authorization.
 8. **Frontend work follows approved designs** (DESIGN.md). Where the build differs from an approved frame, the build is the defect.
 9. **Live checks are read-only** unless the task authorizes more (K25).
+10. **The repository is public: nothing private goes into it.** Commit messages, documentation, comments and tests state the fault, the behaviour and the decision. They never quote or retell what the maintainer said, and hold nothing about the maintainer or about their devices, servers or chats.
+11. **Commit in UTC.** Make every commit, amend and rebase with `TZ=UTC`; the pre-push guard refuses any other time zone.
 
 ## Build and test
 
