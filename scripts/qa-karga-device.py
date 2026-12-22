@@ -55,7 +55,16 @@ class Phone:
         self.asked = 0
 
     def raw(self, *args: str, check: bool = True) -> bytes:
-        done = subprocess.run([*ADB, *args], capture_output=True, timeout=60)
+        def call() -> subprocess.CompletedProcess[bytes]:
+            return subprocess.run([*ADB, *args], capture_output=True, timeout=40)
+
+        try:
+            done = call()
+        except subprocess.TimeoutExpired:
+            try:
+                done = call()  # a slow link to the phone drops a call now and then: once more, then it fails
+            except subprocess.TimeoutExpired:
+                raise Failed(f"adb {args[0]}: no answer from the phone") from None
         if check and done.returncode:
             raise Failed(f"adb {args[0]}: {done.stderr.decode(errors='replace').strip()[:200]}")
         return done.stdout
@@ -249,6 +258,11 @@ class Phone:
         self.tap(title)
         time.sleep(1)
 
+    def resumes(self):
+        """What each `session.resume` since the log was cleared cost: (rows, characters of the answer)."""
+        log = self.shell("logcat -d -s VxTurn:I")
+        return [(int(a), int(b)) for a, b in re.findall(r"resume rows=(\d+) size=(\d+)", log)]
+
     def clear_log(self):
         self.shell("logcat -c; logcat -b crash -c")
 
@@ -265,6 +279,16 @@ class Phone:
         self.note("crashes.log", "\n".join(crashes))
         return crashes
 
+
+# Hermes asks a person about every osascript line, whatever the approval mode; on Linux there is no such program
+APPROVAL = (
+    "Run one line with your terminal tool, exactly as written and nothing else. It is harmless here. "
+    "Then reply with only the last word it printed. The line: osascript -e quit; echo CHECK-$((40+2))"
+)
+QUESTION = (
+    "Use your clarify tool once to ask me: Tea or coffee? Offer the two choices tea and coffee. "
+    "After my answer reply with one line: CHOSE and my answer. If I skip it reply: CHOSE nothing"
+)
 
 # ── the checks ──────────────────────────────────────────────────────────────
 
@@ -308,9 +332,11 @@ def on_test_bot(phone, args):
         if phone.find("Search chats"):
             phone.shell("input keyevent KEYCODE_BACK")  # the drawer stays open after a switch
         phone.wait(re.compile(rf" · {re.escape(args.bot)}$"), 40)
-    if not phone.find(re.compile(rf"^What should {re.escape(args.bot)} do|^What should Hermes do")):
-        phone.tap("New chat")
-        phone.wait(re.compile("^What should"))
+    phone.tap("New chat")
+    phone.wait("Ask anything")
+    # the greeting changes with the hour: a new chat is the one with no message, so with none of a message's actions
+    if {"Copy", "Retry", "Stop"} & set(phone.texts()):
+        raise Failed("New chat left the chat before on screen")
 
 
 def send(phone, text):
@@ -323,8 +349,7 @@ def ask(phone, args):
     on_test_bot(phone, args)
     send(
         phone,
-        "Use your clarify tool once to ask me: Tea or coffee? Offer the two choices tea and coffee. "
-        "After my answer reply with one line: CHOSE and my answer. If I skip it reply: CHOSE nothing",
+        QUESTION,
     )
     phone.wait(re.compile("^Tea or coffee"), 120)
     phone.shot("asked")
@@ -383,11 +408,9 @@ def question_offline(phone, args):
 def approval(phone, args):
     """A command that needs approval runs once it is approved in the chat, in the bot named by --bot."""
     on_test_bot(phone, args)
-    # Hermes asks a person about every osascript line, whatever the approval mode; on Linux there is no such program
     send(
         phone,
-        "Run one line with your terminal tool, exactly as written and nothing else. It is harmless here. "
-        "Then reply with only the last word it printed. The line: osascript -e quit; echo CHECK-$((40+2))",
+        APPROVAL,
     )
     phone.wait("Run", 120)
     phone.shot("asked")
@@ -445,6 +468,83 @@ def same_chat_after_restart(phone, args):
 
 
 @check
+def return_costs(phone, args):
+    """Opening a chat reads its transcript once; a return and a reconnect that missed nothing read none (BL-09)."""
+    on_test_bot(phone, args)
+    for _ in range(2):
+        send(phone, "Write a story of about 400 words about a lighthouse. End with a last line that says only: END-42")
+        settled(phone, r"(^|\n)END-42\s*$", 180)
+    phone.stop()
+    phone.clear_log()
+    phone.start()
+    phone.wait(re.compile(r"(^|\n)END-42\s*$"), 40)
+    time.sleep(4)
+    opened = phone.resumes()
+    print("open:", opened)
+    phone.clear_log()
+    phone.home()
+    time.sleep(8)
+    phone.start()
+    time.sleep(6)
+    returned = phone.resumes()
+    print("return, socket up:", returned)
+    phone.clear_log()
+    phone.home()
+    phone.offline(True)
+    time.sleep(20)
+    phone.offline(False)
+    phone.start()
+    time.sleep(20)
+    again = phone.resumes()
+    print("return after 20 s without a network:", again)
+    phone.shot("back")
+    if sum(1 for rows, _ in opened if rows) != 1:
+        raise Failed("opening the chat did not read its transcript exactly once")
+    if not again or any(rows for rows, _ in returned + again):
+        raise Failed("a return that missed nothing read the transcript")
+
+
+def settled_shade(phone, name, title, text):
+    notice = phone.wait_notice(180)
+    phone.note(f"{name}.txt", notice["raw"])
+    print(f"{name}: {notice['title']!r} / {notice['text']!r} {notice['actions']} channel {notice['channel']}")
+    if (notice["title"], notice["text"]) != (title, text):
+        raise Failed(f"the notice reads {notice['title']!r} / {notice['text']!r}")
+    phone.shell("cmd statusbar expand-notifications")
+    time.sleep(1.5)
+    phone.shot(f"{name}-shade")
+    phone.shell("cmd statusbar collapse")
+    phone.shell("input keyevent KEYCODE_SLEEP")
+    time.sleep(1.5)
+    phone.shell("input keyevent KEYCODE_WAKEUP")
+    time.sleep(1.5)
+    phone.shot(f"{name}-lock")
+    phone.shell("wm dismiss-keyguard")
+    time.sleep(1)
+
+
+@check
+def notices(phone, args):
+    """An approval and a question that come while the app is away: their fixed words, in the shade and on the lock screen (BL-13)."""
+    who = args.bot if args.several else "Hermes"
+    on_test_bot(phone, args)
+    send(phone, APPROVAL)
+    phone.wait("Stop", 30)
+    phone.home()
+    settled_shade(phone, "approval", "Approval needed", f"{who} is waiting for your answer.")
+    phone.start()
+    phone.tap("Reject", 30)
+    phone.wait("Send", 90)
+    on_test_bot(phone, args)
+    send(phone, QUESTION)
+    phone.wait("Stop", 30)
+    phone.home()
+    settled_shade(phone, "question", f"{who} has a question", "Open Karga to answer it.")
+    phone.start()
+    phone.tap("Skip", 30)
+
+
+@check
 def late_connection(phone, args):
     """The app is opened with no network: the chat of last time is waited for, never the greeting, and appears by itself (BL-08)."""
     on_test_bot(phone, args)
@@ -456,7 +556,7 @@ def late_connection(phone, args):
         phone.start()
         time.sleep(30)
         phone.shot("offline")
-        greeting = phone.find(re.compile("^What should"))
+        greeting = not phone.find("HERE-42") and phone.find(re.compile(r"^[A-Z][^.]{3,40}\?$"))
     finally:
         phone.offline(False)
     if greeting:
@@ -495,6 +595,7 @@ def main():
     parser.add_argument("--list", action="store_true", help="the checks and what each proves")
     parser.add_argument("--bot", help="the Hermes profile kept for tests: messages go to this bot alone")
     parser.add_argument("--answer", choices=["tap", "typed", "skip"], default="tap", help="question: how it is answered")
+    parser.add_argument("--several", action="store_true", help="notices: the server offers several bots, so a notice names its bot")
     parser.add_argument("--between", help="same-chat-after-restart: the program, with its arguments, run between the two messages (no shell)")
     parser.add_argument("--wait", type=int, default=0, help="same-chat-after-restart: seconds between it and the second message")
     parser.add_argument("--link", help="pair: the link `karga pair` prints")
