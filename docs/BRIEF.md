@@ -154,7 +154,6 @@ Written 2026-12-22 from a read of the whole repository at `a2ff4516`, the open i
 
 | Lane | Files | Order |
 | --- | --- | --- |
-| Server wire | `C/wire.rs` | the server half of BL-11 |
 | Server push | `C/observer.rs` | BL-05 |
 | Chat core | `A/ui/karga/chat/GatewayChatPort.kt`, `A/ui/chat/TypedChat.kt` | BL-07, BL-09, BL-08, BL-10, BL-16, BL-03, BL-11, BL-12, BL-54, BL-40, BL-31, BL-32 |
 | Notices | `A/notify/`, `A/ClientRuntime.kt`, `A/MainActivity.kt` | BL-13, BL-14, BL-15, BL-35, BL-33 |
@@ -260,16 +259,16 @@ Lane: chat core · Size M · Priority 1 · New · *Proven* (four cases)
 **Done.** All pass, and no caller compares turns with an empty list to learn of a failure.
 
 #### BL-11 A message is sent once, whatever the connection does
-Lane: server wire and chat core · Size L · Priority 1 · Answers an open question of §5 · *Read*
+Lane: chat core · Size L · Priority 1 · Answers an open question of §5 · *Read* · The server half is built
 
 **Why.** A send whose answer is lost ends as "Reply interrupted" and leaves the user to guess whether the bot has it. Offline, a new chat cannot send at all, and a parked send dies with its client (`Outbox` is in memory; `GatewayClient.stop` fails it). Hermes 1.0 takes a `submission_id` on `prompt.submit` and answers a repeat with the same admission, so a retry is safe.
 
 **Change**
-1. App: each message gets a submission id when Send is tapped and keeps it through every retry. karga-core passes it on, and removes it on the legacy dialect, whose contract refuses the key.
+1. App: each message gets a submission id when Send is tapped and keeps it through every retry. karga-core passes it on, removes it on the legacy dialect, and says in `admission` what Hermes calls the admission a repeat is answered with (DESIGN.md, Sends).
 2. An outbox on disk per chat: id, text, attachment references, state (waiting, sent, confirmed, failed). The waiting messages of Flow 44 move into it, in place of the preferences.
 3. On a reconnect, send the unconfirmed ones again in order under their own ids. Confirmed is an admission, a `user_row_id` or the row in the transcript.
 4. Offline, the message is a waiting bubble (F44's look) with a line that says it goes when the connection is back. New copy: V approves it.
-5. `/health` says that this karga-core knows submission ids; the app falls back to today's behaviour with an older one.
+5. `/health` says `submission_ids: true` when karga-core knows them; with an older one the app falls back to today's behaviour.
 
 **Tests.** The answer lost after the admission: one row on the server. The process killed with one message waiting: it goes after the restart, once. Two messages keep their order.
 

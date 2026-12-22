@@ -274,6 +274,13 @@ async fn health_is_unauthenticated_and_complete() {
     // start, and nothing until one asked.
     assert!(v.get("hermes").is_some(), "/health names the Hermes it talks to");
     assert!(v["hermes"].is_null(), "no socket of this server's own has asked yet: {}", v["hermes"]);
+    // BL-11: this karga-core passes the phone's `submission_id` on (and removes it on the legacy wire), so the
+    // app can retry a send under the same id; an older one says nothing here, and the app sends as before.
+    assert_eq!(
+        v["submission_ids"].as_bool(),
+        Some(true),
+        "/health says whether this karga-core knows submission ids: {v}"
+    );
 }
 
 #[tokio::test]

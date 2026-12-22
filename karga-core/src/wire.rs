@@ -63,7 +63,13 @@
 //! Hermes 1.0.0 admits every prompt as `queued` and starts it when the chat is free, where `streaming` said
 //! "the turn that starts next is this prompt's" — the only answer by which the app reads the turn as its own
 //! and ends with it. A prompt admitted to a chat Hermes last said was idle is answered `streaming`; behind a
-//! running turn it stays `queued` ([`Wire::starts_next`]).
+//! running turn it stays `queued` ([`Wire::starts_next`]). Hermes' own word is kept beside, as `admission`, on
+//! every answer: a phone retries a send whose answer was lost under the same `submission_id` (BL-11), and
+//! Hermes answers with the same admission, by then `started`, `queued`, `terminal` or `unknown`. The first two
+//! read as above; the others are words the apps cannot decode, and read as `queued`, with the word beside and
+//! `outcome` as it came. On the legacy wire, whose contract refuses a key it does not know, the phone's
+//! `submission_id` is removed from a `prompt.submit` and nothing else changes; before `gateway.ready` a frame
+//! passes as it came. `/health` says `submission_ids: true` for this.
 //!
 //! The same goes for a resume's answer, from which the phone learns what runs: Hermes 1.0 sends neither
 //! `inflight` nor `queued` but lists the chat's admissions in `pending`, in order, each `started` or `queued`
@@ -991,6 +997,18 @@ impl Wire {
             }
         }
         if self.dialect != Some(Dialect::Canonical) {
+            // The legacy wire's contract refuses a key it does not know: the `submission_id` the phone sends
+            // so that a retry is safe (BL-11) goes from a `prompt.submit`, and nothing else changes. Before
+            // `gateway.ready` the frame passes as it came, as every frame does.
+            if self.dialect == Some(Dialect::Legacy) && method == "prompt.submit" {
+                let removed = request
+                    .get_mut("params")
+                    .and_then(Value::as_object_mut)
+                    .is_some_and(|params| params.remove("submission_id").is_some());
+                if removed {
+                    return Verdict::Rewrite(frame.to_string());
+                }
+            }
             return Verdict::Forward;
         }
         let Some(params) = request.get_mut("params").and_then(Value::as_object_mut) else {
@@ -1596,9 +1614,22 @@ impl Wire {
     }
 
     /// What `prompt.submit`'s answer says of the prompt, in the words the apps were cut from (the module's doc
-    /// says why). A chat whose state Hermes has not said of here is left as it came.
+    /// says why). Hermes' own word is kept beside as `admission`, on every answer: the phone sends a
+    /// `prompt.submit` again under its `submission_id` when the first answer was lost (BL-11), and Hermes
+    /// answers with the same admission, by then `started`, `queued`, `terminal` or `unknown` (`AdmissionStatus`).
+    /// That reads as the first answer did: `started` is `streaming`, and `queued` by what the chat last said.
+    /// A word the apps cannot decode — `terminal`, `unknown`, any other — reads as `queued`, so the send is
+    /// read at all; the word beside, and `outcome`, say what became of it. A chat whose state Hermes has not
+    /// said of here is left as it came, and an answer with no status is not touched.
     fn starts_next(&self, asked: Option<&Asked>, result: &mut Map<String, Value>) -> bool {
         let Some(asked) = asked.filter(|asked| asked.method == "prompt.submit") else {
+            return false;
+        };
+        let Some(said) = result
+            .get("status")
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+        else {
             return false;
         };
         let idle = || {
@@ -1609,16 +1640,15 @@ impl Wire {
                 .copied()
                 == Some(false)
         };
-        let starts = match result.get("status").and_then(Value::as_str) {
+        let status = match said.as_str() {
             // A word the apps cannot read: the claim began before the answer went out.
-            Some("started") => true,
-            Some("queued") => idle(),
-            _ => return false,
+            "started" => "streaming",
+            "queued" if idle() => "streaming",
+            "streaming" | "queued" | "steered" | "redirected" => said.as_str(),
+            _ => "queued",
         };
-        if !starts {
-            return false;
-        }
-        result.insert("status".to_owned(), json!("streaming"));
+        result.insert("admission".to_owned(), json!(said));
+        result.insert("status".to_owned(), json!(status));
         true
     }
 
@@ -2370,15 +2400,20 @@ mod tests {
         let queued = |id: i64| {
             json!({"jsonrpc":"2.0","id":id,"result":{"status":"queued","sequence":1}}).to_string()
         };
+        // What the phone gets for it: the word stays, with Hermes' own beside it (BL-11), and nothing else
+        // changes.
+        let waits = |id: i64| json!({"jsonrpc":"2.0","id":id,"result":{"status":"queued","sequence":1,"admission":"queued"}});
         // A chat Hermes last said was running: the prompt waits, as on the wire the apps speak.
         wire.on_hermes_frame(
             json!({"jsonrpc":"2.0","id":1,"result":{"session_id":CHAT,"running":true}}).to_string(),
         );
         submit(&mut wire, 2, CHAT);
-        assert_eq!(to_phone(&mut wire, queued(2)), queued(2));
+        let out: Value = serde_json::from_str(&to_phone(&mut wire, queued(2))).unwrap();
+        assert_eq!(out, waits(2));
         // A chat nothing was heard of: not guessed.
         submit(&mut wire, 3, STORED);
-        assert_eq!(to_phone(&mut wire, queued(3)), queued(3));
+        let out: Value = serde_json::from_str(&to_phone(&mut wire, queued(3))).unwrap();
+        assert_eq!(out, waits(3));
         // The turn ends, and Hermes says so of the chat: the next prompt starts the next turn.
         to_phone(
             &mut wire,
@@ -4966,5 +5001,139 @@ mod tests {
         assert_eq!(to_phone(&mut wire, frame.clone()), frame);
         assert_eq!(wire.cards.get("pr-1"), None);
         assert_eq!(wire.cards.get("pr-2"), None);
+    }
+
+    // ── BL-11: a message is sent once, whatever the connection does ──────────────────────────────
+
+    /// `prompt.submit` as the phone sends it to retry a send whose answer was lost: the same
+    /// `submission_id` each time, and what else it carries.
+    fn resubmitted(id: i64) -> String {
+        json!({"jsonrpc":"2.0","id":id,"method":"prompt.submit","params":{"session_id":CHAT,"text":"hi","profile":"ops","title_preview":"hi","submission_id":"phone-1"}}).to_string()
+    }
+
+    /// On the legacy wire, whose contract refuses a key it does not know, the `submission_id` is removed
+    /// from a `prompt.submit` and nothing else changes. Before `gateway.ready` a frame passes as it came, as
+    /// before; so does a frame of another method, and a `prompt.submit` without the key.
+    #[test]
+    fn on_the_legacy_wire_a_submission_id_is_removed_and_nothing_else_is() {
+        let mut wire = Wire::new(Shared::in_memory());
+        // Before the gateway said which it is: as it came.
+        assert_eq!(wire.on_phone_frame(resubmitted(8)), Verdict::Forward);
+        to_phone(&mut wire, READY_LEGACY.to_owned());
+        let out = rewritten(wire.on_phone_frame(resubmitted(8)));
+        assert_eq!(
+            out,
+            json!({"jsonrpc":"2.0","id":8,"method":"prompt.submit","params":{"session_id":CHAT,"text":"hi","profile":"ops","title_preview":"hi"}})
+        );
+        // A null one is a key that contract refuses all the same.
+        let null_id = json!({"jsonrpc":"2.0","id":9,"method":"prompt.submit","params":{"session_id":CHAT,"text":"hi","submission_id":null}}).to_string();
+        let out = rewritten(wire.on_phone_frame(null_id));
+        assert_eq!(out["params"], json!({"session_id":CHAT,"text":"hi"}));
+        // Without the key: byte for byte, as every other frame.
+        let plain = json!({"jsonrpc":"2.0","id":10,"method":"prompt.submit","params":{"session_id":CHAT,"text":"hi"}}).to_string();
+        assert_eq!(wire.on_phone_frame(plain), Verdict::Forward);
+        let create = json!({"jsonrpc":"2.0","id":11,"method":"session.create","params":{"source":"karga","submission_id":"x"}}).to_string();
+        assert_eq!(
+            wire.on_phone_frame(create),
+            Verdict::Forward,
+            "only prompt.submit's key goes"
+        );
+    }
+
+    /// On the canonical wire the phone's own `submission_id` is kept byte for byte, the first time and on
+    /// every retry: Hermes answers a repeat of it with the same admission.
+    #[test]
+    fn on_the_canonical_wire_the_phones_own_submission_id_is_kept_byte_for_byte() {
+        let mut wire = canonical();
+        assert_eq!(wire.on_phone_frame(resubmitted(8)), Verdict::Forward);
+        assert_eq!(
+            wire.on_phone_frame(resubmitted(9)),
+            Verdict::Forward,
+            "the retry, under the same id: as it came too"
+        );
+    }
+
+    /// A `prompt.submit` sent again under the phone's `submission_id` is answered with the same admission, by
+    /// then `started`, `queued`, `terminal` or `unknown` (`AdmissionStatus`; `outcome` says how a terminal one
+    /// ended). The answer reads as the first one did — `started` is `streaming`, `queued` by what the chat
+    /// last said — and a word the apps cannot decode reads as `queued`; Hermes' own word is beside as
+    /// `admission`, on every answer. An answer without a status is not touched.
+    #[test]
+    fn a_repeated_submissions_answers_read_as_the_first_answer_did() {
+        let mut wire = canonical();
+        let ask = |wire: &mut Wire, id: i64| {
+            assert_eq!(wire.on_phone_frame(resubmitted(id)), Verdict::Forward);
+        };
+        let answered = |wire: &mut Wire, id: i64, admitted: Value| -> Value {
+            let frame = json!({"jsonrpc":"2.0","id":id,"result":admitted}).to_string();
+            serde_json::from_str(&to_phone(wire, frame)).unwrap()
+        };
+        let admitted = |status: &str, outcome: Value| json!({"admission_id":"adm-1","ref":{"profile_id":"ops","session_id":CHAT},"sequence":1,"status":status,"outcome":outcome,"authority_epoch":3,"execution_generation":1});
+        // The chat is idle: Hermes said so when it was opened, in `ops`.
+        wire.on_phone_frame(
+            json!({"jsonrpc":"2.0","id":7,"method":"session.create","params":{"source":"karga","profile":"ops"}}).to_string(),
+        );
+        wire.on_hermes_frame(
+            json!({"jsonrpc":"2.0","id":7,"result":{"session_id":CHAT,"stored_session_id":STORED,"execution_generation":1,"running":false,"info":{"title":null}}}).to_string(),
+        );
+        // The first send: admitted, and started at once.
+        ask(&mut wire, 8);
+        let out = answered(&mut wire, 8, admitted("started", Value::Null));
+        assert_eq!(
+            out["result"],
+            json!({"admission_id":"adm-1","ref":{"profile_id":"ops","session_id":CHAT},"sequence":1,"status":"streaming","outcome":null,"authority_epoch":3,"execution_generation":1,"admission":"started"}),
+            "the word the apps read, with Hermes' beside; everything else as it came"
+        );
+        // The answer was lost; the phone sends it again while the turn runs: the same admission, still started.
+        ask(&mut wire, 9);
+        let out = answered(&mut wire, 9, admitted("started", Value::Null));
+        assert_eq!(out["result"]["status"], "streaming");
+        assert_eq!(out["result"]["admission"], "started");
+        assert_eq!(out["result"]["admission_id"], "adm-1");
+        // Hermes says the chat runs: a queued repeat waits, as on the apps' wire, with the word beside.
+        to_phone(
+            &mut wire,
+            event(
+                "session.info",
+                json!({"stored_session_id": CHAT, "running": true}),
+            ),
+        );
+        ask(&mut wire, 10);
+        let out = answered(&mut wire, 10, admitted("queued", Value::Null));
+        assert_eq!(out["result"]["status"], "queued");
+        assert_eq!(out["result"]["admission"], "queued");
+        // The turn ended elsewhere, and the phone's retry comes back terminal with how it ended; a turn
+        // lost across a restart comes back unknown. The apps can decode neither word: it waits, and the
+        // word beside says which, `outcome` and all as it came.
+        ask(&mut wire, 11);
+        let out = answered(&mut wire, 11, admitted("terminal", json!("completed")));
+        assert_eq!(
+            out["result"],
+            json!({"admission_id":"adm-1","ref":{"profile_id":"ops","session_id":CHAT},"sequence":1,"status":"queued","outcome":"completed","authority_epoch":3,"execution_generation":1,"admission":"terminal"})
+        );
+        ask(&mut wire, 12);
+        let out = answered(&mut wire, 12, admitted("unknown", Value::Null));
+        assert_eq!(out["result"]["status"], "queued");
+        assert_eq!(out["result"]["admission"], "unknown");
+        // A word of Hermes' the apps never knew at all: the same.
+        ask(&mut wire, 13);
+        let out = answered(&mut wire, 13, json!({"status": "cancelled"}));
+        assert_eq!(
+            out["result"],
+            json!({"status":"queued","admission":"cancelled"})
+        );
+        // The words the apps do know, though Hermes 1.0 says none of them: kept, the word beside.
+        ask(&mut wire, 14);
+        let out = answered(&mut wire, 14, json!({"status": "steered"}));
+        assert_eq!(
+            out["result"],
+            json!({"status":"steered","admission":"steered"})
+        );
+        // An answer with no status at all (the typed-stop-phrase reply): as it came.
+        ask(&mut wire, 15);
+        let frame =
+            json!({"jsonrpc":"2.0","id":15,"result":{"voice_stopped":true,"user_row_id":7}})
+                .to_string();
+        assert_eq!(to_phone(&mut wire, frame.clone()), frame);
     }
 }

@@ -1163,6 +1163,9 @@ pub fn router_with_push(
 /// ends. `hermes` is what the last socket of this server's own learned of the gateway (`wire.rs`): its wire,
 /// whether it still answers as this Karga was written against, and the profile's model. `ok` stays true when it
 /// does not: this server is alive either way, and what cannot talk to Hermes is said there.
+/// `submission_ids` (BL-11) says this Karga passes the phone's `submission_id` on a `prompt.submit` to Hermes
+/// 1.0, which answers a repeat with the same admission, and removes it on the legacy wire: a phone that reads
+/// it retries a send whose answer was lost under the same id; with an older Karga it sends as before.
 async fn health(State(state): State<Arc<AppState>>) -> impl IntoResponse {
     Json(serde_json::json!({
         "ok": true,
@@ -1170,6 +1173,7 @@ async fn health(State(state): State<Arc<AppState>>) -> impl IntoResponse {
         "profile": state.cfg.profile,
         "profiles": state.bots.get().health(),
         "hermes": state.wire.report(),
+        "submission_ids": true,
         "metrics": state.metrics.snapshot(),
         "connections": state.live_conns.json(),
     }))
