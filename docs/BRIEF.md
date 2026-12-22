@@ -167,15 +167,9 @@ Written 2026-12-22 from a read of the whole repository at `a2ff4516`, the open i
 ### Stage 1: nothing is lost, and every answer arrives
 
 #### BL-01 An approval answered in another bot goes to that bot
-Lane: server wire · Size S · Priority 1 · Found with #28 · *Proven*
+Lane: server wire · Size S · Priority 1 · Found with #28 · Built; the device step is open
 
-**Why.** The phone names the bot on `approval.respond` (`A/net/Bots.kt`, `BotRouting.scope`). `Wire::approval_params` (`C/wire.rs`) rebuilds the parameters as four keys and drops `profile`, so Hermes takes the answer for the default bot. The approval is not pending there, the phone reads "already settled" and takes the card down, and the agent waits until its timeout.
-
-**Change**
-1. Keep `profile` when the phone sent one. Hermes strips it for this verb after routing (`H/gateway/session_controls.py`, `_PROFILE_IMPLICIT`), so the strict four-key check still passes.
-2. Check every other `Verdict::Rewrite` in `on_phone_frame` for the same loss.
-
-**Tests.** `wire::tests`: an `approval.respond` with `profile: "ops"` keeps it; one without stays as today. An e2e case with two bots in `karga-core/tests/e2e`.
+karga-core keeps the `profile` a phone puts on `approval.respond`, so the answer reaches the bot that asked.
 
 **Done.** On a server with two bots, a command approved from the phone in the second bot runs at once.
 

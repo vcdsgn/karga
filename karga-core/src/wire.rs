@@ -17,7 +17,7 @@
 //! | --- | --- | --- |
 //! | `session.create {source: "karga"}` | `invalid_params`, field `source` | the same frame without `source`, with a minted `request_id` |
 //! | `session.interrupt`, `session.steer` | `stale_generation` | with the chat's `execution_generation`, read from its replies and events; a Stop also holds the queue (`hold_queue`), as Hermes' own client sends it |
-//! | `approval.respond {request_id, choice}` | `invalid_params` | `{session_id, execution_generation, prompt_id, choice}` for a question this socket relayed, remembered with the chat's generation at that moment (the choice words — `once`, `session`, `always`, `deny` — are the same on both sides) |
+//! | `approval.respond {request_id, choice}` | `invalid_params` | `{session_id, execution_generation, prompt_id, choice}` for a question this socket relayed, remembered with the chat's generation at that moment (the choice words — `once`, `session`, `always`, `deny` — are the same on both sides); a `profile` the phone sent is kept, since Hermes routes on it first and strips it for this verb itself |
 //! | `config.get {key: "provider"}` | `invalid_params` | answered here with what `model.options` reports: the same three keys |
 //!
 //! and a chat opened through the gateway is stored as a plain local chat — nothing says Karga opened it — so
@@ -847,7 +847,11 @@ impl Wire {
         }
     }
 
-    /// `approval.respond`'s parameters in the canonical shape: exactly the four the authority takes.
+    /// `approval.respond`'s parameters in the canonical shape: the four the authority takes, and the bot the
+    /// phone named (`profile`) when it named one. Hermes routes on `profile` before it looks at the keys
+    /// (`gateway/session_controls.py`, `_dispatch_checked`) and strips it for this verb itself
+    /// (`_PROFILE_IMPLICIT`), so its strict check still passes. A `null`, empty or non-string one names no
+    /// bot, and is left out: as a leftover key it would be `invalid_params`.
     fn approval_params(&self, params: &Map<String, Value>) -> Option<Map<String, Value>> {
         let request_id = params.get("request_id").and_then(Value::as_str)?;
         let choice = params.get("choice").and_then(Value::as_str)?;
@@ -861,9 +865,17 @@ impl Wire {
             .map(|(_, generation)| *generation)
             .or_else(|| self.generation(&session))
             .filter(|generation| *generation >= 0)?;
-        json!({"session_id": session, "execution_generation": generation, "prompt_id": request_id, "choice": choice})
+        let mut translated = json!({"session_id": session, "execution_generation": generation, "prompt_id": request_id, "choice": choice})
             .as_object()
-            .cloned()
+            .cloned()?;
+        if let Some(bot) = params
+            .get("profile")
+            .and_then(Value::as_str)
+            .filter(|bot| !bot.is_empty())
+        {
+            translated.insert("profile".to_owned(), Value::String(bot.to_owned()));
+        }
+        Some(translated)
     }
 
     fn generation(&self, session: &str) -> Option<i64> {
@@ -1622,6 +1634,58 @@ mod tests {
         let reply = json!({"jsonrpc":"2.0","id":11,"result":{"status":"already_resolved","prompt_id":"srq-000000000000000000000000"}});
         let out: Value = serde_json::from_str(&wire.on_hermes_frame(reply.to_string())).unwrap();
         assert_eq!(out["result"]["resolved"], 0);
+    }
+
+    /// karga-dev #28 (BL-01): the phone names the bot on `approval.respond`, and Hermes routes on it before
+    /// anything else (`gateway/session_controls.py`, `_dispatch_checked`), so the bot is kept in the
+    /// translated frame; without one the frame is the four keys, as before.
+    #[test]
+    fn an_approval_answered_in_another_bot_keeps_the_bot_the_phone_named() {
+        let mut wire = canonical();
+        resumed(&mut wire, 7);
+        let question = json!({"jsonrpc":"2.0","id":"srq-000000000000000000000000","method":"approval","params":{"session_id":CHAT,"request_id":"srq-000000000000000000000000","command":"rm -rf /tmp/x","choices":["once","session","always","deny"]}});
+        wire.on_hermes_frame(question.to_string());
+        let four = json!({"session_id": CHAT, "execution_generation": 7, "prompt_id": "srq-000000000000000000000000", "choice": "once"});
+        // With `profile: "ops"`: kept, next to the four keys and nothing else (the app's `all` is still dropped).
+        let out = rewritten(wire.on_phone_frame(json!({"jsonrpc":"2.0","id":9,"method":"approval.respond","params":{"session_id":CHAT,"request_id":"srq-000000000000000000000000","choice":"once","profile":"ops","all":true}}).to_string()));
+        assert_eq!(
+            out["params"],
+            json!({"session_id": CHAT, "execution_generation": 7, "prompt_id": "srq-000000000000000000000000", "choice": "once", "profile": "ops"})
+        );
+        // Without a profile: the four keys, as today.
+        let out = rewritten(wire.on_phone_frame(json!({"jsonrpc":"2.0","id":10,"method":"approval.respond","params":{"session_id":CHAT,"request_id":"srq-000000000000000000000000","choice":"once"}}).to_string()));
+        assert_eq!(out["params"], four);
+        // A null, an empty or a non-string one names no bot: Hermes would refuse the leftover key it did not strip.
+        for naming in [Value::Null, json!(""), json!(3)] {
+            let out = rewritten(wire.on_phone_frame(json!({"jsonrpc":"2.0","id":11,"method":"approval.respond","params":{"session_id":CHAT,"request_id":"srq-000000000000000000000000","choice":"once","profile":naming}}).to_string()));
+            assert_eq!(out["params"], four, "profile: {naming}");
+        }
+    }
+
+    /// The other rewrites of `on_phone_frame` edit the params in place, so the bot the phone named stays.
+    #[test]
+    fn the_other_rewrites_keep_the_bot_the_phone_named() {
+        let mut wire = canonical();
+        resumed(&mut wire, 7);
+        let out = rewritten(wire.on_phone_frame(json!({"jsonrpc":"2.0","id":7,"method":"session.create","params":{"source":"karga","profile":"ops"}}).to_string()));
+        let params = out["params"].as_object().unwrap();
+        assert_eq!(
+            params.len(),
+            2,
+            "source gone, request_id added, profile kept: {params:?}"
+        );
+        assert_eq!(out["params"]["profile"], "ops");
+        assert!(out["params"]["request_id"].is_string());
+        let out = rewritten(wire.on_phone_frame(json!({"jsonrpc":"2.0","id":8,"method":"session.interrupt","params":{"session_id":CHAT,"profile":"ops"}}).to_string()));
+        assert_eq!(
+            out["params"],
+            json!({"session_id": CHAT, "execution_generation": 7, "hold_queue": true, "profile": "ops"})
+        );
+        let out = rewritten(wire.on_phone_frame(json!({"jsonrpc":"2.0","id":9,"method":"session.steer","params":{"session_id":CHAT,"text":"and also","profile":"ops"}}).to_string()));
+        assert_eq!(
+            out["params"],
+            json!({"session_id": CHAT, "text": "and also", "execution_generation": 7, "profile": "ops"})
+        );
     }
 
     #[test]

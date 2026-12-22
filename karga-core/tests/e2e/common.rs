@@ -401,8 +401,15 @@ pub async fn spawn_sidecar(upstream_port: u16, idle_secs: u64, keys: &[&SigningK
     spawn_sidecar_in(upstream_port, idle_secs, keys, "default").await
 }
 
-/// [`spawn_sidecar`] for a server configured with Hermes profile `profile` (K68).
-pub async fn spawn_sidecar_in(upstream_port: u16, idle_secs: u64, keys: &[&SigningKey], profile: &str) -> Sidecar {
+/// The config and the config path every sidecar here is built from: a loopback bind that is never read (the
+/// caller binds), a fake upstream, the paired devices and the default bot. In-proc tests must never admit
+/// devices into the real config, so the path is a throwaway one.
+fn sidecar_config(
+    upstream_port: u16,
+    idle_secs: u64,
+    keys: &[&SigningKey],
+    profile: &str,
+) -> (crate::config::Config, PathBuf) {
     let devices: Vec<crate::config::DeviceEntry> = keys
         .iter()
         .enumerate()
@@ -426,25 +433,17 @@ pub async fn spawn_sidecar_in(upstream_port: u16, idle_secs: u64, keys: &[&Signi
         push: Default::default(),
         notifications: Default::default(),
     };
-    let keys = cfg.device_keys().expect("device keys parse");
-    let (tx, _rx) = watch::channel(false);
-    let shutdown = Arc::new(tx);
-    let app = crate::proxy::router_with(
-        cfg,
-        crate::config::DeviceStore::new(keys),
-        shutdown.clone(),
-        crate::pairing::PairingSessions::new(std::env::temp_dir().join(format!(
-            "karga-e2e-pairing-{}-{}.json",
-            std::process::id(),
-            upstream_port
-        ))),
-        // In-proc tests must never admit devices into the real config.
-        std::env::temp_dir().join(format!(
-            "karga-e2e-config-{}-{}.toml",
-            std::process::id(),
-            upstream_port
-        )),
-    );
+    // In-proc tests must never admit devices into the real config.
+    let config_file = std::env::temp_dir().join(format!(
+        "karga-e2e-config-{}-{}.toml",
+        std::process::id(),
+        upstream_port
+    ));
+    (cfg, config_file)
+}
+
+/// Bind an ephemeral loopback port and serve `app` on it.
+async fn serve_sidecar(app: axum::Router, shutdown: Arc<watch::Sender<bool>>) -> Sidecar {
     let listener = TcpListener::bind("127.0.0.1:0")
         .await
         .expect("bind sidecar");
@@ -458,6 +457,71 @@ pub async fn spawn_sidecar_in(upstream_port: u16, idle_secs: u64, keys: &[&Signi
         .expect("server task");
     });
     Sidecar { addr, shutdown }
+}
+
+/// [`spawn_sidecar_in`] for a server with several bots (K80): `bots` are the other profiles Hermes lists
+/// besides the default bot `profile`, each served by its gateway. The roster is learned here as the daemon
+/// learns it from the gateway (`runtime::ask_bots`), which this path never asks, so the guard admits them.
+/// Served through [`crate::proxy::router_with_push`], the seam that takes the roster.
+pub async fn spawn_sidecar_with_bots(
+    upstream_port: u16,
+    idle_secs: u64,
+    keys: &[&SigningKey],
+    profile: &str,
+    bots: &[&str],
+) -> Sidecar {
+    let (cfg, config_file) = sidecar_config(upstream_port, idle_secs, keys, profile);
+    let keys = cfg.device_keys().expect("device keys parse");
+    let bots_listed: Vec<(String, bool)> =
+        bots.iter().map(|name| ((*name).to_owned(), true)).collect();
+    let roster = crate::bots::Roster::new(profile);
+    roster.learn(&bots_listed);
+    let wire = crate::wire::Shared::load(
+        config_file.parent().unwrap_or(std::path::Path::new(".")),
+        roster.clone(),
+    );
+    let metrics = Arc::new(crate::metrics::Metrics::default());
+    let push = crate::fcm::PushHub::production(&cfg.push, metrics.clone())
+        .expect("push hub (config validation covers the service account)");
+    let (tx, _rx) = watch::channel(false);
+    let shutdown = Arc::new(tx);
+    let app = crate::proxy::router_with_push(
+        cfg,
+        crate::config::DeviceStore::new(keys),
+        shutdown.clone(),
+        crate::pairing::PairingSessions::new(std::env::temp_dir().join(format!(
+            "karga-e2e-pairing-{}-{}.json",
+            std::process::id(),
+            upstream_port
+        ))),
+        config_file,
+        push,
+        crate::proxy::LiveDevices::default(),
+        metrics,
+        wire,
+        roster,
+    );
+    serve_sidecar(app, shutdown).await
+}
+
+/// [`spawn_sidecar`] for a server configured with Hermes profile `profile` (K68).
+pub async fn spawn_sidecar_in(upstream_port: u16, idle_secs: u64, keys: &[&SigningKey], profile: &str) -> Sidecar {
+    let (cfg, config_file) = sidecar_config(upstream_port, idle_secs, keys, profile);
+    let keys = cfg.device_keys().expect("device keys parse");
+    let (tx, _rx) = watch::channel(false);
+    let shutdown = Arc::new(tx);
+    let app = crate::proxy::router_with(
+        cfg,
+        crate::config::DeviceStore::new(keys),
+        shutdown.clone(),
+        crate::pairing::PairingSessions::new(std::env::temp_dir().join(format!(
+            "karga-e2e-pairing-{}-{}.json",
+            std::process::id(),
+            upstream_port
+        ))),
+        config_file,
+    );
+    serve_sidecar(app, shutdown).await
 }
 
 /// [`spawn_sidecar`] with a caller-built [`crate::config::Config`] — the B0

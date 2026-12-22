@@ -179,7 +179,7 @@ The executable specification is the fixture set in `testdata/contracts/` (regene
 - **Profile (K68, K79, K80):** each Hermes profile of the machine is a bot. The default bot is the one `karga setup` saved (`profile` in `karga.toml`); the dashboard runs in it (`hermes --profile <name> dashboard`, plus `--isolated` for a named profile).
   - No frame's profile is rewritten. One that names a bot of the server (`params.profile`, or `name` in `profiles.describe|configure|get_asset|set_asset`) goes to Hermes as it came; one that names none goes to the default bot.
   - Refused with Hermes' own `4001 profile_mismatch`: a profile that is no bot of the server, every other `profiles.*` verb except `profiles.list` (whose answer is narrowed to the server's bots), any other parameter key naming a profile (at any depth), and a `cron.manage` delivery to the Bot Chat of a profile that is no bot of the server.
-  - Known fault: karga-core's translation of `approval.respond` loses the bot (BL-01).
+  - Where karga-core translates a frame for Hermes 1.0 (`karga-core/src/wire.rs`), the bot the phone named stays on it, `approval.respond` included.
   - A text frame the server cannot read as JSON is answered with `-32700 parse error` and never forwarded.
 - **Replay:** the client keeps `latest_seq` and `epoch` per session.
   - After a reconnect it calls `session.events.since`.

@@ -491,3 +491,72 @@ async fn every_frame_reaches_a_bot_of_the_server_and_no_other_profile() {
         other => panic!("expected the ping, got {other:?}"),
     }
 }
+
+/// BL-01 (karga-dev #28) end to end, through the real router and its guard: a phone answers an approval in a
+/// chat of the second bot, and the frame the gateway gets names that bot. Hermes routes on `profile` first
+/// and strips it for this verb itself, so the authority's four-key check still passes. Without a profile the
+/// frame is the four keys, as before.
+#[tokio::test]
+async fn an_approval_answered_in_another_bot_reaches_that_bot() {
+    let up = FakeUpstream::bind().await;
+    let side =
+        spawn_sidecar_with_bots(up.addr.port(), IDLE, &[&test_key(1)], "default", &["ops"]).await;
+    let mut cli = signed_connect(side.addr, &test_key(1))
+        .await
+        .expect("upgrade");
+    let mut upstream = up.accept().await;
+
+    // The canonical wire, as Hermes 1.0.0 announces it (wire::tests `canonical()`); the phone sees it too.
+    let ready = r#"{"jsonrpc":"2.0","method":"event","params":{"type":"gateway.ready","payload":{"skin":{},"change_events":true,"heartbeat":true,"resumed_handshake":true,"session_authority":true}}}"#;
+    upstream.send(TM::Text(ready.into())).await.unwrap();
+    match recv_msg(&mut cli, RECV_SLACK).await {
+        TM::Text(t) => assert_eq!(t, ready, "gateway.ready reaches the phone as it came"),
+        other => panic!("expected gateway.ready, got {other:?}"),
+    }
+    // A question in a chat of `ops`, asked at the generation its event carries.
+    const CHAT: &str = "local-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    const ASK: &str = "srq-000000000000000000000000";
+    let asked = serde_json::json!({"jsonrpc":"2.0","method":"event","params":{"type":"approval.request","session_id":CHAT,"payload":{"prompt_id":ASK,"kind":"approval","execution_generation":4,"command":"ls"}}});
+    upstream.send(TM::Text(asked.to_string())).await.unwrap();
+    // The phone sees the question as it came.
+    let seen: serde_json::Value = match recv_msg(&mut cli, RECV_SLACK).await {
+        TM::Text(t) => serde_json::from_str(&t).unwrap(),
+        other => panic!("expected the question, got {other:?}"),
+    };
+    assert_eq!(seen, asked);
+
+    // Answered in ops: the frame that reaches the gateway names ops, next to the four keys.
+    cli.send(TM::Text(
+        serde_json::json!({"jsonrpc":"2.0","id":9,"method":"approval.respond","params":{"session_id":CHAT,"request_id":ASK,"choice":"once","profile":"ops"}})
+            .to_string(),
+    ))
+    .await
+    .unwrap();
+    let sent: serde_json::Value = match recv_msg(&mut upstream, RECV_SLACK).await {
+        TM::Text(t) => serde_json::from_str(&t).unwrap(),
+        other => panic!("expected the answer upstream, got {other:?}"),
+    };
+    assert_eq!(sent["method"], "approval.respond");
+    assert_eq!(sent["id"], 9);
+    assert_eq!(
+        sent["params"],
+        serde_json::json!({"session_id":CHAT,"execution_generation":4,"prompt_id":ASK,"choice":"once","profile":"ops"})
+    );
+
+    // Answered in the default bot, without a profile: the four keys, as before.
+    cli.send(TM::Text(
+        serde_json::json!({"jsonrpc":"2.0","id":10,"method":"approval.respond","params":{"session_id":CHAT,"request_id":ASK,"choice":"deny"}})
+            .to_string(),
+    ))
+    .await
+    .unwrap();
+    let sent: serde_json::Value = match recv_msg(&mut upstream, RECV_SLACK).await {
+        TM::Text(t) => serde_json::from_str(&t).unwrap(),
+        other => panic!("expected the answer upstream, got {other:?}"),
+    };
+    assert_eq!(sent["id"], 10);
+    assert_eq!(
+        sent["params"],
+        serde_json::json!({"session_id":CHAT,"execution_generation":4,"prompt_id":ASK,"choice":"deny"})
+    );
+}
