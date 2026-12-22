@@ -2,15 +2,17 @@ package com.karga.android.notify
 
 import android.app.Notification
 import android.app.NotificationManager
-import com.karga.android.net.CronDeliveryNotice
+import com.karga.android.net.CronChannelPolicy
+import com.karga.android.net.CronDelivery
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
  * E1 notification payload: deliveries post on their OWN Android channel
- * (`cron` / "Scheduled jobs" — V can mute it separately), lockscreen
- * PRIVATE (no job content on the lock screen), keyed for dedup/replace.
+ * (`cron` / "Scheduled jobs" — the user can mute it separately), lockscreen
+ * PRIVATE, keyed for dedup/replace. The notice says only that a job finished:
+ * never the job's name, never its result.
  */
 class CronNotificationTest {
 
@@ -32,42 +34,26 @@ class CronNotificationTest {
     }
 
     @Test
-    fun `the delivery request rides the cron channel with a stable key`() {
-        val request = NotificationPolicy.cronDelivery(
-            key = "cron:20261002_090000_tip:41",
-            label = "nightly-backup",
-            preview = "Nightly backup completed without errors.",
-        )
+    fun `the delivery request rides the cron channel with a stable key and fixed words`() {
+        val request = NotificationPolicy.cronDelivery(key = "cron:20261002_090000_tip:41")
         assertEquals(NotifChannel.CRON, request.channel)
-        assertEquals("nightly-backup", request.title)
-        assertEquals("Nightly backup completed without errors.", request.preview)
         assertEquals("cron:20261002_090000_tip:41", request.key)
-        assertTrue(request.hasContent())
+        assertEquals("Scheduled job finished", request.title)
+        assertEquals("Open Karga to read the result.", request.preview)
+        assertEquals("Open", request.action)
+        assertEquals("the words are written once, with every notice's", KargaNotifications.SCHEDULED_JOB.title, request.title)
+        assertEquals(KargaNotifications.SCHEDULED_JOB_LINE, request.preview)
+        assertEquals(KargaNotifications.SCHEDULED_JOB.action, request.action)
     }
 
     @Test
-    fun `no job name on the wire - the renderer stands the channel name in, never invented copy`() {
-        val request = NotificationPolicy.cronDelivery(
-            key = "cron:x:1",
-            label = "",
-            preview = "The report is ready.",
-        )
-        // the REQUEST stays label-less (blank ≠ content)…
-        assertEquals("", request.title)
-        assertTrue(request.hasContent()) // the preview carries it
-        assertEquals("Scheduled jobs", NotificationPolicy.CRON_FALLBACK_TITLE)
-    }
-
-    @Test
-    fun `long previews trim like every other lane`() {
-        val request = NotificationPolicy.cronDelivery("cron:x:2", "", "word ".repeat(40))
-        assertTrue(request.preview.length <= NotificationPolicy.PREVIEW_MAX)
-        assertTrue(request.preview.endsWith("…"))
-    }
-
-    @Test
-    fun `a contentless delivery never posts (A17 invariant holds on the cron lane)`() {
-        val request = NotificationPolicy.cronDelivery("cron:x:3", "", "   ")
-        assertTrue(!request.hasContent())
+    fun `no job name on the wire - the notice is the same words anyway`() {
+        // the live wire carries only the reply: a delivery without a job name notifies like one with it
+        val nameless = CronDelivery(id = "9", label = null, preview = "The report is ready.", text = "The report is ready.", atMs = 0L)
+        val named = nameless.copy(label = "nightly-backup")
+        for (delivery in listOf(nameless, named)) {
+            val routed = CronChannelPolicy.routeDelivery(viewingCronChannel = false, appInForeground = false, delivery = delivery, storedId = "x")
+            assertEquals("cron:x:9", (routed as CronChannelPolicy.DeliveryRouting.StoreAndNotify).notice.key)
+        }
     }
 }

@@ -179,8 +179,9 @@ class CronWatchWireTest {
         h.server.pump()
         assertEquals(21L, h.controller.watchMarkForTest()!!.rowId)
         assertEquals(1, h.poster.posted.size)
-        assertEquals("Late result.", h.poster.posted[0].preview)
-        assertEquals("late-job", h.poster.posted[0].label)
+        assertEquals(CronChannelPolicy.watchDeliveryKey("20261002_090000_tip", 20L), h.poster.posted[0].key)
+        assertEquals("Late result.", h.controller.banner.value?.preview)
+        assertEquals("late-job", h.controller.banner.value?.label)
         h.client.stop()
     }
 

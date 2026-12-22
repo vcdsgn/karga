@@ -15,6 +15,8 @@ import androidx.compose.ui.test.performClick
 import com.karga.android.debug.CapabilityScene
 import com.karga.android.debug.CapabilityTab
 import com.karga.android.debug.FrameHostActivity
+import com.karga.android.notify.KargaNotificationTarget
+import com.karga.android.notify.KargaNotifications
 import java.io.File
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull

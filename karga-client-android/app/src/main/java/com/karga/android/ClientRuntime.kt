@@ -1127,14 +1127,14 @@ class ClientRuntime(
                     ),
                 ).messages }
             }.getOrNull()
-            val reply = tail?.let { com.karga.android.notify.WakeDigest.replyOf(it) }
-            if (reply.isNullOrBlank()) {
+            // a chat without an assistant reply is skipped; that there is one is all the notice is told
+            if (tail?.let { com.karga.android.notify.WakeDigest.replyOf(it) }.isNullOrBlank()) {
                 skipped += com.karga.android.notify.WakeSkip(n.storedId, "no assistant reply text")
                 continue
             }
             val botName = rowBot ?: defaultBotName()
             if (botName != bots.activeName() ?: defaultBotName()) botMarks.unreadIn(botName)
-            notificationCoordinator?.postWakeMessage(n.storedId, n.displayTitle, reply, bot = botName.takeIf { roster?.several == true })
+            notificationCoordinator?.postWakeMessage(n.storedId, bot = botName.takeIf { roster?.several == true })
             hold.onNotified() // §5b: the window is served with real content
             notified += n.storedId
         }

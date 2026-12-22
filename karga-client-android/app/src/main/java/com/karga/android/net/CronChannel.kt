@@ -231,11 +231,7 @@ object CronChannelPolicy {
         appInForeground -> DeliveryRouting.StoreAndFlag(CronBanner(delivery))
         else -> DeliveryRouting.StoreAndNotify(
             CronBanner(delivery),
-            CronDeliveryNotice(
-                key = "cron:${storedId}:${delivery.id}",
-                label = delivery.label,
-                preview = delivery.preview,
-            ),
+            CronDeliveryNotice(key = "cron:$storedId:${delivery.id}"),
         )
     }
 
@@ -401,7 +397,7 @@ object CronChannelPolicy {
     /**
      * E3 — the deliveries this poll may NOTIFY. With an unsettled read the TRAILING turn
      * is withheld (its reply may still be growing — a new user row proves every earlier
-     * turn complete by construction); a blank reply never notifies (never a blank preview).
+     * turn complete by construction); a blank reply never notifies (there is nothing to read).
      */
     fun notifiableDeliveries(deliveries: List<WatchedDelivery>, settled: Boolean): List<WatchedDelivery> =
         (if (settled || deliveries.isEmpty()) deliveries else deliveries.dropLast(1))
@@ -440,8 +436,8 @@ object CronChannelPolicy {
     /**
      * One routing decision for a whole batch: viewing → append only; foreground
      * elsewhere → banner; background → ONE system notification — a single
-     delivery posts alone, a backlog (N > 1) posts ONE summary ("N scheduled
-     * results"), never N.
+     delivery posts alone, a backlog (N > 1) posts ONE notice, never N. The banner
+     * carries the newest job's name and result; the notice carries neither.
      */
     fun routeWatchBatch(
         viewingCronChannel: Boolean,
@@ -463,20 +459,12 @@ object CronChannelPolicy {
             deliveries.size == 1 -> WatchRouting.Post(
                 banner,
                 1,
-                CronDeliveryNotice(
-                    key = watchDeliveryKey(storedId, deliveries[0].userRowId),
-                    label = deliveries[0].label,
-                    preview = previewOf(deliveries[0].replyText),
-                ),
+                CronDeliveryNotice(key = watchDeliveryKey(storedId, deliveries[0].userRowId)),
             )
             else -> WatchRouting.Post(
                 banner,
                 deliveries.size,
-                CronDeliveryNotice(
-                    key = watchBatchKey(storedId, mark),
-                    label = null, // the channel name stands in (coordinator fallback title)
-                    preview = "${deliveries.size} scheduled results",
-                ),
+                CronDeliveryNotice(key = watchBatchKey(storedId, mark)),
             )
         }
     }
@@ -504,13 +492,13 @@ data class CronBanner(
     constructor(delivery: CronDelivery) : this(delivery.label, delivery.preview, delivery.atMs)
 }
 
-/** A cron delivery's system-notification payload — own channel, PRIVATE lockscreen. */
+/**
+ * A cron delivery's system-notification payload: the key to post under, and nothing else. The notice shows fixed
+ * words — never the job's name or its result — on its own, private channel; [CronBanner] carries those inside the app.
+ */
 data class CronDeliveryNotice(
     /** Stable dedup/replace key (`cron:<stored id>:<seq>`). */
     val key: String,
-    /** The job name when known; the channel name stands in otherwise. */
-    val label: String?,
-    val preview: String,
 )
 
 /** Read-only state D2 and the conversation build on. */

@@ -20,18 +20,18 @@ class BackgroundParityTest {
     }
 
     @Test
-    fun `an incoming reply posts on the messages channel with the agent name and a plain preview`() {
-        val d = NotificationPolicy.onReplyComplete("s1", 9, "a session title", "**Build** is [green](https://ci) ✔", foreground = false) as NotifDecision.Post
+    fun `an incoming reply posts on the messages channel with fixed words and none of the text`() {
+        val d = NotificationPolicy.onReplyComplete("s1", 9, hasReply = true, foreground = false) as NotifDecision.Post
         assertEquals(NotifChannel.MESSAGES, d.request.channel)
-        assertEquals("Karga", d.request.title)
-        assertEquals("Build is green ✔", d.request.preview)
+        assertEquals("Reply ready", d.request.title)
+        assertEquals("Hermes has finished.", d.request.preview)
     }
 
     @Test
     fun `nothing is posted while the app is in the foreground, and a replayed message is not posted twice`() {
-        assertEquals(NotifDecision.Suppress, NotificationPolicy.onReplyComplete("s1", 9, "", "hi", foreground = true))
+        assertEquals(NotifDecision.Suppress, NotificationPolicy.onReplyComplete("s1", 9, true, foreground = true))
         val key = NotificationPolicy.messageKey("s1", 9)
-        assertEquals(NotifDecision.Suppress, NotificationPolicy.onReplyComplete("s1", 9, "", "hi", foreground = false, alreadyPostedKeys = setOf(key)))
+        assertEquals(NotifDecision.Suppress, NotificationPolicy.onReplyComplete("s1", 9, true, foreground = false, alreadyPostedKeys = setOf(key)))
     }
 
     @Test
@@ -44,10 +44,10 @@ class BackgroundParityTest {
     }
 
     @Test
-    fun `messages stack into one conversation notification that opening the app clears`() {
+    fun `one reply notice stands for the conversation, and opening the app clears it`() {
         val c = src("notify/NotificationCoordinator.kt")
-        assertTrue(c.contains("MessagingStyle"))
-        assertTrue(c.contains("CONVERSATION_KEY"))
-        assertTrue("opening the app marks the stack read", c.contains("recentMessages.clear()"))
+        assertTrue("every reply of a server with one bot posts under the conversation's id", c.contains("CONVERSATION_KEY"))
+        assertFalse("nothing of the conversation is stacked into a notice", c.contains("MessagingStyle"))
+        assertTrue("opening the app takes the reply notice down", c.contains("manager.cancel(NotificationPolicy.notificationId(NotificationPolicy.CONVERSATION_KEY))"))
     }
 }

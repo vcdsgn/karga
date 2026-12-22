@@ -1,21 +1,15 @@
 package com.karga.android.notify
 
-import android.Manifest
 import android.app.PendingIntent
-import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
-import android.content.pm.PackageManager
-import android.os.Build
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
-import androidx.core.content.ContextCompat
 import com.karga.android.MainActivity
 import com.karga.android.contract.GatewayFrame
 import com.karga.android.contract.generated.GatewayEvents
 import com.karga.android.contract.generated.MessageCompletePayload
 import com.karga.android.contract.payloadAs
-import com.karga.android.contract.generated.SessionTitlePayload
 import com.karga.android.net.AgentPrompt
 import com.karga.android.net.CronDeliveryNotice
 import com.karga.android.net.EXTRA_OPEN_CRON_CHANNEL
@@ -40,8 +34,8 @@ const val EXTRA_OPEN_WAKE_SESSION = "com.karga.android.open_wake_session"
 const val EXTRA_OPEN_BOT = "com.karga.android.open_bot"
 
 /**
- * Bots (F42; D3, D4): which bot a notice names and whether that bot is muted on this phone. A server with one bot
- * names none, and today's notices stand (F16).
+ * Bots (F42; D3, D4): which bot a notice names and whether that bot is muted on this phone. A server with one bot,
+ * or one whose bots are not known yet, names none: its notices read "Hermes" where these name the bot.
  */
 interface BotNotices {
     /** The bot [sessionId] belongs to, on a server with several bots; null with one bot. */
@@ -72,23 +66,12 @@ class NotificationCoordinator(
 ) {
 
     private val postedKeys = MutableStateFlow<Set<String>>(emptySet())
-    private val recentMessages = ArrayDeque<String>()
-    private val sessionTitle = MutableStateFlow("")
 
     init {
-        // reply completions + session titles
+        // reply completions
         scope.launch {
             clients.flatMapLatest { client -> client?.events ?: emptyFlow() }.collect { frame ->
-                when (frame.frame.params.type) {
-                    GatewayEvents.MESSAGE_COMPLETE -> onReplyComplete(frame)
-                    GatewayEvents.SESSION_TITLE -> {
-                        val payload = runCatching {
-                            frame.payloadAs(SessionTitlePayload.serializer())
-                        }.getOrNull() ?: return@collect
-                        sessionTitle.value = payload.title
-                    }
-                    else -> Unit
-                }
+                if (frame.frame.params.type == GatewayEvents.MESSAGE_COMPLETE) onReplyComplete(frame)
             }
         }
         // server requests: post / cancel
@@ -114,11 +97,11 @@ class NotificationCoordinator(
             return
         }
         val payload = runCatching { frame.payloadAs(MessageCompletePayload.serializer()) }.getOrNull() ?: return
+        // A17: an empty reply is no news. The text stays here: the policy is told only that there was a reply.
         val decision = NotificationPolicy.onReplyComplete(
             sessionId = frame.frame.params.sessionId,
             seq = frame.frame.params.seq,
-            title = sessionTitle.value,
-            text = payload.text.flattenText(),
+            hasReply = payload.text.flattenText().isNotBlank(),
             foreground = tracker.isForeground,
             alreadyPostedKeys = postedKeys.value,
         )
@@ -126,22 +109,16 @@ class NotificationCoordinator(
     }
 
     private fun onServerRequest(prompt: AgentPrompt.Active) {
-        bots?.botFor(prompt.sessionId)?.let { bot ->
-            apply(NotificationPolicy.botRequest(prompt, bot, tracker.isForeground, bots.isMuted(bot), postedKeys.value))
-            return
-        }
+        val bot = bots?.botFor(prompt.sessionId)
         apply(
             NotificationPolicy.onServerRequest(
                 prompt = prompt,
                 foreground = tracker.isForeground,
+                bot = bot,
+                muted = bot != null && bots?.isMuted(bot) == true,
                 alreadyPostedKeys = postedKeys.value,
             ),
         )
-    }
-
-    /** Called by [SrqActionReceiver] after a notification action answers an srq. */
-    fun onAnswered(srqId: String) {
-        apply(NotificationPolicy.onServerRequestAnswered(srqId))
     }
 
     private fun apply(decision: NotifDecision) {
@@ -153,7 +130,6 @@ class NotificationCoordinator(
     }
 
     private fun post(request: NotifRequest) {
-        if (!request.hasContent()) return // A17: never contentless
         val manager = NotificationManagerCompat.from(context)
         if (!manager.areNotificationsEnabled()) return // denial handled silently
         postedKeys.value = postedKeys.value + request.key
@@ -168,42 +144,27 @@ class NotificationCoordinator(
             Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
-        val builder = NotificationCompat.Builder(context, channelName(request.channel))
-            .setSmallIcon(android.R.drawable.stat_notify_chat)
-            .setContentTitle(request.title)
-            .setContentText(request.preview)
-            .setStyle(NotificationCompat.BigTextStyle().bigText(request.preview))
-            .setContentIntent(tap)
-            .setAutoCancel(true)
-            .setPriority(NotificationCompat.PRIORITY_HIGH)
-
+        val builder = noticeOf(request, request.channel, tap)
         if (request.channel == NotifChannel.MESSAGES) {
-            // Telegram-style stacking: ONE notification for the conversation, the newest previews listed in it
-            recentMessages.addLast(request.preview)
-            while (recentMessages.size > MAX_STACKED) recentMessages.removeFirst()
-            val agent = androidx.core.app.Person.Builder().setName(request.title).build()
-            val style = NotificationCompat.MessagingStyle(agent)
-            recentMessages.forEach { style.addMessage(it, System.currentTimeMillis(), agent) }
-            builder.setStyle(style).setNumber(recentMessages.size).setOnlyAlertOnce(false)
-                .setCategory(NotificationCompat.CATEGORY_MESSAGE).setGroup(NotificationPolicy.CONVERSATION_KEY)
+            // ONE reply notice for the conversation: the next reply replaces it, and alerts again
+            builder.setCategory(NotificationCompat.CATEGORY_MESSAGE).setGroup(NotificationPolicy.CONVERSATION_KEY)
             manager.notify(NotificationPolicy.notificationId(NotificationPolicy.CONVERSATION_KEY), builder.build())
             return
         }
-
-        if (request.approvalActions && request.srqId != null) {
-            builder.addAction(
-                0,
-                "APPROVE",
-                SrqActionReceiver.pendingIntent(context, request.srqId, approve = true),
-            )
-            builder.addAction(
-                0,
-                "DENY",
-                SrqActionReceiver.pendingIntent(context, request.srqId, approve = false),
-            )
-        }
         manager.notify(NotificationPolicy.notificationId(request.key), builder.build())
     }
+
+    /**
+     * A notice that names no bot: the request's words over [privateNotice], with its one action on [tap]. The action
+     * only opens the app: nothing is approved from the shade.
+     */
+    private fun noticeOf(request: NotifRequest, channel: NotifChannel, tap: PendingIntent): NotificationCompat.Builder =
+        privateNotice(context, channelName(channel), tap)
+            .setContentTitle(request.title)
+            .setContentText(request.preview)
+            .setAutoCancel(true)
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .apply { request.action?.let { addAction(0, it, tap) } }
 
     private fun cancel(key: String) {
         NotificationManagerCompat.from(context)
@@ -213,12 +174,11 @@ class NotificationCoordinator(
 
     /**
      * E1: post a cron-channel delivery (the app is backgrounded — CronChannelPolicy
-     * routed it here). Own channel, PRIVATE lockscreen visibility, tap opens the
+     * routed it here). Own channel, the notice's fixed words, tap and action open the
      * cron channel. Keyed for dedup/replace like every other lane.
      */
     fun postCronDelivery(notice: CronDeliveryNotice) {
-        val request = NotificationPolicy.cronDelivery(notice.key, notice.label ?: "", notice.preview)
-        if (!request.hasContent()) return
+        val request = NotificationPolicy.cronDelivery(notice.key)
         val manager = NotificationManagerCompat.from(context)
         if (!manager.areNotificationsEnabled()) return
         postedKeys.value = postedKeys.value + request.key
@@ -231,16 +191,8 @@ class NotificationCoordinator(
                 .putExtra(EXTRA_OPEN_CRON_CHANNEL, true),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
-        val builder = NotificationCompat.Builder(context, NotificationChannels.CRON)
-            .setSmallIcon(android.R.drawable.stat_notify_chat)
-            .setContentTitle(request.title.ifBlank { NotificationPolicy.CRON_FALLBACK_TITLE })
-            .setContentText(request.preview)
-            .setStyle(NotificationCompat.BigTextStyle().bigText(request.preview))
-            .setContentIntent(tap)
-            .setAutoCancel(true)
+        val builder = noticeOf(request, NotifChannel.CRON, tap)
             .setPriority(NotificationCompat.PRIORITY_DEFAULT)
-            // channel-level PRIVATE covers 8.0+; this covers the builder path too
-            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
             .setCategory(NotificationCompat.CATEGORY_MESSAGE)
         manager.notify(NotificationPolicy.notificationId(request.key), builder.build())
     }
@@ -248,8 +200,9 @@ class NotificationCoordinator(
     /**
      * F42: a notice that names its bot (D3): the bot as the header's sub-text ("Karga · ops · now"), never the
      * conversation; each bot its own group and its own channel (Android freezes a channel's importance, so a bot's
-     * channel is new and the four are untouched); the lock screen shows the public version (A9); one action, which
-     * opens Karga on that bot. Nothing is approved from the shade.
+     * channel is new and the others are untouched); one action, which opens Karga on that bot, with the notice's own
+     * tap. The lock screen's public version is [privateNotice]'s, as for every notice. Nothing is approved from the
+     * shade.
      */
     private fun postBotNotice(manager: NotificationManagerCompat, request: NotifRequest) {
         val bot = request.bot ?: return
@@ -263,26 +216,14 @@ class NotificationCoordinator(
             open,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
-        val channel = NotificationChannels.ensureBot(context, bot)
-        val public = NotificationCompat.Builder(context, channel)
-            .setSmallIcon(android.R.drawable.stat_notify_chat)
-            .setContentTitle(NotificationPolicy.PUBLIC_TITLE)
-            .setContentText(NotificationPolicy.PUBLIC_TEXT)
-            .setContentIntent(tap)
-            .addAction(0, NotificationPolicy.OPEN, tap)
-            .build()
-        val builder = NotificationCompat.Builder(context, channel)
-            .setSmallIcon(android.R.drawable.stat_notify_chat)
+        val builder = privateNotice(context, NotificationChannels.ensureBot(context, bot), tap)
             .setSubText(bot)
             .setContentTitle(request.title)
             .setContentText(request.preview)
-            .setContentIntent(tap)
             .setAutoCancel(true)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setCategory(if (request.channel == NotifChannel.APPROVALS) NotificationCompat.CATEGORY_REMINDER else NotificationCompat.CATEGORY_MESSAGE)
             .setGroup(NotificationChannels.botGroup(bot))
-            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
-            .setPublicVersion(public)
         request.action?.let { builder.addAction(0, it, tap) }
         manager.notify(NotificationPolicy.notificationId(request.key), builder.build())
     }
@@ -297,26 +238,19 @@ class NotificationCoordinator(
             bots?.botFor(sessionId)?.let { NotificationPolicy.replyKey(it) in postedKeys.value } == true
 
     /**
-     * N14.2: the wake digest found new replies in this chat — one message
-     * notification PER CHAT, the messages lane's look (channel, icon, group),
-     * tap opens THAT chat. Suppressed while foregrounded: a wake never runs
-     * foregrounded, but the never-notify-what-V-is-viewing check is kept.
+     * N14.2: the wake digest found a new reply in this chat — one reply notice PER CHAT (one per bot with several:
+     * F42, the bot is named and never the conversation), made by [NotificationPolicy]; tap opens THAT chat. Suppressed
+     * while foregrounded: a wake never runs foregrounded, but the never-notify-what-the-user-is-reading check is kept.
+     * Nothing of the chat is handed in: its notice is the same words as every reply's.
      */
-    fun postWakeMessage(storedId: String, title: String, preview: String, bot: String? = null) {
+    fun postWakeMessage(storedId: String, bot: String? = null) {
         if (tracker.isForeground) return
         if (bot != null) {
-            // F42: a server with several bots names the bot and never the conversation
             val decision = NotificationPolicy.botReply(bot, foreground = false, muted = bots?.isMuted(bot) == true, storedId = storedId)
-            if (decision is NotifDecision.Post) post(decision.request.copy(key = "wake:$storedId"))
+            if (decision is NotifDecision.Post) post(decision.request.copy(key = NotificationPolicy.wakeKey(storedId)))
             return
         }
-        val request = NotifRequest(
-            key = "wake:$storedId",
-            channel = NotifChannel.MESSAGES,
-            title = title.ifBlank { NotificationPolicy.AGENT_NAME },
-            preview = NotificationPolicy.previewOf(preview),
-        )
-        if (!request.hasContent()) return
+        val request = NotificationPolicy.wakeMessage(storedId)
         val manager = NotificationManagerCompat.from(context)
         if (!manager.areNotificationsEnabled()) return
         postedKeys.value = postedKeys.value + request.key
@@ -329,14 +263,7 @@ class NotificationCoordinator(
                 .putExtra(EXTRA_OPEN_WAKE_SESSION, storedId),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
-        val builder = NotificationCompat.Builder(context, NotificationChannels.MESSAGES)
-            .setSmallIcon(android.R.drawable.stat_notify_chat)
-            .setContentTitle(request.title)
-            .setContentText(request.preview)
-            .setStyle(NotificationCompat.BigTextStyle().bigText(request.preview))
-            .setContentIntent(tap)
-            .setAutoCancel(true)
-            .setPriority(NotificationCompat.PRIORITY_HIGH)
+        val builder = noticeOf(request, NotifChannel.MESSAGES, tap)
             .setCategory(NotificationCompat.CATEGORY_MESSAGE)
             .setGroup(NotificationPolicy.CONVERSATION_KEY)
         manager.notify(NotificationPolicy.notificationId(request.key), builder.build())
@@ -352,59 +279,16 @@ class NotificationCoordinator(
         val manager = NotificationManagerCompat.from(context)
         if (!manager.areNotificationsEnabled()) return
         postedKeys.value.forEach { key -> manager.cancel(NotificationPolicy.notificationId(key)) }
-        manager.cancel(NotificationPolicy.notificationId(NotificationPolicy.CONVERSATION_KEY)) // the stacked message notification
-        recentMessages.clear() // read: the next message starts a fresh stack
+        manager.cancel(NotificationPolicy.notificationId(NotificationPolicy.CONVERSATION_KEY)) // the conversation's reply notice
         postedKeys.value = emptySet()
     }
 
-    private companion object { const val MAX_STACKED = 5; const val CRON_TAP_REQUEST_CODE = 4100 }
+    private companion object { const val CRON_TAP_REQUEST_CODE = 4100 }
 
     private fun channelName(channel: NotifChannel): String = when (channel) {
         NotifChannel.SYNC -> NotificationChannels.CONNECTION
         NotifChannel.MESSAGES -> NotificationChannels.MESSAGES
         NotifChannel.APPROVALS -> NotificationChannels.APPROVALS
         NotifChannel.CRON -> NotificationChannels.CRON
-    }
-}
-
-/**
- * Direct Approve/Deny from an 'approvals' notification (A9): answers the
- * open srq via the same plain-response-frame path as the in-app card — no
- * activity launch. Cancels the notification either way.
- */
-class SrqActionReceiver : BroadcastReceiver() {
-
-    override fun onReceive(context: Context, intent: Intent) {
-        val srqId = intent.getStringExtra(EXTRA_SRQ_ID) ?: return
-        val approve = intent.getBooleanExtra(EXTRA_APPROVE, false)
-        val app = context.applicationContext as com.karga.android.KargaApplication
-        val client = app.runtime.clients.value
-        val prompt = client?.openPrompts()?.firstOrNull { it.srqId == srqId } as? AgentPrompt.Approval
-        if (prompt != null) {
-            client.respondApproval(
-                prompt,
-                if (approve) {
-                    com.karga.android.contract.generated.ApprovalChoice.ONCE
-                } else {
-                    com.karga.android.contract.generated.ApprovalChoice.DENY
-                },
-            )
-        }
-        app.runtime.notificationCoordinator?.onAnswered(srqId)
-    }
-
-    companion object {
-        private const val EXTRA_SRQ_ID = "srq_id"
-        private const val EXTRA_APPROVE = "approve"
-
-        fun pendingIntent(context: Context, srqId: String, approve: Boolean): PendingIntent =
-            PendingIntent.getBroadcast(
-                context,
-                (srqId + approve).hashCode(),
-                Intent(context, SrqActionReceiver::class.java)
-                    .putExtra(EXTRA_SRQ_ID, srqId)
-                    .putExtra(EXTRA_APPROVE, approve),
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-            )
     }
 }

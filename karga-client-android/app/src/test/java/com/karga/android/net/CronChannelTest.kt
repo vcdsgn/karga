@@ -245,6 +245,24 @@ class CronChannelTest {
     }
 
     @Test
+    fun `a blank delivery is no delivery - nothing stored, no unread, no banner, no notification`() = runTest {
+        val gw = FakeGateway(rowsByTitle = listOf(row("bot-chat")))
+        val poster = RecordingPoster()
+        val history = InMemoryChatHistoryStore()
+        val controller = controller(this, gw, history, poster, foreground = false)
+        controller.ensureBoundForTest()
+        controller.onVisibleSessionChanged("some-other-chat")
+
+        controller.onDeliveryText(text = "   ", seq = 15)
+        runCurrent()
+
+        assertEquals(0, controller.unread.value)
+        assertNull(controller.banner.value)
+        assertTrue(poster.posted.isEmpty())
+        assertTrue(history.sessionKeys().isEmpty())
+    }
+
+    @Test
     fun `delivery while VIEWING the cron channel - appended only, no unread, no banner, no notification`() = runTest {
         val gw = FakeGateway(rowsByTitle = listOf(row("bot-chat")))
         val poster = RecordingPoster()

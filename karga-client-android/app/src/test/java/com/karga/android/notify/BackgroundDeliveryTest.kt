@@ -22,15 +22,22 @@ class BackgroundDeliveryTest {
     }
 
     @Test
-    fun `channels - the connection is IMPORTANCE_MIN, messages and approvals are HIGH, old ids are deleted`() {
+    fun `channels - the connection is IMPORTANCE_MIN, messages and approvals are HIGH and private, old ids are deleted`() {
         val c = file("main/java/com/karga/android/notify/NotificationChannels.kt")
         assertEquals("connection_v2", NotificationChannels.CONNECTION)
-        assertEquals("messages_v2", NotificationChannels.MESSAGES)
+        assertEquals("messages_v3", NotificationChannels.MESSAGES)
+        assertEquals("approvals_v2", NotificationChannels.APPROVALS)
         assertTrue(Regex("""NotificationChannel\(CONNECTION,[^)]*IMPORTANCE_MIN""").containsMatchIn(c))
         assertTrue(Regex("""NotificationChannel\(MESSAGES,[^)]*IMPORTANCE_HIGH""").containsMatchIn(c))
         assertTrue(Regex("""NotificationChannel\(APPROVALS,[^)]*IMPORTANCE_HIGH""").containsMatchIn(c))
         assertTrue(c.contains("deleteNotificationChannel(LEGACY_SYNC)") && c.contains("deleteNotificationChannel(LEGACY_MESSAGES)"))
-        assertEquals("a changed importance needs a NEW id", listOf(false, false), listOf(NotificationChannels.CONNECTION == NotificationChannels.LEGACY_SYNC, NotificationChannels.MESSAGES == NotificationChannels.LEGACY_MESSAGES))
+        assertTrue(
+            "BL-13: the lanes until the lock screen was made private are deleted too",
+            c.contains("deleteNotificationChannel(LEGACY_MESSAGES_V2)") && c.contains("deleteNotificationChannel(LEGACY_APPROVALS)"),
+        )
+        val now = setOf(NotificationChannels.CONNECTION, NotificationChannels.MESSAGES, NotificationChannels.APPROVALS)
+        val old = setOf(NotificationChannels.LEGACY_SYNC, NotificationChannels.LEGACY_MESSAGES, NotificationChannels.LEGACY_MESSAGES_V2, NotificationChannels.LEGACY_APPROVALS)
+        assertEquals("a changed channel needs a NEW id", emptySet<String>(), now intersect old)
     }
 
     @Test
@@ -78,8 +85,8 @@ class BackgroundDeliveryTest {
     @Test
     fun `a message replayed after a reconnect posts once and never twice`() {
         // the replay (session.events.since) re-emits message.complete with the original seq: dedup by key
-        val first = NotificationPolicy.onReplyComplete("s1", 12, "", "while you were away", foreground = false) as NotifDecision.Post
-        val again = NotificationPolicy.onReplyComplete("s1", 12, "", "while you were away", foreground = false, alreadyPostedKeys = setOf(first.request.key))
+        val first = NotificationPolicy.onReplyComplete("s1", 12, hasReply = true, foreground = false) as NotifDecision.Post
+        val again = NotificationPolicy.onReplyComplete("s1", 12, hasReply = true, foreground = false, alreadyPostedKeys = setOf(first.request.key))
         assertEquals(NotifDecision.Suppress, again)
         assertEquals(NotifChannel.MESSAGES, first.request.channel)
     }

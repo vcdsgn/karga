@@ -39,7 +39,6 @@ class WakeDigestTest {
         assertEquals(listOf("fresh-abc"), result.news.map { it.storedId })
         assertEquals(2L, result.news.single().newMessages)
         assertTrue("never seen before", !result.news.single().knownBefore)
-        assertEquals("Push test 5", result.news.single().displayTitle)
         assertTrue(result.skipped.isEmpty())
     }
 
@@ -121,16 +120,6 @@ class WakeDigestTest {
     }
 
     @Test
-    fun `title falls back title - preview - Karga`() {
-        val titled = WakeDigest.changed(mapOf("k" to 1L), listOf(row("t1", title = "Push test 5", preview = "other", count = 3)))
-        assertEquals("Push test 5", titled.news.single().displayTitle)
-        val previewOnly = WakeDigest.changed(mapOf("k" to 1L), listOf(row("t2", title = "", preview = "the last line", count = 3)))
-        assertEquals("the last line", previewOnly.news.single().displayTitle)
-        val bare = WakeDigest.changed(mapOf("k" to 1L), listOf(row("t3", title = "", preview = "", count = 3)))
-        assertEquals("Karga", bare.news.single().displayTitle)
-    }
-
-    @Test
     fun `replyOf takes the latest non-blank assistant text - null otherwise`() {
         val msgs = listOf(
             TranscriptMessage(role = "user", text = "hi"),
@@ -173,7 +162,6 @@ class WakeDigestTest {
         )
         assertEquals(listOf("20261008_005834_3bb1cb"), result.news.map { it.storedId })
         assertEquals(1L, result.news.single().newMessages)
-        assertEquals("Push test 5", result.news.single().displayTitle)
         assertEquals(listOf("20261007_214711_0691256e"), result.skipped.map { it.storedId })
         assertTrue(result.skipped.single().reason.contains("source=telegram"))
     }

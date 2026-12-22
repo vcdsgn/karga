@@ -22,8 +22,8 @@ import org.junit.Test
  * deliveries that land in `state.db` without a live event (the PM finding),
  * and E3 closes the two misses: the FIRST delivery after absence (never a
  * silent baseline) and HALF-WRITTEN deliveries (append in order while the
- * turn runs, notify ONCE when it settles — final reply text, never a blank
- * preview, never an orphan reply, never two pings for one turn).
+ * turn runs, notify ONCE when it settles — never on a blank reply, never an
+ * orphan reply, never two pings for one turn).
  *
  * Settle rule (the title-lookup row offers no end marker — only
  * `live_message_count`, methods_session.py:118): the trailing turn counts as
@@ -242,13 +242,14 @@ class CronChannelWatchTest {
         runCurrent()
         assertTrue("the poll that saw the reply is not the settle poll (count just moved)", h.poster.posted.isEmpty())
 
-        // the display count goes quiet → the turn is settled → ONE notification, final text
+        // the display count goes quiet → the turn is settled → ONE notification
         h.controller.watchPollOnceForTest()
         runCurrent()
         assertEquals(1, h.poster.posted.size)
-        assertEquals("vx-cron-probe", h.poster.posted[0].label)
-        assertEquals("Probe complete: 3 findings, 1 needs review.", h.poster.posted[0].preview)
         assertEquals("cron:$newTip:row50", h.poster.posted[0].key)
+        // the notice carries neither the job's name nor its result; the banner has both
+        assertEquals("vx-cron-probe", h.controller.banner.value?.label)
+        assertEquals("Probe complete: 3 findings, 1 needs review.", h.controller.banner.value?.preview)
         assertEquals(1, h.controller.unread.value)
 
         // every row of the turn landed under the cron history key, in order, exactly once
@@ -288,8 +289,9 @@ class CronChannelWatchTest {
         h.controller.watchPollOnceForTest() // count quiet + assistant tail → settled
         runCurrent()
         assertEquals(1, h.poster.posted.size)
-        assertEquals("Weekly digest: all quiet.", h.poster.posted[0].preview)
-        assertEquals("weekly", h.poster.posted[0].label)
+        assertEquals(CronChannelPolicy.watchDeliveryKey(newTip, 50L), h.poster.posted[0].key)
+        assertEquals("Weekly digest: all quiet.", h.controller.banner.value?.preview)
+        assertEquals("weekly", h.controller.banner.value?.label)
         assertEquals(1, h.controller.unread.value)
     }
 
@@ -331,8 +333,9 @@ class CronChannelWatchTest {
         second.watchPollOnceForTest() // settle
         runCurrent()
         assertEquals(1, poster.posted.size)
-        assertEquals("Late result: done.", poster.posted[0].preview)
-        assertEquals("late-job", poster.posted[0].label)
+        assertEquals(CronChannelPolicy.watchDeliveryKey(tip, 12L), poster.posted[0].key)
+        assertEquals("Late result: done.", second.banner.value?.preview)
+        assertEquals("late-job", second.banner.value?.label)
     }
 
     // ── baseline (the brief's test list, item 1) ────────────────────────
@@ -402,10 +405,11 @@ class CronChannelWatchTest {
         runCurrent()
         h.controller.watchPollOnceForTest() // settle
         runCurrent()
-        // the in-flight turn was NOT history: exactly one notification, reply attached, no orphan
+        // the in-flight turn was NOT history: exactly one notification for it, its reply in the banner, no orphan
         assertEquals(1, h.poster.posted.size)
-        assertEquals("Slow job finally done.", h.poster.posted[0].preview)
-        assertEquals("slow-job", h.poster.posted[0].label)
+        assertEquals(CronChannelPolicy.watchDeliveryKey(tip, 20L), h.poster.posted[0].key)
+        assertEquals("Slow job finally done.", h.controller.banner.value?.preview)
+        assertEquals("slow-job", h.controller.banner.value?.label)
         assertEquals(22L, h.controller.watchMarkForTest()!!.rowId)
     }
 
@@ -436,7 +440,8 @@ class CronChannelWatchTest {
         h.controller.watchPollOnceForTest() // settle
         runCurrent()
         assertEquals(1, h.poster.posted.size)
-        assertEquals("next-job", h.poster.posted[0].label)
+        assertEquals(CronChannelPolicy.watchDeliveryKey(tip, 12L), h.poster.posted[0].key)
+        assertEquals("next-job", h.controller.banner.value?.label)
     }
 
     // ── E3 (d): baseline with a non-4001 failure ────────────────────────
@@ -482,10 +487,10 @@ class CronChannelWatchTest {
         assertEquals(MessageRole.USER, rows[0].role)
         assertTrue(rows[0].text.startsWith("[Cronjob \"morning-digest\""))
         assertEquals("Digest: 3 items need review today.", rows[1].text)
-        // ONE notification for the batch, keyed by the delivered row
+        // ONE notification for the batch, keyed by the delivered row; the job's name is in the banner, not the notice
         assertEquals(1, h.poster.posted.size)
-        assertEquals("morning-digest", h.poster.posted[0].label)
         assertEquals("cron:$tip:row12", h.poster.posted[0].key)
+        assertEquals("morning-digest", h.controller.banner.value?.label)
         assertEquals(1, h.controller.unread.value)
         assertEquals("morning-digest", h.controller.lastDelivery.value?.label)
         // the mark advanced: a re-poll of the same transcript notifies nothing
@@ -517,8 +522,9 @@ class CronChannelWatchTest {
         h.controller.watchPollOnceForTest() // count quiet + assistant tail
         runCurrent()
         assertEquals(1, h.poster.posted.size)
-        assertEquals("Solo result: finished.", h.poster.posted[0].preview)
-        assertEquals("solo-job", h.poster.posted[0].label)
+        assertEquals(CronChannelPolicy.watchDeliveryKey(tip, 12L), h.poster.posted[0].key)
+        assertEquals("Solo result: finished.", h.controller.banner.value?.preview)
+        assertEquals("solo-job", h.controller.banner.value?.label)
         assertEquals(13L, h.controller.watchMarkForTest()!!.rowId)
 
         h.controller.watchPollOnceForTest()
@@ -550,7 +556,8 @@ class CronChannelWatchTest {
         h.controller.watchPollOnceForTest()
         runCurrent()
         assertEquals("the id-bearing delivery was not absorbed as history", 1, h.poster.posted.size)
-        assertEquals("new result", h.poster.posted[0].preview)
+        assertEquals(CronChannelPolicy.watchDeliveryKey(tip, 90L), h.poster.posted[0].key)
+        assertEquals("new result", h.controller.banner.value?.preview)
         assertEquals(listOf("cronrow-90", "cronrow-91"), h.history.load(tip).map { it.id })
         assertEquals(91L, h.controller.watchMarkForTest()!!.rowId)
     }
@@ -620,7 +627,8 @@ class CronChannelWatchTest {
         assertEquals(newTip, h.controller.cronStoredId.value)
         // the rotation poll settles immediately (count unchanged, assistant tail)
         assertEquals(1, h.poster.posted.size)
-        assertEquals("ticker", h.poster.posted[0].label)
+        assertEquals(CronChannelPolicy.watchDeliveryKey(newTip, 50L), h.poster.posted[0].key)
+        assertEquals("ticker", h.controller.banner.value?.label)
         val rows = h.history.load(newTip)
         assertEquals(listOf("cronrow-50", "cronrow-51"), rows.map { it.id })
         assertTrue("the old rows never duplicate", h.history.load(oldTip).isEmpty())
@@ -650,7 +658,8 @@ class CronChannelWatchTest {
         h.controller.watchPollOnceForTest()
         runCurrent()
         assertEquals(1, h.poster.posted.size)
-        assertEquals("ticker", h.poster.posted[0].label)
+        assertEquals(CronChannelPolicy.watchDeliveryKey(newTip, 50L), h.poster.posted[0].key)
+        assertEquals("ticker", h.controller.banner.value?.label)
         assertEquals(newTip, h.controller.cronStoredId.value)
     }
 
@@ -679,7 +688,8 @@ class CronChannelWatchTest {
         assertEquals(listOf("cronrow-50", "cronrow-51"), rows.map { it.id })
         assertTrue("the old rows never duplicate", h.history.load(oldTip).isEmpty())
         assertEquals(1, h.poster.posted.size)
-        assertEquals("ticker", h.poster.posted[0].label)
+        assertEquals(CronChannelPolicy.watchDeliveryKey(newTip, 50L), h.poster.posted[0].key)
+        assertEquals("ticker", h.controller.banner.value?.label)
         // the mark moved to the new tip
         assertEquals(newTip, h.controller.watchMarkForTest()!!.tipId)
         assertEquals(51L, h.controller.watchMarkForTest()!!.rowId)
@@ -716,7 +726,7 @@ class CronChannelWatchTest {
     // ── backlog (item 5) ────────────────────────────────────────────────
 
     @Test
-    fun `backlog after a long offline period is one summary notification`() = runTest {
+    fun `backlog after a long offline period is one notification, not one per job`() = runTest {
         val tip = "20261002_090000_tip"
         val h = baselined(cronTurn(10L, 11L, "nightly-backup", "old"))
 
@@ -728,8 +738,9 @@ class CronChannelWatchTest {
         runCurrent()
         // the trailing turn is withheld until settle; the two completed turns notify as one batch
         assertEquals(1, h.poster.posted.size)
-        assertEquals("2 scheduled results", h.poster.posted[0].preview)
-        assertNull(h.poster.posted[0].label) // the channel name stands in
+        assertTrue("the batch posts under its own key", h.poster.posted[0].key.startsWith("cronwatch:$tip:"))
+        assertEquals("the banner carries the newest completed job, not the trailing one", "job-1", h.controller.banner.value?.label)
+        assertEquals("Result 1", h.controller.banner.value?.preview)
         assertEquals(2, h.controller.unread.value)
         assertEquals(6, h.history.load(tip).size)
 
@@ -737,7 +748,7 @@ class CronChannelWatchTest {
         h.controller.watchPollOnceForTest()
         runCurrent()
         assertEquals(2, h.poster.posted.size)
-        assertEquals("job-2", h.poster.posted[1].label)
+        assertEquals("job-2", h.controller.banner.value?.label)
         assertEquals(CronChannelPolicy.watchDeliveryKey(tip, 24L), h.poster.posted[1].key)
         assertEquals(3, h.controller.unread.value)
 
@@ -922,8 +933,9 @@ class CronChannelWatchTest {
         advanceTimeBy(CronChannelPolicy.SETTLE_REPOLL_MS)
         runCurrent()
         assertEquals(1, h.poster.posted.size)
-        assertEquals("Nothing to clean today.", h.poster.posted[0].preview)
-        assertEquals("newsletter cleaner", h.poster.posted[0].label)
+        assertEquals(CronChannelPolicy.watchDeliveryKey(tip, 12L), h.poster.posted[0].key)
+        assertEquals("Nothing to clean today.", h.controller.banner.value?.preview)
+        assertEquals("newsletter cleaner", h.controller.banner.value?.label)
         assertEquals(listOf(true, false), vouched)
         assertEquals("no look is scheduled once the turn settled", 0, h.controller.settleRepollsForTest())
 
@@ -960,6 +972,7 @@ class CronChannelWatchTest {
         advanceTimeBy(CronChannelPolicy.SETTLE_REPOLL_MS)
         runCurrent()
         assertEquals(1, h.poster.posted.size)
-        assertEquals("Weekly: all quiet.", h.poster.posted[0].preview)
+        assertEquals(CronChannelPolicy.watchDeliveryKey(tip, 12L), h.poster.posted[0].key)
+        assertEquals("Weekly: all quiet.", h.controller.banner.value?.preview)
     }
 }

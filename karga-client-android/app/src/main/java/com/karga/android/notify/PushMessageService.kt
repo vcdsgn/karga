@@ -293,36 +293,36 @@ class PushWakeMachine(
 
 /**
  * §5b's generic content-free notice — posted 20 s after a wake when no event
- * produced a notification (tailnet unreachable, empty replay). App fallback
- * copy per the B1 strings policy; tap opens the app like every other lane.
+ * produced a notification (tailnet unreachable, empty replay). Its words are
+ * [NotificationPolicy]'s (A9's own); the tap opens the app like every other lane.
  */
 object WakeNotifier {
-    const val GENERIC_KEY = "wake-generic"
+    const val GENERIC_KEY = NotificationPolicy.WAKE_GENERIC_KEY
 
     fun postGeneric(context: Context) {
         val manager = NotificationManagerCompat.from(context)
         if (!manager.areNotificationsEnabled()) return
+        val request = NotificationPolicy.wakeGeneric()
         val tap = PendingIntent.getActivity(
             context,
             0,
             Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
-        val builder = NotificationCompat.Builder(context, NotificationChannels.MESSAGES)
-            .setSmallIcon(android.R.drawable.stat_notify_chat)
-            .setContentTitle("Karga")
-            .setContentText("New activity — open Karga")
-            .setContentIntent(tap)
+        val builder = privateNotice(context, NotificationChannels.MESSAGES, tap)
+            .setContentTitle(request.title)
+            .setContentText(request.preview)
             .setAutoCancel(true)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setCategory(NotificationCompat.CATEGORY_MESSAGE)
-        manager.notify(NotificationPolicy.notificationId(GENERIC_KEY), builder.build())
+        manager.notify(NotificationPolicy.notificationId(request.key), builder.build())
     }
 }
 
 /**
  * F30.16: what the server's test wake shows: its title, its line and an Open action, nothing else. Posted only
- * while Android lets this app notify; the tap and Open both bring the app forward.
+ * while Android lets this app notify; the tap and Open both bring the app forward. Private on the lock screen, with
+ * A9's public version, like every notice.
  */
 object TestWakeNotifier {
     const val KEY = "test-notification"
@@ -339,11 +339,9 @@ object TestWakeNotifier {
             Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
-        val builder = NotificationCompat.Builder(context, NotificationChannels.MESSAGES)
-            .setSmallIcon(android.R.drawable.stat_notify_chat)
+        val builder = privateNotice(context, NotificationChannels.MESSAGES, tap)
             .setContentTitle(TITLE)
             .setContentText(TEXT)
-            .setContentIntent(tap)
             .addAction(0, OPEN, tap)
             .setAutoCancel(true)
             .setPriority(NotificationCompat.PRIORITY_HIGH)

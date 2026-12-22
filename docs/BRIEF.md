@@ -327,17 +327,9 @@ Lane: chat core · Size M · Priority 1 · Closes #21 (points 3 and 4) · Needs 
 **Done.** The three rounds of #21's last comment repeated on a device, with the server's rows as evidence.
 
 #### BL-13 Notices on a server with one bot follow the rules of F42
-Lane: notices · Size M · Priority 1 · New · *Read* · Ship it before this section is pushed (SECURITY.md)
+Lane: notices · Size M · Priority 1 · New · Built; the device step is open · Ship it before this section is pushed (SECURITY.md)
 
-**Why.** Two paths post notices. The one for several bots follows D3, A9 and "nothing is approved from the shade". The older one, used with one bot and until the roster is known, titles a notice "APPROVAL", shows the command, and has APPROVE and DENY buttons that act without unlocking the phone (`NotificationPolicy.onServerRequest`, `SrqActionReceiver`). The receiver also clears the notice when the answer could not be sent. The approved copy exists in `KargaNotifications` and is used nowhere.
-
-**Change**
-1. One path: `NotificationPolicy` builds every notice, with or without a bot's name. Approval: "Approval needed", "Review". Question: "Hermes has a question", "Answer". Secret and password requests read as questions do. No command, question or value in any of them.
-2. Remove the APPROVE and DENY actions, `SrqActionReceiver` and its entry in the manifest.
-3. Every notice has the public version of A9, and its channel is private on the lock screen. Android freezes a channel once made, so use new ids and delete the old ones; a user's own channel settings are lost once, which the changelog says.
-4. An icon of our own instead of `android.R.drawable.stat_notify_chat`.
-
-**Tests.** `NotificationPolicyTest`: no request's notice contains its command or question; none has an answering action; every one has a public version.
+Every notice is built from fixed words in one place, with or without a bot's name; none shows the text or the title of a chat, a command, a question, a job's name or its result, and nothing is answered from the shade (DESIGN.md, F42). The release's changelog says that the settings a user made for the Messages and Approvals channels are lost once.
 
 **Done.** Screencaps of an approval and a question on the lock screen and in the shade, with one bot.
 

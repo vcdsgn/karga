@@ -10,8 +10,9 @@ Stages (default: all):
            and res/drawable/karga_wordmark.xml
   field    assets/splash_dither.json, the splash emblem's tone coverage per 2 dp cell, plus
            brand/splash_geometry.json and brand/dither_preview.png
-  rasters  the launcher foreground, the legacy launcher mipmaps and the launch-window icon (light and
-           night; the Android 12+ splash shows no icon), and a check of karga-client-android/store/play-icon-512.png
+  rasters  the launcher foreground, the legacy launcher mipmaps, the launch-window icon (light and
+           night; the Android 12+ splash shows no icon), the small icon of every notice
+           (res/drawable-<density>/karga_notice.png), and a check of karga-client-android/store/play-icon-512.png
            against the listing's definition
 
 Needs a Python with resvg-py, Pillow and numpy (pip install resvg-py pillow numpy). --dry-dir writes the
@@ -47,6 +48,8 @@ SAFE_TILE_DP = 66.0            # the tile is mapped onto the safe circle
 SPLASH_ICON_DP = 240.0         # launch-window icon canvas (before Android 12); the emblem is 160 dp inside it
 SPLASH_EMBLEM_DP = 260.0       # F00.01 emblem box
 SPLASH_EMBLEM_IN_ICON_DP = 160.0
+NOTICE_ICON_DP = 24.0         # the status-bar small icon's canvas (BL-13); Android draws it from its alpha alone
+NOTICE_CROW_DP = 22.0         # the crow inside it, centred
 CELL_DP = 2.0                  # one dither cell
 PLAY_TILE_PX = 512.0           # Play listing / Release (137:1204)
 PLAY_CROW_PX = 480.0
@@ -438,6 +441,27 @@ def splash_icon(content: str, frame: float, tone: str, target: Path) -> float:
     return r
 
 
+def notice_icon(ink: str) -> list[Path]:
+    """The small icon of every notice (BL-13): the ink crow, white, 22 dp centred in a 24 dp canvas, one PNG per
+    density. Android shows a small icon as its shape alone (the alpha, tinted by the system), so the icon is the
+    crow's ink coverage and nothing else."""
+    np, _, _ = libs()
+    off = (NOTICE_ICON_DP - NOTICE_CROW_DP) / 2
+    arr = stage(ink, NOTICE_ICON_DP, NOTICE_ICON_DP, 16, f"translate({off} {off}) scale({NOTICE_CROW_DP / 512})")
+    alpha = ink_alpha(arr)[..., None]
+    made = []
+    for tile_px, density in DENSITY.items():
+        side = tile_px // 2  # the launcher tile is 48 dp; the icon's canvas is 24
+        a = downsample(alpha, side, side)[..., 0]
+        # Judged on the saved 8-bit pixel: at this size a thin or dithered source could fade away unnoticed.
+        u = (a.clip(0.0, 1.0) * 255).round().astype(np.uint8)
+        require(u[0, 0] == 0 and u[0, -1] == 0 and u[-1, 0] == 0 and u[-1, -1] == 0, f"notice icon ({density}): a corner carries ink")
+        solid = float((u >= 128).mean())
+        require(0.12 <= solid <= 0.5, f"notice icon ({density}): {solid:.0%} of the pixels are over half opaque")
+        made.append(save_rgba(255, a, APP / "res" / f"drawable-{density}" / "karga_notice.png"))
+    return made
+
+
 def verify_store(ink: str) -> float:
     """The committed store icon must be the Play listing's Release artwork: white, shaded 24% to 8%, ink crow 480 centred."""
     np, Image, _ = libs()
@@ -465,9 +489,11 @@ def stage_rasters() -> None:
     made = [legacy_tile(ink, px, rt) for px in DENSITY for rt in (False, True)]
     light = splash_icon(inner((BRAND / "crow-ink-dissolve.svg").read_text()), 260.0, "ink", APP / "res" / "drawable-xxxhdpi" / "karga_splash_icon.png")
     night = splash_icon(inner((BRAND / "crow-paper.svg").read_text()), 512.0, "paper", APP / "res" / "drawable-night-xxxhdpi" / "karga_splash_icon.png")
+    notices = notice_icon(ink)
     diff = verify_store(ink)
     print(f"rasters: foreground solid ink reaches {r:.1f} dp (max {SAFE_RADIUS_DP}); {len(made)} legacy tiles; "
-          f"splash icons light {light:.1f} dp / night {night:.1f} dp (max 80); store icon differs by {diff:.2f}/255")
+          f"splash icons light {light:.1f} dp / night {night:.1f} dp (max 80); {len(notices)} notice icons; "
+          f"store icon differs by {diff:.2f}/255")
 
 
 def main() -> None:

@@ -53,30 +53,25 @@ class ForegroundTracker {
 /** Notification channels (A9): silent sync status, sounding messages, high-priority approvals, E1's cron lane. */
 enum class NotifChannel { SYNC, MESSAGES, APPROVALS, CRON }
 
-/** One renderable notification request — pure data, the coordinator builds the Android object. */
+/**
+ * One renderable notification request — pure data, the coordinator builds the Android object. Its title and line are
+ * fixed words from [KargaNotifications], so no request can be contentless (A17) and none can carry a conversation: a
+ * reply with no text, or a delivery with no result, is not a notice at all — the caller says so before asking.
+ */
 data class NotifRequest(
     /** Stable dedup/replace key, e.g. "msg:s1:17" or "srq:srq-abc". */
     val key: String,
     val channel: NotifChannel,
     val title: String,
+    /** The one line under the title: fixed words from [KargaNotifications], never a conversation's. */
     val preview: String,
-    /** Present for approval requests → direct Approve/Deny actions. */
-    val srqId: String? = null,
-    val approvalActions: Boolean = false,
-    /** F42: the bot this notice names, on a server with several bots; null names none (today's notices, F16). */
+    /** The bot this notice names, on a server with several bots; null names none. */
     val bot: String? = null,
-    /** F42: the one action, which opens Karga at the request ("Review", "Answer", "Open"). */
+    /** The one action, which opens Karga ("Review", "Answer", "Open"). Nothing is ever answered from a notice. */
     val action: String? = null,
-    /** F42: the chat to open, when the notice knows it. */
+    /** The chat to open, when the notice knows it. */
     val storedId: String? = null,
 )
-
-/**
- * A17: never post contentless notifications — a request with neither a
- * title nor a preview is suppressed at the policy layer, whichever path
- * produced it.
- */
-fun NotifRequest.hasContent(): Boolean = title.isNotBlank() || preview.isNotBlank()
 
 sealed interface NotifDecision {
     data class Post(val request: NotifRequest) : NotifDecision
@@ -86,152 +81,129 @@ sealed interface NotifDecision {
 
 /**
  * Pure notification decision logic (A9): foreground suppression, channel
- * selection, dedup/replace by stable key, cancel-on-answer, preview
- * truncation. No Android imports — JVM-testable.
+ * selection, dedup/replace by stable key, cancel-on-withdraw. No Android
+ * imports — JVM-testable. Every notice's words come from [KargaNotifications]:
+ * none shows the text or the title of a chat, a job's name or its result.
  */
 object NotificationPolicy {
 
-    const val PREVIEW_MAX = 60
-
-    /** Notification title for an incoming message: the agent's name, like a chat app's sender. */
-    const val AGENT_NAME = "Karga"
-
-    /** One notification per conversation (the app has a single continuous thread). */
+    /** The one reply notice of the conversation on a server with one bot (replaced by the next reply). */
     const val CONVERSATION_KEY = "conversation"
 
     // ── inbound events ─────────────────────────────────────────────────
 
-    /** A reply completed (message.complete) — 'messages' unless foregrounded. */
+    /**
+     * A reply ended (message.complete) on a server with one bot: one notice for the conversation, replaced by the next.
+     * [hasReply] is the caller's word that something was said (A17: an empty reply is no news); the text itself is
+     * never handed in, so it can never reach a notice.
+     */
     fun onReplyComplete(
         sessionId: String?,
         seq: Long?,
-        title: String,
-        text: String,
+        hasReply: Boolean,
         foreground: Boolean,
         alreadyPostedKeys: Set<String> = emptySet(),
     ): NotifDecision {
         if (foreground) return NotifDecision.Suppress
         if (sessionId == null || seq == null) return NotifDecision.Suppress
+        if (!hasReply) return NotifDecision.Suppress // A17: never contentless
         val key = messageKey(sessionId, seq)
         if (key in alreadyPostedKeys) return NotifDecision.Suppress // replayed duplicate
-        val request = NotifRequest(
-            key = key,
-            channel = NotifChannel.MESSAGES,
-            title = AGENT_NAME,
-            preview = previewOf(text),
-        )
-        if (!request.hasContent()) return NotifDecision.Suppress // A17: never contentless
-        return NotifDecision.Post(request)
+        return NotifDecision.Post(replyRequest(key))
     }
 
-    /** A server request needs V — 'approvals' (high priority) unless foregrounded. */
+    /**
+     * A request that needs the user (F42.01, A10), from [bot] or naming none (a server with one bot, or one whose bots are
+     * not known yet): the same copy either way. An approval reads "Approval needed" and "Review" over who waits;
+     * everything else that asks for something reads "Hermes has a question" and "Answer". No command, question or
+     * value is in any of them. A muted bot posts nothing (D4), nor does a foreground app.
+     */
     fun onServerRequest(
         prompt: AgentPrompt.Active,
         foreground: Boolean,
+        bot: String? = null,
+        muted: Boolean = false,
         alreadyPostedKeys: Set<String> = emptySet(),
     ): NotifDecision {
-        if (foreground) return NotifDecision.Suppress
+        if (foreground || muted) return NotifDecision.Suppress
         val key = srqKey(prompt.srqId)
         if (key in alreadyPostedKeys) return NotifDecision.Suppress // reconnect replay: dedup by stable srq key
-        val actionable = prompt is AgentPrompt.Approval
-        val (title, preview) = when (prompt) {
-            is AgentPrompt.Approval -> "APPROVAL" to prompt.params.command.ifBlank { prompt.params.description }
-            is AgentPrompt.Clarify -> "CLARIFY" to (prompt.params.questions.firstOrNull()?.question ?: "the agent needs an answer")
-            is AgentPrompt.Secret -> "SECRET" to prompt.params.prompt
-            is AgentPrompt.Sudo -> "SUDO" to prompt.params.command
-            is AgentPrompt.VaultCode -> "VAULT CODE" to (prompt.params.hint ?: "one-time code requested")
-            is AgentPrompt.VaultUnlock -> "VAULT UNLOCK" to "unlock ${prompt.params.displayName}"
-            is AgentPrompt.VaultSaveLogin -> "SAVE LOGIN" to "save login for ${prompt.params.site}"
+        val (title, text, action) = when (prompt) {
+            is AgentPrompt.Approval ->
+                Triple(KargaNotifications.APPROVAL.title, KargaNotifications.approvalLine(bot), KargaNotifications.APPROVAL.action)
             is AgentPrompt.Generic -> return NotifDecision.Suppress // desktop bridges: no card, no ping
+            // Clarify, Secret, Sudo, VaultCode, VaultUnlock, VaultSaveLogin: a question, never the command or the value
+            else -> Triple(KargaNotifications.questionTitle(bot), KargaNotifications.QUESTION_LINE, KargaNotifications.QUESTION.action)
         }
-        return NotifDecision.Post(
-            NotifRequest(
-                key = key,
-                channel = NotifChannel.APPROVALS,
-                title = title,
-                preview = previewOf(preview),
-                srqId = if (actionable) prompt.srqId else null,
-                approvalActions = actionable,
-            ),
-        )
+        return NotifDecision.Post(NotifRequest(key, NotifChannel.APPROVALS, title, text, bot = bot, action = action))
     }
-
-    /** srq answered from any surface (card, notification action) → cancel its notification. */
-    fun onServerRequestAnswered(srqId: String): NotifDecision.Cancel = NotifDecision.Cancel(srqKey(srqId))
 
     /** request.cancel withdrew an srq → cancel its notification too. */
     fun onServerRequestCancelled(srqId: String): NotifDecision.Cancel = NotifDecision.Cancel(srqKey(srqId))
 
     // ── F42: notices per bot (D3, A9, A10) ───────────────────────────────
 
-    /** F42.02 (A9): what the lock screen shows of every notice that names a bot. */
+    /** A9: what the lock screen shows of every notice. */
     const val PUBLIC_TITLE = "Karga"
     const val PUBLIC_TEXT = "New activity — open Karga"
     const val OPEN = "Open"
 
-    /**
-     * A request from [bot] that needs an answer (F42.01, A10): the bot's name and never the conversation. Muted bots
-     * post nothing (D4); a foreground app posts nothing, as with every notice.
-     */
-    fun botRequest(prompt: AgentPrompt.Active, bot: String, foreground: Boolean, muted: Boolean, alreadyPostedKeys: Set<String> = emptySet()): NotifDecision {
-        if (foreground || muted) return NotifDecision.Suppress
-        val key = srqKey(prompt.srqId)
-        if (key in alreadyPostedKeys) return NotifDecision.Suppress
-        val (title, text, action) = when (prompt) {
-            is AgentPrompt.Approval, is AgentPrompt.Sudo -> Triple("Approval needed", "$bot is waiting for your answer.", "Review")
-            is AgentPrompt.Generic -> return NotifDecision.Suppress
-            else -> Triple("$bot has a question", "Open Karga to answer it.", "Answer")
-        }
-        return NotifDecision.Post(NotifRequest(key, NotifChannel.APPROVALS, title, text, srqId = prompt.srqId, bot = bot, action = action))
-    }
-
-    /** A reply that ended in [bot] (A10): "Reply ready", "dev has finished.", "Open". One per bot, replaced by the next. */
+    /** A reply that ended in [bot] (A10). One per bot, replaced by the next. */
     fun botReply(bot: String, foreground: Boolean, muted: Boolean, storedId: String? = null): NotifDecision {
         if (foreground || muted) return NotifDecision.Suppress
-        return NotifDecision.Post(
-            NotifRequest(replyKey(bot), NotifChannel.MESSAGES, "Reply ready", "$bot has finished.", bot = bot, action = OPEN, storedId = storedId),
-        )
+        return NotifDecision.Post(replyRequest(replyKey(bot), bot, storedId))
     }
 
     fun replyKey(bot: String): String = "reply:$bot"
 
+    /** A reply's notice (A10): [KargaNotifications.REPLY]'s words over who has finished — with a bot, without one, from a wake. */
+    private fun replyRequest(key: String, bot: String? = null, storedId: String? = null): NotifRequest =
+        NotifRequest(
+            key = key,
+            channel = NotifChannel.MESSAGES,
+            title = KargaNotifications.REPLY.title,
+            preview = KargaNotifications.replyLine(bot),
+            bot = bot,
+            action = KargaNotifications.REPLY.action,
+            storedId = storedId,
+        )
+
     // ── E1: cron-channel deliveries ─────────────────────────────────────
 
-    /** Notification title when the live wire carried no job name (it carries only the reply — R-b). */
-    const val CRON_FALLBACK_TITLE = NotificationChannels.CRON_CHANNEL_NAME
-
     /**
-     * A cron-channel delivery's system-notification REQUEST (posted only when
-     * the app is backgrounded — the routing lives in CronChannelPolicy). The
-     * [label] may be BLANK (live wire carries no job name, R-b) — the RENDERER
-     * (coordinator) stands [CRON_FALLBACK_TITLE] in, so a blank delivery never
-     * counts as content and never posts.
+     * A cron-channel delivery's system-notification REQUEST (posted only when the app is backgrounded — the routing
+     * lives in CronChannelPolicy). Fixed words: neither the job's name nor its result is in it.
      */
-    fun cronDelivery(key: String, label: String, preview: String): NotifRequest =
+    fun cronDelivery(key: String): NotifRequest =
         NotifRequest(
             key = key,
             channel = NotifChannel.CRON,
-            title = label,
-            preview = previewOf(preview),
+            title = KargaNotifications.SCHEDULED_JOB.title,
+            preview = KargaNotifications.SCHEDULED_JOB_LINE,
+            action = KargaNotifications.SCHEDULED_JOB.action,
         )
 
-    // ── keys + helpers ─────────────────────────────────────────────────
+    // ── BL-13: a wake's notices, made here too ──────────────────────────
+
+    /** The key of §5b's generic notice, posted 20 s after a wake that produced nothing. */
+    const val WAKE_GENERIC_KEY = "wake-generic"
+
+    fun wakeKey(storedId: String): String = "wake:$storedId"
+
+    /**
+     * N14.2: the wake digest found a new reply in [storedId] — the same words as any reply, one notification per chat,
+     * replaced by the next wake for that chat. Nothing of the chat is handed in, so nothing of it can show.
+     */
+    fun wakeMessage(storedId: String): NotifRequest = replyRequest(wakeKey(storedId), storedId = storedId)
+
+    /** §5b's generic notice when a wake produced nothing: A9's own words, as on the lock screen of every notice. */
+    fun wakeGeneric(): NotifRequest = NotifRequest(WAKE_GENERIC_KEY, NotifChannel.MESSAGES, PUBLIC_TITLE, PUBLIC_TEXT)
+
+    // ── keys ───────────────────────────────────────────────────────────
 
     fun messageKey(sessionId: String, seq: Long): String = "msg:$sessionId:$seq"
 
     fun srqKey(srqId: String): String = "srq:$srqId"
 
     fun notificationId(key: String): Int = key.hashCode()
-
-    /** Markdown out, one line, ~60 characters: what a chat app shows under the sender's name. */
-    fun stripMarkdown(text: String): String = text
-        .replace(Regex("```[\\s\\S]*?```")) { it.value.removePrefix("```").removeSuffix("```").substringAfter('\n', "") }
-        .replace(Regex("!?\\[([^\\]]*)]\\([^)]*\\)"), "$1")   // links / images -> their text
-        .replace(Regex("(?m)^\\s{0,3}(#{1,6}|>|[-*+]|\\d+\\.)\\s+"), "")  // headings, quotes, list markers
-        .replace(Regex("[*_~`]+"), "")                                // emphasis, strike, code ticks
-
-    fun previewOf(text: String): String {
-        val single = stripMarkdown(text).replace(Regex("\\s+"), " ").trim()
-        return if (single.length <= PREVIEW_MAX) single else single.take(PREVIEW_MAX - 1) + "…"
-    }
 }

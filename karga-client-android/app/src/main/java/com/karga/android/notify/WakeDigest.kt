@@ -12,8 +12,6 @@ import kotlinx.coroutines.runBlocking
  */
 data class WakeSessionNews(
     val storedId: String,
-    /** N14.3: the row's title → its preview → "Karga" — what the notification shows. */
-    val displayTitle: String,
     /** How many rows the transcript grew by (never seen ⇒ all of them). */
     val newMessages: Long,
     val knownBefore: Boolean,
@@ -37,7 +35,7 @@ data class WakeDigestResult(val news: List<WakeSessionNews>, val skipped: List<W
  *    opened yet — the R4f live finding: a session titled "Push test 5" got the
  *    generic notice because nothing knew the session existed).
  *  - a KNOWN session is news when its `message_count` grew; the delta is
- *    informational (the notification previews the latest assistant reply).
+ *    informational (the wake fetches the tail to see whether there is a reply).
  *  - the very FIRST wake (no marks at all) adopts the baseline silently —
  *    a fresh install must not burst notifications for every old chat.
  *  - a zero-message session is never news.
@@ -87,7 +85,6 @@ object WakeDigest {
             }
             news += WakeSessionNews(
                 storedId = row.id,
-                displayTitle = row.title.ifBlank { row.preview }.ifBlank { NotificationPolicy.AGENT_NAME },
                 newMessages = if (known == null) row.messageCount else row.messageCount - known,
                 knownBefore = known != null,
                 startedAt = row.startedAt,
@@ -106,9 +103,8 @@ object WakeDigest {
         skipped.any { it.storedId == cronStoredId || it.storedId in cronTitleIds }
 
     /**
-     * N14.3: the notification text — the LATEST non-blank assistant row of the
-     * fetched tail. Null = skip the chat (push-log says why): never a literal
-     * placeholder like "Message".
+     * N14.3: whether the fetched tail has a reply to announce — its LATEST non-blank assistant row. Null = skip the
+     * chat (push-log says why): never a literal placeholder like "Message". The text itself is never shown.
      */
     fun replyOf(messages: List<TranscriptMessage>): String? =
         messages.asReversed().firstNotNullOfOrNull { row ->
