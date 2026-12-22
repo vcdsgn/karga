@@ -101,6 +101,9 @@ Karga is intended to be open source and independently installable. Users keep co
 | K78 | No personal network data in the public tree (V, 2026-12-03: a test carried the real Tailscale address of the maintainer's machine, copied from a live reply). Examples use `192.0.2.x` or `100.64.0.x`, `example.ts.net` and `/home/user`. `tools/check_private.py` fails on any other Tailscale address, tailnet name or home folder in a tracked file, and runs in CI with the other gates; with `--terms <file>` it also looks for the maintainer's own terms, kept in a file outside the repository and never written here. |
 | K79 | A server may offer a paired phone more than one bot (karga-dev #14; V, 2026-12-13; revised 2026-12-14 by K80). The default bot (K68) is always reachable. Until K80 every other bot was opt-in: `bots` in `karga.toml` named each, as Hermes profiles, and an install that named none, which is what `karga setup` writes, offered the default bot alone, exactly as before. A named bot was offered as soon as it was named, and shown as not served until the gateway had answered. Which bots Hermes lists, and which its gateway serves, is Hermes' own word, read from the gateway's descriptor the way `karga setup` reads it, when the server starts and every 30 seconds after; Karga probes nothing (K20). A bot the gateway does not serve is "not running" to the phone (DESIGN.md §3, F41): its frames still reach Hermes, which refuses them itself, so the phone always has Hermes' answer and never a verdict of Karga's that went stale. A bot Hermes no longer lists has left the server: it leaves `GET /health` and the wake watcher, and its frames are refused. No frame is rewritten. One that names a bot of the server goes to Hermes as it came, one that names no profile goes to the default bot, and one that names any other profile is refused with Hermes' own `profile_mismatch`. Refusing was chosen over redirecting to the default bot, which would hide from the phone which bot answered (V, 2026-12-13). Consequence, accepted with it: a phone that sends `default` on every frame (paired before the server named its profile, K68) is refused on a server whose default bot is another profile; such a server names `default` among its bots, and those phones need no re-pair. `GET /health` keeps `profile`, the default bot, and adds `profiles`: every bot with whether the gateway serves it, the default bot first. The answer to a `profiles.list` reaches the phone with the server's bots only and without their home paths. The one model the server answers itself is the default bot's; a question that names another bot is Hermes'. The wake watcher holds each bot's Bot Chat over a socket of its own. A change to `bots` in the config took effect at a restart, like every key but the devices. The setup wizard has no bots screen: until K80 a server's other bots were lines in its config. On the phone, choosing a bot is karga-dev #15. |
 | K80 | Every Hermes profile of the machine is a bot a paired phone can reach, listed automatically: D1 as karga-dev #9 states it, V's decision A of 2026-12-14 (karga-dev #20). This revises K79. The default bot (K68) comes first, and every other profile follows as the machine's gateway lists it; nothing in the config names a bot, and `karga setup` writes no `bots` line (one written by hand under K79 still loads and changes nothing). V saw it on 2026-12-14: the rail of a server whose machine has several profiles listed `default` alone, because K79 made the others opt-in by a line whose only mention was a comment in the config, a route nobody finds; D1 had been the decision on record since 2026-12-10. What K79 keeps: which profiles Hermes lists, and which its gateway serves, is Hermes' own word, read when the server starts and every 30 seconds after, and Karga probes nothing (K20); a bot the gateway does not serve is "not running" to the phone (DESIGN.md §3, F41), its frames still reaching Hermes, which refuses them itself, so the phone always has Hermes' answer and never a verdict of Karga's that went stale; a bot Hermes no longer lists has left the server, and its frames are refused; no frame is rewritten (one that names a bot of the server goes to Hermes as it came, one that names no profile goes to the default bot, and one that names any other profile is refused with Hermes' own `profile_mismatch`); `GET /health` keeps `profile`, the default bot, and `profiles`: every bot with whether the gateway serves it, the default bot first; a `profiles.list` answer reaches the phone with the server's bots only and without their home paths; the one model the server answers itself is the default bot's, and a question that names another bot is Hermes'; the wake watcher holds each bot's Bot Chat over a socket of its own. Before the gateway has answered for the first time only the default bot is offered, since the others are known by its answer alone. A phone that sends `default` on every frame (paired before K68) now reaches a bot on every server: the gateway always lists `default`, so where the default bot is another profile, `default` is a bot of its own and those frames are forwarded. Nothing is new in `karga setup` or on the phone: a server offers the profiles, and the phone lists what it offers. |
+| K82 | The phone keeps recent chats (V, 2026-12-22): the newest page of the chats last opened, per server and bot, in the app's private storage, so that a chat is on screen at once and can be read offline. Bounded in number and size, never backed up, and removed with the chat, its bot and the pairing. The server stays the truth: what was kept is replaced by what it answers. The privacy page (K71) says so from the release that ships it. Not built yet: BL-32. |
+| K83 | The drawer's Tasks row is hidden until background work (Flow 15) is built (V, 2026-12-22). The drawer frames keep it; a build without it is no deviation until then. Not done yet: BL-24. |
+| K84 | A paired phone can neither restart Hermes' gateway nor update Hermes (V, 2026-12-22): karga-core no longer serves `POST /api/gateway/restart`, `POST /api/hermes/update`, the update check and the status of the two actions. No screen used them. Reading Hermes' memory status (`GET /api/memory`) stays. Not done yet: BL-48. |
 
 Further Android design decisions:
 - **Pairing input:** paste of the same `karga-pair://` payload as the QR, followed by the same confirmation.
@@ -157,7 +160,7 @@ Written 2026-12-22 from a read of the whole repository at `a2ff4516`, the open i
 | Notices | `A/notify/`, `A/ClientRuntime.kt`, `A/MainActivity.kt` | BL-13, BL-14, BL-15, BL-35, BL-33 |
 | Screens | `A/ui/chat/KargaChatScreen.kt`, `KargaChatStage.kt`, `KargaChatsHost.kt` | BL-20 to BL-27, then BL-36, BL-37, BL-46 |
 | Mac | `karga-client-macos/` | BL-50, BL-51, BL-52 |
-| Any | tools, CI, single files | BL-17, BL-30, BL-34, BL-38, BL-39, BL-41 to BL-45, BL-47 |
+| Any | tools, CI, single files | BL-17, BL-30, BL-34, BL-38, BL-39, BL-41 to BL-45, BL-47, BL-48 |
 
 **Release gates.** The app is ready for people other than V when stages 1 and 2 are done, BL-30's numbers are recorded and BL-42's scenarios pass on a device. Stage 3 and 4 items that are left then are known and listed, not discovered by users.
 
@@ -467,7 +470,7 @@ Lane: screens · Size M · Priority 1 · F17 · *Read*
 
 **Change**
 1. Opening another chat while a reply runs is allowed: the reply goes on in its chat, as a switch of bots already does (F38), and its row carries the Working mark.
-2. Hide the Tasks row until Flow 15 is built (decision V6).
+2. Hide the Tasks row until Flow 15 is built (K83).
 3. The chat on screen is the port's `openStoredChat`, one source for the highlight, for deletion and for the mark.
 4. Deleting the open chat also ends its follower in the port (`openChat`, `openRuntime`), not only the record.
 
@@ -538,11 +541,11 @@ Lane: chat core · Size L · Priority 2 · Needs BL-09, BL-10, BL-30 · *Read*
 **Done.** BL-30's numbers for 5,000 rows are close to those for 50.
 
 #### BL-32 The last chat is readable at once, and offline
-Lane: chat core · Size L · Priority 2 · Needs decision V1, BL-31
+Lane: chat core · Size L · Priority 2 · K82 · Needs BL-31
 
 **Why.** Nothing of a transcript is kept on the phone, so a start without a connection shows nothing at all, and every start waits for the network.
 
-**Change.** Keep the newest page of the chats last opened, per server and bot, in the app's private storage, with a bound on number and size. Draw it first, marked as not yet refreshed, then replace it by row id. Remove it with the chat, the bot and the pairing. `HistoryCleanup` must not delete it. The privacy page changes with it (K71).
+**Change.** Keep the newest page of the chats last opened, per server and bot, in the app's private storage (K82), with a bound on number and size that this item proposes from BL-30's numbers, and outside Android's backup. Draw it first, marked as not yet refreshed, then replace it by row id. Remove it with the chat, the bot and the pairing. `HistoryCleanup` must not delete it. The privacy page changes with the release that ships it (K71): draft the sentence here for V.
 
 **Done.** In flight mode, a cold start shows the last chat, read-only, with the connection line.
 
@@ -677,7 +680,7 @@ Lane: any, after BL-33 · Size M · Priority 3 · New · *Read*
 
 **Why.** Files with no caller outside tests make the app look more finished than it is, and mislead whoever reads it. By a name search: `domain/ToolRunSummary`, `SubAgentFold`, `ChoicePicker`, `BusyAck`, `DayDivider`, `UsageFooter`, `AgentStatus`, `StreamParseCache`, `MessagePartsRender`, `net/SessionRecovery`, `net/PairingQr`, `notify/inbox/`. The banner, unread count and visible-chat state of `CronChannel` have no reader either. Comments still speak of "the ViewModel".
 
-**Change.** Confirm each with the compiler, then remove it with its tests in one commit per group. Keep `KargaBackground` (Flow 15) until decision V6.
+**Change.** Confirm each with the compiler, then remove it with its tests in one commit per group. Keep `KargaBackground` (Flow 15), which will be built later (K83).
 
 **Done.** The suite passes, and the commit lists what went.
 
@@ -710,6 +713,20 @@ Lane: release · Size S · Priority 1 · New
 
 **Done.** One release made by the list.
 
+#### BL-48 A paired phone cannot restart or update Hermes
+Lane: any server, then notices · Size S · Priority 1 · K84 · *Read*
+
+**Why.** karga-core passes the restart of Hermes' gateway and Hermes' update on for any paired phone, though no screen asks for them and `/restart` and `/update` are never sent (K55). The gateway carries Telegram (hard rule 2).
+
+**Change**
+1. In `C/api.rs`, `allowed` keeps `GET /api/memory` only; the four other routes leave the router in `C/proxy.rs`, with the query keys and the menu-cache reset that existed for them.
+2. App: remove `start` and `status` from `HermesActionsHttp`, and `HermesActionsApi`, `HermesAction` and `ClientRuntime.hermesActions` with them. `readMemory` stays.
+3. Typing `/restart` or `/update` in the composer still gets the sentence it gets today.
+
+**Tests.** `api_passthrough`: a signed request to each removed route gets 404 and nothing reaches the dashboard; the memory status still answers. `SlashCommandsTest` for the two commands.
+
+**Done.** The gates pass, and a signed `POST` to both routes on the test identity (K67) is refused. Never try them on the daily server.
+
 ### Stage 5: the Mac client
 
 The Mac client chats, approves and answers one question. It has no new-chat button, no markdown, no secrets, no question sets, no notifications and no way to unpair.
@@ -737,14 +754,13 @@ Lane: Mac · Size L · Priority 3 · Needs BL-50, and BL-51 for the parts that n
 
 ### Decisions these items need from V
 
+V1, V5 and V6 were answered on 2026-12-22: K82, K84 and K83.
+
 | # | Question | Recommended | Items |
 | --- | --- | --- | --- |
-| V1 | May the phone keep the newest page of recent chats in its private storage? It changes the privacy page (K71). | Yes, bounded, removed with the pairing | BL-32 |
 | V2 | Lines for: a chat that is gone, one that could not be opened, a list that could not be read, a message waiting for the connection. | Drafts come with each item | BL-07, BL-10, BL-11, BL-25 |
 | V3 | Does the 1.4 s splash (K47) stay when the chat is ready sooner? | Keep the identity, end it when the chat is ready | BL-38 |
 | V4 | May a wake that finds nothing new still post "New activity — open Karga"? | No; only when the check itself failed | BL-15 |
-| V5 | `POST /api/gateway/restart` and `/api/hermes/update` are open to every paired phone, and no screen uses them. Remove them? | Yes (hard rule 2) | a server item of its own |
-| V6 | Tasks (Flow 15): hide the row, or build it? | Hide it until the flow is built | BL-24, BL-44 |
 | V7 | The Mac's code cites a decision K81 (approvals go through `approval.respond`) that this file does not have. | Write it down as K81 | none |
 | V8 | May the app offer "Copy diagnostics": the last connection, push and media lines, no content, on a tap? | Yes; it replaces asking users for `adb logcat` | a new item |
 
