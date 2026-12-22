@@ -832,8 +832,7 @@ pub struct AppState {
     pub pairing: crate::pairing::PairingSessions,
     /// Where the daemon reads/writes pairing state + admits devices.
     pub config_file: std::path::PathBuf,
-    /// Telegram command-menu cache (C1 `/v1/commands/menu`); dropped after
-    /// a successful `/update` passthrough.
+    /// Telegram command-menu cache (C1 `/v1/commands/menu`); kept for its TTL alone.
     pub menu: crate::api::MenuCache,
     /// Session-scoped media claims (M1) — `media_id` → bound claim.
     pub media: crate::media::MediaClaims,
@@ -1015,18 +1014,9 @@ pub fn router_with_push(
         .route("/challenge", get(challenge))
         .route("/ws", get(ws_upgrade))
         .route("/v1/pair", axum::routing::post(pair_join_v1))
-        // Desktop command-center actions (update/restart): exact allowlist, see api.rs.
-        .route("/api/hermes/update/check", get(crate::api::handler))
-        .route(
-            "/api/hermes/update",
-            axum::routing::post(crate::api::handler),
-        )
-        .route(
-            "/api/gateway/restart",
-            axum::routing::post(crate::api::handler),
-        )
-        .route("/api/actions/:name/status", get(crate::api::handler))
-        // Memory status for the Memory tab (read only: GET only, see api.rs `allowed`)
+        // Hermes' memory status for the Memory tab: the one REST route passed to the dashboard, read only
+        // (K84; `api::allowed`). The command center's update and restart are not routes of karga-core:
+        // a plain 404, and nothing reaches the dashboard.
         .route("/api/memory", get(crate::api::handler))
         // Dictation (K50): signed devices get the speech base URL and their token here,
         // then send audio to karga-core, which forwards it to the configured provider.

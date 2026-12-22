@@ -103,7 +103,7 @@ Karga is intended to be open source and independently installable. Users keep co
 | K80 | Every Hermes profile of the machine is a bot a paired phone can reach, listed automatically: D1 as karga-dev #9 states it, V's decision A of 2026-12-14 (karga-dev #20). This revises K79. The default bot (K68) comes first, and every other profile follows as the machine's gateway lists it; nothing in the config names a bot, and `karga setup` writes no `bots` line (one written by hand under K79 still loads and changes nothing). V saw it on 2026-12-14: the rail of a server whose machine has several profiles listed `default` alone, because K79 made the others opt-in by a line whose only mention was a comment in the config, a route nobody finds; D1 had been the decision on record since 2026-12-10. What K79 keeps: which profiles Hermes lists, and which its gateway serves, is Hermes' own word, read when the server starts and every 30 seconds after, and Karga probes nothing (K20); a bot the gateway does not serve is "not running" to the phone (DESIGN.md §3, F41), its frames still reaching Hermes, which refuses them itself, so the phone always has Hermes' answer and never a verdict of Karga's that went stale; a bot Hermes no longer lists has left the server, and its frames are refused; no frame is rewritten (one that names a bot of the server goes to Hermes as it came, one that names no profile goes to the default bot, and one that names any other profile is refused with Hermes' own `profile_mismatch`); `GET /health` keeps `profile`, the default bot, and `profiles`: every bot with whether the gateway serves it, the default bot first; a `profiles.list` answer reaches the phone with the server's bots only and without their home paths; the one model the server answers itself is the default bot's, and a question that names another bot is Hermes'; the wake watcher holds each bot's Bot Chat over a socket of its own. Before the gateway has answered for the first time only the default bot is offered, since the others are known by its answer alone. A phone that sends `default` on every frame (paired before K68) now reaches a bot on every server: the gateway always lists `default`, so where the default bot is another profile, `default` is a bot of its own and those frames are forwarded. Nothing is new in `karga setup` or on the phone: a server offers the profiles, and the phone lists what it offers. |
 | K82 | The phone keeps recent chats (V, 2026-12-22): the newest page of the chats last opened, per server and bot, in the app's private storage, so that a chat is on screen at once and can be read offline. Bounded in number and size, never backed up, and removed with the chat, its bot and the pairing. The server stays the truth: what was kept is replaced by what it answers. The privacy page (K71) says so from the release that ships it. Not built yet: BL-32. |
 | K83 | The drawer's Tasks row is hidden until background work (Flow 15) is built (V, 2026-12-22). The drawer frames keep it; a build without it is no deviation until then. Not done yet: BL-24. |
-| K84 | A paired phone can neither restart Hermes' gateway nor update Hermes (V, 2026-12-22): karga-core no longer serves `POST /api/gateway/restart`, `POST /api/hermes/update`, the update check and the status of the two actions. No screen used them. Reading Hermes' memory status (`GET /api/memory`) stays. Not done yet: BL-48. |
+| K84 | A paired phone can neither restart Hermes' gateway nor update Hermes (V, 2026-12-22): karga-core no longer serves `POST /api/gateway/restart`, `POST /api/hermes/update`, the update check and the status of the two actions. No screen used them. Reading Hermes' memory status (`GET /api/memory`) stays. The server refuses them; the app's unused calls go with BL-48. |
 
 Further Android design decisions:
 - **Pairing input:** paste of the same `karga-pair://` payload as the QR, followed by the same confirmation.
@@ -694,18 +694,17 @@ Lane: release · Size S · Priority 1 · New
 **Done.** One release made by the list.
 
 #### BL-48 A paired phone cannot restart or update Hermes
-Lane: any server, then notices · Size S · Priority 1 · K84 · *Read*
+Lane: notices · Size S · Priority 1 · K84 · *Read* · The server half is built
 
-**Why.** karga-core passes the restart of Hermes' gateway and Hermes' update on for any paired phone, though no screen asks for them and `/restart` and `/update` are never sent (K55). The gateway carries Telegram (hard rule 2).
+karga-core serves none of the routes any more: `GET /api/memory` is the one it passes on.
 
 **Change**
-1. In `C/api.rs`, `allowed` keeps `GET /api/memory` only; the four other routes leave the router in `C/proxy.rs`, with the query keys and the menu-cache reset that existed for them.
-2. App: remove `start` and `status` from `HermesActionsHttp`, and `HermesActionsApi`, `HermesAction` and `ClientRuntime.hermesActions` with them. `readMemory` stays.
-3. Typing `/restart` or `/update` in the composer still gets the sentence it gets today.
+1. App: remove `start` and `status` from `HermesActionsHttp`, and `HermesActionsApi`, `HermesAction` and `ClientRuntime.hermesActions` with them. `readMemory` stays.
+2. Typing `/restart` or `/update` in the composer still gets the sentence it gets today.
 
-**Tests.** `api_passthrough`: a signed request to each removed route gets 404 and nothing reaches the dashboard; the memory status still answers. `SlashCommandsTest` for the two commands.
+**Tests.** `SlashCommandsTest` for the two commands.
 
-**Done.** The gates pass, and a signed `POST` to both routes on the test identity (K67) is refused. Never try them on the daily server.
+**Done.** The gates pass.
 
 #### BL-53 `karga run` starts the server it was built with
 Lane: any · Size S · Priority 2 · K67 · *Proven*

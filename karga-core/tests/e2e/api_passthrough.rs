@@ -1,6 +1,10 @@
-//! Desktop-parity REST passthrough (update/restart) against a mock upstream.
-//! The mock records every request it sees, so tests prove both what reached
-//! the dashboard (method, path, token header) and what must NOT have.
+//! The signed REST passthrough (`GET /api/memory` alone) against a mock
+//! dashboard. The mock records every request it sees, so tests prove both
+//! what reached the dashboard (method, path, token header) and what must
+//! NOT have: the command center's update check, Hermes' update, the
+//! restart of the gateway and the status of the two actions are not routes
+//! of karga-core (K84), so a phone gets the router's plain 404 and the
+//! dashboard nothing, whatever headers the phone sent.
 
 use crate::common::*;
 use std::net::SocketAddr;
@@ -9,6 +13,22 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
 type Seen = Arc<Mutex<Vec<(String, String)>>>; // (request line, raw head)
+
+/// The dashboard's memory status, in the shape Hermes' `GET /api/memory`
+/// answers: the active provider, the providers and the built-in file sizes.
+const MEMORY_BODY: &str =
+    r#"{"active":"hindsight","providers":[],"builtin_files":{"memory":0,"user":0}}"#;
+
+/// The routes a paired phone could once reach, each with the method and the
+/// query it had. None is a route of karga-core any more (K84): the gateway
+/// carries Telegram, and no screen asked for them.
+const REMOVED: &[(&str, &str)] = &[
+    ("GET", "/api/hermes/update/check?force=true"),
+    ("POST", "/api/hermes/update"),
+    ("POST", "/api/gateway/restart"),
+    ("GET", "/api/actions/hermes-update/status?lines=50"),
+    ("GET", "/api/actions/gateway-restart/status"),
+];
 
 async fn mock_dashboard() -> (u16, Seen) {
     let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -27,8 +47,8 @@ async fn mock_dashboard() -> (u16, Seen) {
                 let head = String::from_utf8_lossy(&buf[..n]).to_string();
                 let line = head.lines().next().unwrap_or("").to_string();
                 seen.lock().unwrap().push((line.clone(), head));
-                let body = if line.contains("/update/check") {
-                    r#"{"behind":3,"update_available":true,"can_apply":true}"#
+                let body = if line.contains("/api/memory") {
+                    MEMORY_BODY
                 } else {
                     r#"{"ok":true,"name":"mock"}"#
                 };
@@ -78,8 +98,34 @@ async fn signed(
     call(addr, method, path, &h).await
 }
 
+/// The request lines the dashboard recorded, in order.
+fn lines(seen: &Seen) -> Vec<String> {
+    seen.lock().unwrap().iter().map(|(l, _)| l.clone()).collect()
+}
+
 #[tokio::test]
-async fn signed_device_reaches_allowlisted_endpoints_with_server_side_token() {
+async fn removed_routes_are_404_and_never_reach_the_dashboard() {
+    let (port, seen) = mock_dashboard().await;
+    let sk = test_key(1);
+    let sc = spawn_sidecar(port, 30, &[&sk]).await;
+
+    for (m, p) in REMOVED {
+        // Signed by a paired phone, with the method and the query it had.
+        let (st, _) = signed(sc.addr, &sk, m, p).await;
+        assert_eq!(st, 404, "signed {m} {p}");
+        // Unsigned, the same: not a route, so not 401 either.
+        let (st, _) = call(sc.addr, m, p, "").await;
+        assert_eq!(st, 404, "unsigned {m} {p}");
+    }
+    let got = lines(&seen);
+    assert!(
+        got.is_empty(),
+        "nothing of the removed routes reached the dashboard: {got:?}"
+    );
+}
+
+#[tokio::test]
+async fn signed_device_reads_the_memory_status_with_the_server_side_token() {
     let (port, seen) = mock_dashboard().await;
     let sk = test_key(1);
     let sc = spawn_sidecar(port, 30, &[&sk]).await;
@@ -88,37 +134,28 @@ async fn signed_device_reaches_allowlisted_endpoints_with_server_side_token() {
         sc.addr,
         &sk,
         "GET",
-        "/api/hermes/update/check?force=true&profile=evil",
+        "/api/memory?force=true&profile=evil&lines=50",
     )
     .await;
     assert_eq!(st, 200);
-    assert!(body.contains("\"update_available\":true"), "{body}");
-    let (st, _) = signed(sc.addr, &sk, "POST", "/api/hermes/update").await;
-    assert_eq!(st, 200);
-    let (st, _) = signed(sc.addr, &sk, "POST", "/api/gateway/restart").await;
-    assert_eq!(st, 200);
-    let (st, _) = signed(
-        sc.addr,
-        &sk,
-        "GET",
-        "/api/actions/hermes-update/status?lines=50",
-    )
-    .await;
-    assert_eq!(st, 200);
+    assert_eq!(body, MEMORY_BODY, "the dashboard's answer, as it came");
 
-    let seen = seen.lock().unwrap();
-    let lines: Vec<&str> = seen.iter().map(|(l, _)| l.as_str()).collect();
+    // Memory is read only: no deeper path and no write verb is a route.
+    for (m, p) in [
+        ("PUT", "/api/memory/provider"),
+        ("POST", "/api/memory/reset"),
+        ("GET", "/api/memory/providers/hindsight/config"),
+    ] {
+        let (st, _) = signed(sc.addr, &sk, m, p).await;
+        assert_eq!(st, 404, "{m} {p}");
+    }
+
     assert_eq!(
-        lines[0], "GET /api/hermes/update/check?force=true HTTP/1.0",
-        "unknown query keys dropped"
+        lines(&seen),
+        vec!["GET /api/memory HTTP/1.0".to_string()],
+        "the one read, and no query key forwarded"
     );
-    assert_eq!(lines[1], "POST /api/hermes/update HTTP/1.0");
-    assert_eq!(lines[2], "POST /api/gateway/restart HTTP/1.0");
-    assert_eq!(
-        lines[3],
-        "GET /api/actions/hermes-update/status?lines=50 HTTP/1.0"
-    );
-    for (_, head) in seen.iter() {
+    for (_, head) in seen.lock().unwrap().iter() {
         assert!(
             head.contains(&format!("X-Hermes-Session-Token: {TOKEN}")),
             "token injected upstream"
@@ -131,23 +168,23 @@ async fn signed_device_reaches_allowlisted_endpoints_with_server_side_token() {
 }
 
 #[tokio::test]
-async fn unsigned_and_unpaired_requests_never_reach_upstream() {
+async fn unsigned_and_unpaired_memory_requests_never_reach_upstream() {
     let (port, seen) = mock_dashboard().await;
     let sk = test_key(1);
     let outsider = test_key(9);
     let sc = spawn_sidecar(port, 30, &[&sk]).await;
 
-    let (st, _) = call(sc.addr, "POST", "/api/gateway/restart", "").await;
+    let (st, _) = call(sc.addr, "GET", "/api/memory", "").await;
     assert_eq!(st, 401, "unsigned");
     let (st, _) = call(
         sc.addr,
-        "POST",
-        "/api/hermes/update",
+        "GET",
+        "/api/memory",
         "x-karga-device: a\r\nx-karga-nonce: b\r\nx-karga-sig: c\r\n",
     )
     .await;
     assert_eq!(st, 401, "garbage headers");
-    let (st, _) = signed(sc.addr, &outsider, "POST", "/api/hermes/update").await;
+    let (st, _) = signed(sc.addr, &outsider, "GET", "/api/memory").await;
     assert_eq!(st, 401, "unpaired device");
 
     // A nonce is single-use: replaying a valid signature fails.
@@ -159,18 +196,18 @@ async fn unsigned_and_unpaired_requests_never_reach_upstream() {
         sign_nonce(&sk, &nonce)
     );
     assert_eq!(
-        call(sc.addr, "GET", "/api/hermes/update/check", &h).await.0,
+        call(sc.addr, "GET", "/api/memory", &h).await.0,
         200
     );
     assert_eq!(
-        call(sc.addr, "GET", "/api/hermes/update/check", &h).await.0,
+        call(sc.addr, "GET", "/api/memory", &h).await.0,
         401,
         "replay"
     );
 
     assert_eq!(
-        seen.lock().unwrap().len(),
-        1,
+        lines(&seen),
+        vec!["GET /api/memory HTTP/1.0".to_string()],
         "only the one valid call reached upstream"
     );
 }
@@ -192,10 +229,10 @@ async fn non_allowlisted_paths_and_methods_are_rejected() {
         ("GET", "/api/gateway/restart"),
     ] {
         let (st, _) = signed(sc.addr, &sk, m, p).await;
-        assert!(st == 404 || st == 405, "{m} {p} → {st}");
+        assert_eq!(st, 404, "{m} {p}");
     }
     assert!(
-        seen.lock().unwrap().is_empty(),
+        lines(&seen).is_empty(),
         "nothing non-allowlisted reached upstream"
     );
 }

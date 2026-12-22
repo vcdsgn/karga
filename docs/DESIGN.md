@@ -143,7 +143,7 @@ karga-client-android ──(tailnet, Ed25519-signed)──▶ karga-core :8904 �
 ```
 
 - **Hermes is the agent backend.** Karga reuses Hermes Desktop/serve protocols, methods and strings (upstream contract: `apps/shared/src/gateway-contract.openrpc.json` in the Hermes repo). Karga never adds a parallel agent API and never edits Hermes.
-- **karga-core** (`karga-core/`): pairing, device auth, a WebSocket proxy to the gateway that admits frames for the server's bots only (K68, K80), signed REST passthrough, media, notification modes, and the `karga` setup TUI. Config lives in `~/.config/karga/` (mode 600).
+- **karga-core** (`karga-core/`): pairing, device auth, a WebSocket proxy to the gateway that admits frames for the server's bots only (K68, K80), a signed REST passthrough of Hermes' memory status alone (`GET /api/memory`, read only; K84), media, notification modes, and the `karga` setup TUI. Config lives in `~/.config/karga/` (mode 600).
 - **karga-whisper** (`karga-whisper/`): `POST /v1/audio/transcriptions` (OpenAI-compatible, 16 kHz mono PCM16 WAV, bearer token), `POST /v1/stt` (streaming NDJSON partial/final), `GET /health`. Binds loopback; only karga-core talks to it.
 
 ## 6. Wire contracts
@@ -197,6 +197,8 @@ The executable specification is the fixture set in `testdata/contracts/` (regene
   - **api:** core collects the take (15 min cap), sends one WAV to `<url>/audio/transcriptions`, and answers one `final` (or `error`) line.
 - `GET /dictation/health`: local asks karga-whisper; api answers from configuration and sends nothing (K24).
 - Config: `[dictation]` in `karga.toml` (`provider`, `url`, `model`, `key_file`, `secret_file`); keys live only in their mode-600 files. A broken section turns dictation off and never stops chat.
+
+**Hermes memory status (K84):** `GET /api/memory` (signed like the chat handshake) is the one REST route karga-core passes to Hermes' dashboard, with the server's session token and no query: the active provider, the providers and the built-in file sizes, read only. The command center's update check, Hermes' update, the restart of the gateway and the status of those two actions are not routes of karga-core: a plain 404, whatever the headers, and nothing reaches the dashboard. The gateway carries Telegram, and no screen asked for them.
 
 **Legacy:** `vexline-hs1`, `X-Vexline-*` and `vexline-pair://` belong to the old app and are never accepted by a Karga client or server.
 

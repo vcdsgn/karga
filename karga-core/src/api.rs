@@ -1,12 +1,21 @@
-//! Device-authenticated passthrough for the Hermes dashboard's own
-//! command-center REST actions — the exact endpoints the Hermes Desktop app
-//! calls for update / restart (`hermes_cli/web_routers/actions.py`).
+//! Device-authenticated passthrough of one Hermes dashboard REST route:
+//! `GET /api/memory`, the memory status the Hermes Desktop app's Memory tab
+//! reads (`hermes_cli/web_routers/ops.py`): the active provider, the
+//! providers and the built-in file sizes. Read only.
 //!
-//! Not a generic proxy: only the routes in [`ALLOWED`] exist, each pinned to
-//! one method. Auth is the `/ws` handshake (`x-karga-device|nonce|sig`,
-//! single-use nonce from `/challenge`); the dashboard token is attached
-//! server-side as `X-Hermes-Session-Token` and never reaches the client.
-//! Upstream is loopback HTTP, spoken as HTTP/1.0 (no chunking, close-delimited).
+//! Not a generic proxy: only the pair in [`allowed`] exists, pinned to its
+//! method, and no query is forwarded. Auth is the `/ws` handshake
+//! (`x-karga-device|nonce|sig`, single-use nonce from `/challenge`); the
+//! dashboard token is attached server-side as `X-Hermes-Session-Token` and
+//! never reaches the client. Upstream is loopback HTTP, spoken as HTTP/1.0
+//! (no chunking, close-delimited).
+//!
+//! Nothing else passes (K84). The command center's update check, Hermes'
+//! update, the restart of the gateway and the status of those two actions
+//! (`hermes_cli/web_routers/actions.py`) are not routes of karga-core: the
+//! gateway carries Telegram, no phone screen asked for them, and a paired
+//! phone can neither restart the gateway nor update Hermes. They are the
+//! router's plain 404 and never reach the dashboard.
 
 use crate::proxy::AppState;
 use axum::body::Body;
@@ -95,39 +104,12 @@ print(json.dumps({"source": "telegram", "hidden": hidden,
                   "commands": [{"name": n, "description": d} for n, d in menu]}))
 "#;
 
-/// Query keys that may be forwarded, per route class. Everything else is dropped.
-const ALLOWED_QUERY: &[&str] = &["force", "lines"];
-
-/// Exact (method, path) pairs plus whether the last segment is a bounded name.
+/// Exact (method, path) pair that passes: the memory status, read only.
 fn allowed(method: &Method, path: &str) -> bool {
     match (method.as_str(), path) {
-        ("GET", "/api/hermes/update/check") => true,
-        ("POST", "/api/hermes/update") => true,
-        ("POST", "/api/gateway/restart") => true,
-        ("GET", "/api/actions/hermes-update/status") => true,
-        ("GET", "/api/actions/gateway-restart/status") => true,
-        // read-only memory status for the Memory tab: the active provider, the providers and the built-in file sizes
+        // the active provider, the providers and the built-in file sizes
         ("GET", "/api/memory") => true,
         _ => false,
-    }
-}
-
-/// Keep only allowlisted, value-sane query pairs (digits / true / false).
-fn clean_query(q: Option<&str>) -> String {
-    let kept: Vec<String> = q
-        .unwrap_or("")
-        .split('&')
-        .filter_map(|kv| {
-            let (k, v) = kv.split_once('=')?;
-            let ok_v =
-                !v.is_empty() && v.len() <= 8 && v.bytes().all(|b| b.is_ascii_alphanumeric());
-            (ALLOWED_QUERY.contains(&k) && ok_v).then(|| format!("{k}={v}"))
-        })
-        .collect();
-    if kept.is_empty() {
-        String::new()
-    } else {
-        format!("?{}", kept.join("&"))
     }
 }
 
@@ -249,8 +231,8 @@ pub async fn stt_config(
 /// `telegram_menu_commands` (same entries / order / descriptions the
 /// gateway registers with set_my_commands, honouring
 /// `platforms.telegram.extra.command_menu`). Built one-shot with the
-/// installed Hermes venv and cached for [MENU_TTL]; the cache is dropped
-/// after a successful `/api/hermes/update` passthrough. Same handshake
+/// installed Hermes venv and cached for [MENU_TTL]; the next request after
+/// that rebuilds it. Same handshake
 /// auth as the passthrough above. Build failure (upstream rename, missing
 /// venv) → 503 *after* auth; the client then falls back to the gateway's
 /// `commands.catalog` menu, so an upstream change can't take the menu down.
@@ -394,7 +376,9 @@ pub fn validate_menu_payload(stdout: &[u8]) -> Result<String, String> {
 
 /// TTL cache around the one-shot menu build (C1). One builder run at a
 /// time — the phone opens the menu rarely, simplicity beats single-flight
-/// cleverness; a miss just waits for the running build.
+/// cleverness; a miss just waits for the running build. Nothing drops the
+/// payload but its TTL: a Hermes update that lands while the server runs is
+/// on the menu within [MENU_TTL].
 #[derive(Default)]
 pub struct MenuCache(std::sync::Mutex<Option<(std::time::Instant, String)>>);
 
@@ -413,12 +397,6 @@ impl MenuCache {
         let fresh = fetch().await?;
         *self.0.lock().expect("menu cache lock") = Some((std::time::Instant::now(), fresh.clone()));
         Ok(fresh)
-    }
-
-    /// Drop the cached payload (e.g. `/update` landed: new commands/skills
-    /// may have changed the menu). The next request rebuilds.
-    pub fn invalidate(&self) {
-        self.0.lock().expect("menu cache lock").take();
     }
 }
 
@@ -709,16 +687,11 @@ pub async fn handler(
     let Some(authority) = upstream_authority(&state.cfg.upstream) else {
         return StatusCode::BAD_GATEWAY.into_response();
     };
-    let pq = format!("{}{}", uri.path(), clean_query(uri.query()));
     tracing::info!(path = uri.path(), method = %method, "api passthrough");
-    match forward(&authority, &state.cfg.dashboard_token, method.as_str(), &pq).await {
+    match forward(&authority, &state.cfg.dashboard_token, method.as_str(), uri.path())
+        .await
+    {
         Ok((status, ctype, body)) => {
-            // C1: a finished /update may add/rename commands and skills —
-            // the next menu request rebuilds from the updated checkout.
-            if method == Method::POST && uri.path() == "/api/hermes/update" && status < 400 {
-                state.menu.invalidate();
-                tracing::info!("update accepted; telegram menu cache dropped");
-            }
             Response::builder()
                 .status(StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY))
                 .header("content-type", ctype)
@@ -738,31 +711,21 @@ mod tests {
 
     #[test]
     fn allowlist_is_exact() {
-        assert!(allowed(&Method::GET, "/api/hermes/update/check"));
-        assert!(allowed(&Method::POST, "/api/hermes/update"));
-        assert!(allowed(&Method::POST, "/api/gateway/restart"));
-        assert!(allowed(&Method::GET, "/api/actions/hermes-update/status"));
-        assert!(!allowed(&Method::GET, "/api/hermes/update"));
-        assert!(!allowed(&Method::POST, "/api/hermes/update/check"));
-        assert!(!allowed(&Method::GET, "/api/config"));
-        assert!(!allowed(&Method::GET, "/api/actions/../config/status"));
-        assert!(!allowed(&Method::GET, "/api/actions/other/status"));
-        // memory is read only: no write, and no deeper paths
+        // the memory status, read only: the one route
         assert!(allowed(&Method::GET, "/api/memory"));
         assert!(!allowed(&Method::POST, "/api/memory"));
         assert!(!allowed(&Method::PUT, "/api/memory/provider"));
         assert!(!allowed(&Method::POST, "/api/memory/reset"));
         assert!(!allowed(&Method::GET, "/api/memory/providers/hindsight/config"));
-    }
-
-    #[test]
-    fn query_is_filtered() {
-        assert_eq!(
-            clean_query(Some("force=true&profile=x&lines=50")),
-            "?force=true&lines=50"
-        );
-        assert_eq!(clean_query(Some("force=a%0d%0a")), "");
-        assert_eq!(clean_query(None), "");
+        // the command center's update and restart are not routes (K84)
+        assert!(!allowed(&Method::GET, "/api/hermes/update/check"));
+        assert!(!allowed(&Method::POST, "/api/hermes/update"));
+        assert!(!allowed(&Method::POST, "/api/gateway/restart"));
+        assert!(!allowed(&Method::GET, "/api/actions/hermes-update/status"));
+        assert!(!allowed(&Method::GET, "/api/actions/gateway-restart/status"));
+        assert!(!allowed(&Method::GET, "/api/config"));
+        assert!(!allowed(&Method::GET, "/api/actions/../config/status"));
+        assert!(!allowed(&Method::GET, "/api/actions/other/status"));
     }
 
     #[test]
@@ -916,7 +879,7 @@ title:
     }
 
     #[tokio::test]
-    async fn menu_cache_serves_within_ttl_and_rebuilds_after_invalidate() {
+    async fn menu_cache_serves_within_ttl_and_rebuilds_after_it() {
         let cache = MenuCache::default();
         let builds = std::sync::atomic::AtomicUsize::new(0);
         let fetch = || {
@@ -928,23 +891,17 @@ title:
         assert_eq!(a, b, "same cached payload");
         assert_eq!(builds.load(std::sync::atomic::Ordering::SeqCst), 1);
 
-        // TTL expiry rebuilds.
+        // Past the TTL the entry is served no more, and a failed build must not
+        // poison the cache with an error or a stale entry: the next good build
+        // still runs, and replaces it.
         tokio::time::sleep(Duration::from_millis(5)).await;
-        let c = cache.get(Duration::from_millis(1), fetch).await.unwrap();
-        assert_eq!(c, "{\"build\":1}");
-
-        // /update invalidation rebuilds even within the TTL.
-        cache.invalidate();
-        let d = cache.get(Duration::from_secs(300), fetch).await.unwrap();
-        assert_eq!(d, "{\"build\":2}");
-        // A failed build must not poison the cache with an error / stale entry.
-        cache.invalidate();
         assert!(cache
-            .get(Duration::from_secs(300), || async { Err("boom".to_string()) })
+            .get(Duration::from_millis(1), || async { Err("boom".to_string()) })
             .await
             .is_err());
-        let e = cache.get(Duration::from_secs(300), fetch).await.unwrap();
-        assert_eq!(e, "{\"build\":3}");
+        let c = cache.get(Duration::from_millis(1), fetch).await.unwrap();
+        assert_eq!(c, "{\"build\":1}");
+        assert_eq!(builds.load(std::sync::atomic::Ordering::SeqCst), 2);
     }
 
     #[tokio::test]
