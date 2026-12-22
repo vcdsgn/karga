@@ -501,6 +501,31 @@ class CommandRunnerTest {
     }
 
     @Test
+    fun `a restart or an update, with an argument, in upper case or before the catalog has arrived, is refused and never run on Hermes`() = runTest {
+        // the catalog has not arrived, and Hermes cannot be asked for it either: the command is judged without one
+        val port = Port().apply { catalog = null }
+        val rig = rig(port)
+        val typed = listOf("/restart", "/update", "/restart now", "/UPDATE --check", "/RESTART")
+
+        for (command in typed) {
+            rig.chat.edit(command)
+            rig.runner.send(command)
+            advanceUntilIdle()
+            assertEquals(command, "", rig.chat.state.value.draft)
+        }
+
+        // runCommand is the port's one way to `slash.exec` and `command.dispatch`: nothing reached it
+        assertEquals(emptyList<String>(), port.runs)
+        assertTrue(port.sent.isEmpty())
+        assertEquals(
+            listOf("/restart", "/update", "/restart", "/update", "/restart").map { "$it is only available in the terminal interface." },
+            rig.notices,
+        )
+        assertEquals("judged before the catalog arrived", emptyList<KargaSlashCatalog>(), rig.learned)
+        assertNull(rig.known)
+    }
+
+    @Test
     fun `a catalog that has not arrived is read before the first command is judged`() = runTest {
         val catalog = KargaSlashCatalog(mapOf("reload" to CommandCatalogMeta(desktop = "terminal")), emptyMap())
         val port = Port().apply { this.catalog = catalog }

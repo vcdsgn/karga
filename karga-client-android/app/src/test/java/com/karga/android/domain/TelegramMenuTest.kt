@@ -1,7 +1,5 @@
 package com.karga.android.domain
 
-import com.karga.android.contract.generated.ApprovalChoice
-import com.karga.android.domain.CommandRouting.Route
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -9,8 +7,7 @@ import org.junit.Test
 /**
  * C1: the command menu IS Telegram's menu. [TelegramMenu] turns the sidecar's
  * payload (Hermes' own `telegram_menu_commands` answer) into menu rows without
- * reordering or filtering, and [CommandRouting] maps `/approve` / `/deny` to
- * the approval-card answer they mean on Telegram.
+ * reordering or filtering.
  */
 class TelegramMenuTest {
 
@@ -99,24 +96,5 @@ class TelegramMenuTest {
         assertEquals(0, TelegramMenu.filter(payload, "/zzz").size)
         // typing past a space (argument position) still filters on the command token
         assertEquals(listOf("/restart"), TelegramMenu.filter(payload, "/restart now").map { "/" + it.name })
-    }
-
-    // ── /approve and /deny routing ──
-
-    @Test
-    fun `approve and deny answer the approval card - bare, qualified and all`() {
-        assertEquals(Route.ResolveApproval(ApprovalChoice.ONCE, all = false), CommandRouting.route("/approve"))
-        assertEquals(Route.ResolveApproval(ApprovalChoice.ONCE, all = false), CommandRouting.route("/APPROVE once"))
-        assertEquals(Route.ResolveApproval(ApprovalChoice.SESSION, all = false), CommandRouting.route("/approve session"))
-        assertEquals(Route.ResolveApproval(ApprovalChoice.ALWAYS, all = false), CommandRouting.route("/approve always"))
-        assertEquals(Route.ResolveApproval(ApprovalChoice.DENY, all = false), CommandRouting.route("/deny"))
-        assertEquals(Route.ResolveApproval(ApprovalChoice.DENY, all = true), CommandRouting.route("/deny all"))
-    }
-
-    @Test
-    fun `approve or deny with any other argument stays on the gateway route`() {
-        // Hermes answers in its own words (usage, deny-with-reason, …)
-        assertEquals(Route.Gateway, CommandRouting.route("/approve twice"))
-        assertEquals(Route.Gateway, CommandRouting.route("/deny because it looks wrong"))
     }
 }

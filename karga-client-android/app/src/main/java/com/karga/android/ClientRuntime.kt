@@ -118,9 +118,8 @@ class ClientRuntime(
         log = { android.util.Log.d(TAG, it) },
     )
 
-    /** The sidecar's signed REST passthrough: /update, /restart, and the read-only memory status (Desktop command-center parity). */
-    private val hermesActionsHttp = com.karga.android.net.HermesActionsHttp(config = { activeConfig ?: ConnectionConfig() }, key = key)
-    val hermesActions: com.karga.android.domain.HermesActionsApi = hermesActionsHttp
+    /** The sidecar's signed REST passthrough: Hermes' memory status for the Memory tab, read only (K84). */
+    private val hermesMemoryHttp = com.karga.android.net.HermesMemoryHttp(config = { activeConfig ?: ConnectionConfig() }, key = key)
 
     /**
      * N11.5 (6.x): agent media — the delivery engine over the M1/M2 client
@@ -428,7 +427,7 @@ class ClientRuntime(
             port = com.karga.android.ui.karga.chat.GatewayChatPort(
                 clients = _clients,
                 sessions = com.karga.android.net.DataStoreSessionStore.fromContext(appContext),
-                readMemory = { hermesActionsHttp.readMemory() },
+                readMemory = { hermesMemoryHttp.readMemory() },
                 pins = com.karga.android.net.ChatPinsHttp(config = { activeConfig ?: ConnectionConfig() }, key = key),
                 scope = chat,
                 // BL-06: no large answer is parsed on the chat's thread
