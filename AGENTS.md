@@ -108,6 +108,7 @@ User-visible Android work needs device evidence: a screencap and a crash-free lo
 - Install with `adb -s <serial> install -r karga-client-android/app/build/outputs/apk/github/debug/app-github-debug.apk`, then report `lastUpdateTime` from `dumpsys package com.karga.android`. Do not uninstall the separate legacy app.
 - To try a work-in-progress build beside the installed Karga (K62), build with `-Pkarga.sideBySide=true`: `./gradlew -q assembleGithubDebug -Pkarga.sideBySide=true` gives `com.karga.android.dev`, named "Karga Dev". It installs next to the real app, launches with `am start -n com.karga.android.dev/com.karga.android.MainActivity` and pairs as a second device; it never replaces or touches `com.karga.android`.
 - On a Fold, take screencaps with a display ID from `dumpsys SurfaceFlinger --display-id` and `screencap -d <id> -p`.
+- `python3 scripts/qa-karga-device.py --list` names the checks that run on a real phone by themselves: they drive the side-by-side build only, send made-up prompts to the bot `--bot` names and to no other, and keep their evidence outside the repository. A new check goes there, so that it can be repeated.
 - If the PIN screen is showing, report **BLOCKED**.
 - Check for crashes with `logcat -d -b crash` and `dumpsys dropbox --print data_app_crash`.
 - Never commit private logs or captures. If no device is available, say so instead of certifying the work.

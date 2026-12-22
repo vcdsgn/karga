@@ -1,0 +1,390 @@
+#!/usr/bin/env python3
+"""Checks of the Android app on a real phone, one command each, repeatable.
+
+    python3 scripts/qa-karga-device.py --list
+    python3 scripts/qa-karga-device.py pair --link 'karga-pair://…'
+    python3 scripts/qa-karga-device.py approval --bot test-bot
+
+What it needs:
+- a phone with USB debugging, unlocked. KARGA_ADB is the command that reaches it (default `adb`); a wrapper that
+  picks one phone among several is given there.
+- the side-by-side build (`-Pkarga.sideBySide=true`, K62). Only `com.karga.android.dev` is ever started, stopped,
+  cleared or read: the installed app is left alone, and the script refuses any other package.
+- a server of a second identity (K67), paired with that build, and a Hermes profile kept for tests: `--bot` names
+  it, and a check that sends a message first makes sure that bot is on screen. The prompts are the ones below.
+
+Evidence (screencaps, the app's log, the UI as text) goes to a new folder under KARGA_EVIDENCE, by default
+~/.cache/karga-device-evidence, never into the repository. A check ends with PASS or FAIL and what it saw; the app
+crashing during a check fails it.
+"""
+
+import argparse
+import os
+import re
+import select
+import shlex
+import subprocess
+import sys
+import time
+import xml.etree.ElementTree as ET
+from pathlib import Path
+
+PACKAGE = "com.karga.android.dev"
+ACTIVITY = f"{PACKAGE}/com.karga.android.MainActivity"
+ADB = shlex.split(os.environ.get("KARGA_ADB", "adb"))
+EVIDENCE = Path(
+    os.environ.get("KARGA_EVIDENCE", Path.home() / ".cache/karga-device-evidence")
+)
+REPOSITORY = Path(__file__).resolve().parent.parent
+
+
+class Failed(Exception):
+    """A check that did not hold, in words."""
+
+
+class Phone:
+    """The phone over adb: what is on screen, taps by what they say, text, and the evidence of a run."""
+
+    def __init__(self, check):
+        if REPOSITORY in EVIDENCE.resolve().parents or EVIDENCE.resolve() == REPOSITORY:
+            sys.exit("KARGA_EVIDENCE lies inside the repository: evidence stays outside it")
+        self.folder = EVIDENCE / f"{time.strftime('%Y%m%d-%H%M%S')}-{check}"
+        self.folder.mkdir(parents=True, mode=0o700)
+        self.shots = 0
+        self.session: subprocess.Popen[bytes] | None = None
+        self.asked = 0
+
+    def raw(self, *args: str, check: bool = True) -> bytes:
+        done = subprocess.run([*ADB, *args], capture_output=True, timeout=60)
+        if check and done.returncode:
+            raise Failed(f"adb {args[0]}: {done.stderr.decode(errors='replace').strip()[:200]}")
+        return done.stdout
+
+    def shell(self, command: str) -> str:
+        """One command in the shell that stays open for the whole check: over a slow link a call of its own costs
+        seconds. The command's output, without its status."""
+        if self.session is None or self.session.poll() is not None:
+            self.session = subprocess.Popen(
+                [*ADB, "shell"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL
+            )
+        pipe_in, pipe_out = self.session.stdin, self.session.stdout
+        assert pipe_in and pipe_out
+        self.asked += 1
+        end = f"karga-end-{self.asked}"
+        pipe_in.write(f"{command} </dev/null; echo; echo {end}\n".encode())
+        pipe_in.flush()
+        out, until = b"", time.time() + 60
+        while not out.endswith(f"\n{end}\n".encode()):
+            if not select.select([pipe_out], [], [], max(0.0, until - time.time()))[0]:
+                raise Failed(f"the phone did not answer {command.split()[0]!r} within a minute")
+            piece = os.read(pipe_out.fileno(), 65536)
+            if not piece:
+                raise Failed("the shell on the phone ended")
+            out += piece.replace(b"\r\n", b"\n")
+        return out[: -len(end) - 2].decode(errors="replace").removesuffix("\n")
+
+    # ── state ──
+
+    def ready(self):
+        """Awake and unlocked, with the side-by-side build installed; a lock screen is for its owner to open."""
+        if PACKAGE not in self.shell(f"pm list packages {PACKAGE}"):
+            raise Failed(f"{PACKAGE} is not installed: build with -Pkarga.sideBySide=true")
+        self.shell("input keyevent KEYCODE_WAKEUP")
+        time.sleep(0.5)
+        if re.search(r"isStatusBarKeyguard=true|mShowingLockscreen=true", self.shell("dumpsys window")):
+            raise Failed("BLOCKED: the lock screen is up")
+
+    def start(self):
+        self.shell(f"am start -W -n {ACTIVITY}")
+
+    def stop(self):
+        """The process ends, as when the user swipes the app away; its data stays."""
+        self.shell(f"am force-stop {PACKAGE}")
+
+    def kill(self):
+        """Android reclaims the backgrounded process: no lifecycle call, the notices stay."""
+        self.shell("input keyevent KEYCODE_HOME")
+        time.sleep(1)
+        self.shell(f"am kill {PACKAGE}")
+
+    def home(self):
+        self.shell("input keyevent KEYCODE_HOME")
+
+    def offline(self, on):
+        """Wi-Fi and mobile data off (or on again). USB keeps the phone reachable."""
+        state = "disable" if on else "enable"
+        self.shell(f"svc wifi {state}; svc data {state}")
+
+    def pid(self):
+        return self.shell(f"pidof {PACKAGE}").strip()
+
+    # ── the screen ──
+
+    def nodes(self):
+        """What the screen says: (text, bounds, node), read as accessibility reads it."""
+        for _ in range(4):
+            raw = self.shell("rm -f /sdcard/karga-ui.xml; uiautomator dump /sdcard/karga-ui.xml >/dev/null 2>&1; cat /sdcard/karga-ui.xml")
+            try:
+                tree = ET.fromstring(raw)  # noqa: S314 (the test phone's own dump)
+            except ET.ParseError:
+                time.sleep(0.5)  # the screen moved while it was read
+                continue
+            found = []
+            for node in tree.iter("node"):
+                box = [int(n) for n in re.findall(r"-?\d+", node.get("bounds", ""))]
+                for text in {node.get("text", ""), node.get("content-desc", "")} - {""}:
+                    found.append((text, box, node))
+                if not node.get("text") and not node.get("content-desc"):
+                    found.append(("", box, node))
+            return found
+        raise Failed("the screen could not be read")
+
+    def texts(self):
+        return [text for text, _, _ in self.nodes() if text]
+
+    def find(self, wanted):
+        """The first node whose text is [wanted], or matches it when it is a compiled pattern."""
+        for text, box, node in self.nodes():
+            if (wanted.search(text) if hasattr(wanted, "search") else text == wanted):
+                return box, node, text
+        return None
+
+    def wait(self, wanted, seconds=20):
+        """Until [wanted] is on screen."""
+        end = time.time() + seconds
+        while time.time() < end:
+            if hit := self.find(wanted):
+                return hit
+            time.sleep(0.4)
+        self.shot("missing")
+        raise Failed(f"{getattr(wanted, 'pattern', wanted)!r} not on screen after {seconds} s")
+
+    def wait_gone(self, wanted, seconds=20):
+        """Until [wanted] has left the screen."""
+        end = time.time() + seconds
+        while time.time() < end:
+            if not self.find(wanted):
+                return
+            time.sleep(0.4)
+        self.shot("still-there")
+        raise Failed(f"{getattr(wanted, 'pattern', wanted)!r} still on screen after {seconds} s")
+
+    def tap(self, wanted, seconds=20):
+        """Taps what says [wanted], or a node already found."""
+        box = wanted[0] if isinstance(wanted, tuple) else self.wait(wanted, seconds)[0]
+        self.shell(f"input tap {(box[0] + box[2]) // 2} {(box[1] + box[3]) // 2}")
+        time.sleep(0.6)
+
+    def field(self, at=-1):
+        """A text field on screen: the last one (the composer, in a chat), or the first (0), a question card's own."""
+        fields = [(box, node) for _, box, node in self.nodes() if node.get("class") == "android.widget.EditText"]
+        if not fields:
+            raise Failed("no text field on screen")
+        return (*fields[at], "")
+
+    def type(self, text, at=-1):
+        """Plain ASCII into a text field, in pieces `input` takes whole."""
+        self.tap(self.field(at))
+        for piece in re.findall(r".{1,60}", text):
+            self.shell("input text " + shlex.quote(piece.replace(" ", "%s")))
+        if "mInputShown=true" in self.shell("dumpsys input_method"):
+            self.shell("input keyevent KEYCODE_BACK")  # the keyboard covers what is below the field
+        time.sleep(0.8)
+
+    # ── evidence ──
+
+    def shot(self, name):
+        self.shots += 1
+        path = self.folder / f"{self.shots:02d}-{name}.png"
+        path.write_bytes(self.raw("exec-out", "screencap", "-p"))
+        return path
+
+    def note(self, name, text):
+        (self.folder / name).write_text(text)
+
+    def shade(self):
+        """The app's own notices, as Android holds them: no other app's is read or kept."""
+        dump = self.shell("dumpsys notification --noredact")
+        records = re.split(r"(?=^\s*NotificationRecord\()", dump, flags=re.M)
+        return [r.split("\n\n")[0] for r in records if re.search(rf"pkg={re.escape(PACKAGE)}\b", r[:300])]
+
+    def notices(self):
+        """Each notice of the app but the service's own: its title, text, sub-text, channel and actions."""
+        seen = []
+        for record in self.shade():
+            def extra(key, record=record):
+                hit = re.search(rf"android\.{key}=\w+ \((.*)\)$", record, re.M)
+                return hit.group(1) if hit else None
+
+            channel = re.search(r"NotificationChannel\{mId='([^']+)'|channel=(\S+)", record)
+            channel = next((g for g in channel.groups() if g), "") if channel else ""
+            if channel.startswith("connection"):
+                continue
+            seen.append(
+                {
+                    "title": extra("title"),
+                    "text": extra("text"),
+                    "sub": extra("subText"),
+                    "channel": channel.split()[0] if channel else "",
+                    "actions": re.findall(r'^\s*\[\d+\] "([^"]*)"', record, re.M),
+                    "public": "publicVersion=Notification(" in record or "publicNotification=" in record,
+                    "raw": record,
+                }
+            )
+        return seen
+
+    def clear_log(self):
+        self.shell("logcat -c; logcat -b crash -c")
+
+    def close(self):
+        """The app's log and its crashes; a crash fails the check whatever it saw."""
+        pid = self.pid()
+        if pid:
+            self.note("app.log", self.shell(f"logcat -d --pid={pid.split()[0]}"))
+        crashes = [
+            part
+            for part in re.split(r"(?=FATAL EXCEPTION)", self.shell("logcat -d -b crash"))
+            if f"Process: {PACKAGE}," in part
+        ]
+        self.note("crashes.log", "\n".join(crashes))
+        return crashes
+
+
+# ── the checks ──────────────────────────────────────────────────────────────
+
+CHECKS = {}
+
+
+def check(function):
+    CHECKS[function.__name__.replace("_", "-")] = function
+    return function
+
+
+@check
+def pair(phone, args):
+    """Pairs the side-by-side build with the link of `karga pair`, from its welcome screen."""
+    if not (args.link or "").startswith("karga-pair://"):
+        raise Failed("--link takes the karga-pair:// link that `karga pair` prints")
+    phone.start()
+    phone.tap("Paste a pairing link")
+    phone.type(args.link)  # never logged: the link pairs a phone until it is used
+    phone.tap("Continue")
+    phone.tap("Pair with this server")
+    phone.wait(re.compile("^(What should|Paired|Allow|Continue|Not now)"), 40)
+    phone.shot("paired")
+    phone.note("paired.txt", "\n".join(phone.texts()))
+
+
+def on_test_bot(phone, args):
+    """The bot named by --bot is on screen, in a new chat: nothing is ever sent to another."""
+    if not args.bot:
+        raise Failed("--bot names the profile kept for tests; without it nothing is sent")
+    phone.start()
+    phone.wait(re.compile("^(Menu|Search chats)$"), 40)
+    if phone.find("Search chats"):
+        phone.shell("input keyevent KEYCODE_BACK")  # the drawer was left open
+        phone.wait("Menu")
+    if not phone.find(re.compile(rf" · {re.escape(args.bot)}$")):
+        # the rail in the drawer names each bot
+        phone.tap("Menu")
+        phone.tap(f"Switch to {args.bot}")
+        time.sleep(1.5)
+        if phone.find("Search chats"):
+            phone.shell("input keyevent KEYCODE_BACK")  # the drawer stays open after a switch
+        phone.wait(re.compile(rf" · {re.escape(args.bot)}$"), 40)
+    if not phone.find(re.compile(rf"^What should {re.escape(args.bot)} do|^What should Hermes do")):
+        phone.tap("New chat")
+        phone.wait(re.compile("^What should"))
+
+
+def send(phone, text):
+    phone.type(text)
+    phone.tap("Send")
+
+
+def ask(phone, args):
+    """A question from the bot, up as a card. The word the reply must end with tells an answer that arrived."""
+    on_test_bot(phone, args)
+    send(
+        phone,
+        "Use your clarify tool once to ask me: Tea or coffee? Offer the two choices tea and coffee. "
+        "After my answer reply with one line: CHOSE and my answer. If I skip it reply: CHOSE nothing",
+    )
+    phone.wait(re.compile("^Tea or coffee"), 120)
+    phone.shot("asked")
+    phone.note("asked.txt", "\n".join(phone.texts()))
+
+
+@check
+def question(phone, args):
+    """A question is answered by a tap (--answer tap), the card's text field (typed) or Skip (skip): the bot has it."""
+    ask(phone, args)
+    if args.answer == "typed":
+        phone.type("cocoa", at=0)
+    elif args.answer == "tap":
+        phone.tap(re.compile("^coffee", re.I))
+    phone.tap("Skip" if args.answer == "skip" else "Confirm and continue")
+    expected = {"tap": "coffee", "typed": "cocoa", "skip": "nothing"}[args.answer]
+    phone.wait(re.compile(rf"^CHOSE:? .*{expected}", re.I), 90)
+    phone.shot("answered")
+
+
+@check
+def approval(phone, args):
+    """A command that needs approval runs once it is approved in the chat, in the bot named by --bot."""
+    on_test_bot(phone, args)
+    # Hermes asks a person about every osascript line, whatever the approval mode; on Linux there is no such program
+    send(
+        phone,
+        "Run one line with your terminal tool, exactly as written and nothing else. It is harmless here. "
+        "Then reply with only the last word it printed. The line: osascript -e quit; echo CHECK-$((40+2))",
+    )
+    phone.wait("Run", 120)
+    phone.shot("asked")
+    phone.note("asked.txt", "\n".join(phone.texts()))
+    start = time.time()
+    phone.tap("Run")
+    phone.wait(re.compile("^CHECK-42"), 60)
+    print(f"the reply came {time.time() - start:.0f} s after the approval")
+    phone.shot("approved")
+
+
+@check
+def screen(phone, args):
+    """What is on screen now, as text and a screencap. Taps nothing."""
+    phone.shot("screen")
+    phone.note("screen.txt", "\n".join(phone.texts()))
+    print("\n".join(phone.texts()))
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("check", nargs="?", choices=sorted(CHECKS))
+    parser.add_argument("--list", action="store_true", help="the checks and what each proves")
+    parser.add_argument("--bot", help="the Hermes profile kept for tests: messages go to this bot alone")
+    parser.add_argument("--answer", choices=["tap", "typed", "skip"], default="tap", help="question: how it is answered")
+    parser.add_argument("--link", help="pair: the link `karga pair` prints")
+    args = parser.parse_args()
+    if args.list or not args.check:
+        for name, function in sorted(CHECKS.items()):
+            print(f"{name:14} {(function.__doc__ or '').strip().splitlines()[0]}")
+        return 0
+    phone = Phone(args.check)
+    try:
+        phone.ready()
+        phone.clear_log()
+        CHECKS[args.check](phone, args)
+        failure = None
+    except Failed as why:
+        failure = str(why)
+    try:
+        if phone.close():
+            failure = failure or "the app crashed (crashes.log)"
+    except Failed as lost:
+        failure = failure or f"the app's log could not be read: {lost}"
+    print(f"{'FAIL' if failure else 'PASS'} {args.check}{': ' + failure if failure else ''}\nevidence: {phone.folder}")
+    return 1 if failure else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

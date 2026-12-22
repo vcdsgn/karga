@@ -154,24 +154,17 @@ Written 2026-12-22 from a read of the whole repository at `a2ff4516`, the open i
 
 | Lane | Files | Order |
 | --- | --- | --- |
-| Server wire | `C/wire.rs` | BL-01, BL-02, BL-04, BL-03, then the server half of BL-11 |
+| Server wire | `C/wire.rs` | BL-02, BL-04, BL-03, then the server half of BL-11 |
 | Server push | `C/observer.rs` | BL-05 |
 | Chat core | `A/ui/karga/chat/GatewayChatPort.kt`, `A/ui/chat/TypedChat.kt` | BL-06, BL-07, BL-09, BL-08, BL-10, BL-16, BL-11, BL-12, BL-40, BL-31, BL-32 |
 | Notices | `A/notify/`, `A/ClientRuntime.kt`, `A/MainActivity.kt` | BL-13, BL-14, BL-15, BL-35, BL-33 |
 | Screens | `A/ui/chat/KargaChatScreen.kt`, `KargaChatStage.kt`, `KargaChatsHost.kt` | BL-20 to BL-27, then BL-36, BL-37, BL-46 |
 | Mac | `karga-client-macos/` | BL-50, BL-51, BL-52 |
-| Any | tools, CI, single files | BL-17, BL-30, BL-34, BL-38, BL-39, BL-41 to BL-45, BL-47, BL-48 |
+| Any | tools, CI, single files | BL-17, BL-30, BL-34, BL-38, BL-39, BL-41 to BL-45, BL-47, BL-48, BL-53 |
 
 **Release gates.** The app is ready for people other than V when stages 1 and 2 are done, BL-30's numbers are recorded and BL-42's scenarios pass on a device. Stage 3 and 4 items that are left then are known and listed, not discovered by users.
 
 ### Stage 1: nothing is lost, and every answer arrives
-
-#### BL-01 An approval answered in another bot goes to that bot
-Lane: server wire · Size S · Priority 1 · Found with #28 · Built; the device step is open
-
-karga-core keeps the `profile` a phone puts on `approval.respond`, so the answer reaches the bot that asked.
-
-**Done.** On a server with two bots, a command approved from the phone in the second bot runs at once.
 
 #### BL-02 Karga speaks Hermes' current prompt wire, so a question in any bot can be answered
 Lane: server wire · Size L · Priority 1 · Closes #28 · *Read* on both sides; the failure is *Reported* (13 of 13 questions unanswered)
@@ -713,6 +706,17 @@ Lane: any server, then notices · Size S · Priority 1 · K84 · *Read*
 **Tests.** `api_passthrough`: a signed request to each removed route gets 404 and nothing reaches the dashboard; the memory status still answers. `SlashCommandsTest` for the two commands.
 
 **Done.** The gates pass, and a signed `POST` to both routes on the test identity (K67) is refused. Never try them on the daily server.
+
+#### BL-53 `karga run` starts the server it was built with
+Lane: any · Size S · Priority 2 · K67 · *Proven*
+
+**Why.** `run_identity` (`C/install.rs`) looks for `karga-core` on `PATH` before it looks next to itself. On a machine with an installed Karga, `KARGA_HOME=<folder> ./target/debug/karga run` therefore runs the installed server under the second identity: a change in the checkout looks untested or broken, and nothing says so (`/health` and the first log line name the installed build).
+
+**Change.** The `karga-core` beside the running `karga` first, `PATH` only when there is none. Say in one line which file was started. `karga update` and the services keep their own way.
+
+**Tests.** A `PATH` with another `karga-core` first: the one beside the program is chosen.
+
+**Done.** With Karga installed, `karga run` from a checkout logs the checkout's commit. Until then: `PATH=<build folder>:$PATH`.
 
 ### Stage 5: the Mac client
 
