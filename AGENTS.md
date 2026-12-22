@@ -4,11 +4,22 @@
 
 ## Read first
 
-1. [docs/BRIEF.md](docs/BRIEF.md): what Karga is, decisions (K01…), open questions.
+1. [docs/BRIEF.md](docs/BRIEF.md): what Karga is, decisions (K01…), open questions, and the backlog (§6, BL-01…). For the backlog, read its introduction and the item you take, not every item.
 2. [docs/DESIGN.md](docs/DESIGN.md): visual system, flows, architecture, wire contracts.
 3. This file: how to work safely.
 
 These three files, plus [README.md](README.md), [CONTRIBUTING.md](CONTRIBUTING.md) and [SECURITY.md](SECURITY.md) (K59), and [CHANGELOG.md](CHANGELOG.md) (K77), are the only documentation. **Do not add other Markdown files** (task briefs, reports, ledgers, research notes, QA write-ups). Put task status and evidence in the commit message. Change a decision only by editing BRIEF.md, after V approves it. Keep private evidence (screenshots, logs, captures) outside the repository.
+
+## Working from the backlog
+
+The open work is [BRIEF.md §6](docs/BRIEF.md#6-backlog). `grep -n '^#### BL-' docs/BRIEF.md` lists it.
+
+1. **Take one item**, the first of its lane whose "Needs" are done. Two agents never work in one lane at once; give each lane a worktree of its own. An item that names a decision (V1…) or new copy waits for V's answer to that part.
+2. **Check that it still holds.** Read the functions it names and reproduce the fault with a failing test before changing anything. If the fault is not there, correct the item and stop. Where an item names a Hermes file, read it in the installed version: Hermes moves.
+3. **Keep to the item.** Something else you find becomes a new item with its evidence, not part of the change.
+4. **Done means the item's "Done" line**, with the gates below green. A device step that could not be run is said to be not run, and the item stays open for it.
+5. **In the same commit,** delete the finished item from §6, put lasting facts where they belong (DESIGN.md for contracts and behaviour, BRIEF.md §3 for a decision V made), and name the item and the issue in the commit message. If a part is left, the item keeps only that part. No status notes in the file: git has the history.
+6. **Issues:** post evidence on the issue or close it only with V's go.
 
 ## Repository map
 

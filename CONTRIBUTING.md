@@ -8,6 +8,8 @@ Bug reports and pull requests are welcome. Karga has one maintainer, so a clear 
 - **A new feature, or a change to how the app looks or behaves:** open an issue first. The design is approved screen by screen in [docs/DESIGN.md](docs/DESIGN.md), and the project treats a build that differs from an approved screen as the defect. An issue first saves you work.
 - **A security problem:** not in an issue or a pull request. See [SECURITY.md](SECURITY.md).
 
+The known open work, in order, is the backlog in [docs/BRIEF.md](docs/BRIEF.md#6-backlog). If you want to take an item, say so in its issue or open one.
+
 ## Building and testing
 
 [AGENTS.md](AGENTS.md) holds the working rules in full, for people and for coding agents. The commands:
@@ -50,7 +52,7 @@ Run the checks for the code you changed, and say which ones you ran. GitHub Acti
 
 ## Commits and pull requests
 
-- One commit per change, titled `KARGA-<ID>: what changed`, with the description in lower case.
+- One commit per change, titled `KARGA-<COMPONENT>: what changed`, with the component named as in [AGENTS.md](AGENTS.md#commits-and-hand-off) and the description in lower case.
 - A pull request says what changed, what was run (with the counts) and what could not be verified. "It compiles" is not a test run.
 - Do not delete a test to make a run pass. Do not commit logs or screenshots from your own devices.
 
