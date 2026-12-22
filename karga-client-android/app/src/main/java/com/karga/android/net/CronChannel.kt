@@ -955,7 +955,9 @@ class CronChannelController(
      *
      * E3 — errors are never swallowed (the PM finding: a reaped runtime's 4001 used to
      * store a mark with `rowId = null`, and the first delivery was absorbed as history):
-     *  - 4001 (reaped runtime): rebind through B1's lane and retry ONCE;
+     *  - a runtime the server no longer holds, or one this socket is not attached to
+     *    (4001 `not_found` / `stale_generation`: [Refusal], BL-07): rebind through B1's lane
+     *    and retry ONCE;
      *  - any other failure: THROW — the mark stays unset and the next poll baselines again.
      *
      * A baseline that lands MID-TURN holds the anchor BEFORE the trailing turn's user row
@@ -967,7 +969,7 @@ class CronChannelController(
         val rows = try {
             gw.historyFor(runtimeId).messages
         } catch (e: com.karga.android.contract.RpcException) {
-            if (e.code != 4001) throw e // never a null-anchor mark born from a swallowed error
+            if (!e.refusal().isARebind) throw e // never a null-anchor mark born from a swallowed error
             log("E2 cron watch baseline hit a reaped runtime ($runtimeId); rebinding and retrying once")
             rebindToTip(next.tipId)
             gw.historyFor(cronRuntimeId.value ?: throw e).messages
@@ -1007,7 +1009,7 @@ class CronChannelController(
         val read = try {
             gw.historyFor(runtimeId)
         } catch (e: com.karga.android.contract.RpcException) {
-            if (e.code != 4001) throw e // stale runtime id: re-resume the stored tip through B1's lane, retry once
+            if (!e.refusal().isARebind) throw e // the runtime is not the server's for this socket: re-resume the stored tip through B1's lane, retry once
             log("E2 cron watch hit a reaped runtime ($runtimeId); rebinding and retrying once")
             rebindToTip(storedId)
             gw.historyFor(cronRuntimeId.value ?: throw e)
@@ -1260,6 +1262,9 @@ class CronChannelController(
 
 /** E2 — the watch polls only while the transport is Online; every other status pauses it. */
 internal fun shouldPollWatch(status: TransportStatus): Boolean = status is TransportStatus.Online
+
+/** What the watch's read rebinds on (BL-07): a runtime the server no longer holds, or one this socket is not attached to. */
+private val Refusal.isARebind: Boolean get() = this == Refusal.Gone || this == Refusal.AttachFirst
 
 private fun maxRowId(rows: List<TranscriptMessage>): Long? =
     rows.maxOfOrNull { it.rowId ?: Long.MIN_VALUE }?.takeIf { it != Long.MIN_VALUE }

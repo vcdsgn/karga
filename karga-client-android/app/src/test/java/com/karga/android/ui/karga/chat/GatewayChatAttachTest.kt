@@ -109,11 +109,16 @@ class GatewayChatAttachTest {
         return path
     }
 
-    /** A prompt whose first session the server no longer knows: the phone opens another (`rt-9`) and asks there. */
+    /**
+     * A prompt whose session the server no longer knows: the phone asks for the stored chat first (BL-07), hears that
+     * it is gone too, opens another (`rt-9`) and asks there.
+     */
     private fun TestScope.promptOnANewChat(h: Harness, restaged: String?) {
         backgroundScope.launch { h.port.send("Hi").collect { } }
         runCurrent()
         h.refuseLatest("prompt.submit", 4001, "session not found")
+        runCurrent()
+        h.refuseLatest("session.resume", 4001, "session not found")
         runCurrent()
         h.answerLatest("session.create", """{"session_id":"rt-9","stored_session_id":"stored-9","message_count":0,"messages":[],"info":{}}""")
         runCurrent()

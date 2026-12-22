@@ -4,6 +4,7 @@ import com.karga.android.contract.RpcException
 import com.karga.android.contract.generated.SessionListRow
 import com.karga.android.contract.generated.TranscriptMessage
 import com.karga.android.domain.MessageRole
+import kotlinx.serialization.json.Json
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
@@ -30,8 +31,9 @@ import org.junit.Test
  * finished when the last fresh row is an assistant row WITH text and the
  * display count did not change since the previous poll.
  *
- * Baseline errors (E3): a reaped runtime (4001) rebinds and retries once; any
- * other failure leaves the mark UNSET (never a null anchor born from a
+ * Baseline errors (E3): a runtime the server no longer holds, or one this socket is not
+ * attached to (4001 `not_found`, `stale_generation`: BL-07's classifier), rebinds and
+ * retries once; any other failure leaves the mark UNSET (never a null anchor born from a
  * swallowed error). Wire shapes live in [CronWatchWireTest].
  */
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -43,16 +45,19 @@ class CronChannelWatchTest {
      * A gateway whose registry row and transcripts the test mutates between
      * polls. Transcripts are keyed by STORED session id (the DB's shape);
      * every resume mints a FRESH runtime id, and older runtimes can be
-     * reaped ([reapedRuntimes]) so `session.history` rejects them with 4001
-     * exactly like the server ("not in memory (detached/reaped runtime)").
+     * reaped ([reapedRuntimes]) so `session.history` refuses them with 4001
+     * `not_found`, the reason Hermes 1.0 answers for a session it no longer
+     * holds (`gateway/session_authority.py`, `authorize`).
      */
     private class FakeWatchGateway(
         var watchRow: CronWatchRow? = null,
         var bindRows: List<SessionListRow> = emptyList(),
         /** The DB: transcripts keyed by STORED session id, rows carrying global row ids. */
         val transcripts: MutableMap<String, List<TranscriptMessage>> = mutableMapOf(),
-        /** Runtimes listed here are dead: `session.history` answers 4001. */
+        /** Runtimes listed here are dead: `session.history` answers 4001 `not_found`. */
         val reapedRuntimes: MutableSet<String> = mutableSetOf(),
+        /** Runtimes listed here run under another generation: `session.history` answers 4001 `stale_generation`. */
+        val staleRuntimes: MutableSet<String> = mutableSetOf(),
         /** When set, every `session.history` throws this (test clears it). */
         var historyFailure: RpcException? = null,
     ) : CronGateway {
@@ -80,7 +85,10 @@ class CronChannelWatchTest {
             historyFailure?.let { throw it }
             val stored = runtimes[runtimeSessionId]
             if (stored == null || runtimeSessionId in reapedRuntimes) {
-                throw RpcException(4001, "session '$runtimeSessionId' not in memory (detached/reaped runtime)")
+                throw RpcException(4001, "not_found", Json.parseToJsonElement("""{"reason":"not_found"}"""))
+            }
+            if (runtimeSessionId in staleRuntimes) {
+                throw RpcException(4001, "stale_generation", Json.parseToJsonElement("""{"reason":"stale_generation","execution_generation":2}"""))
             }
             val rows = transcripts[stored].orEmpty()
             return CronHistoryResult(count = rows.size.toLong(), messages = rows)
@@ -421,7 +429,7 @@ class CronChannelWatchTest {
         val h = harness(this, cronTurn(10L, 11L, "nightly-backup", "Backup ok."))
         h.controller.ensureBoundForTest()
 
-        // the server reaped the app's runtime (the gui.log line: "not in memory (detached/reaped runtime)")
+        // the server no longer holds the app's runtime: the watch's read is refused with the reason Hermes gives
         val reaped = h.controller.cronRuntimeId.value!!
         h.gateway.reapedRuntimes += reaped
         h.controller.watchPollOnceForTest()
@@ -463,6 +471,48 @@ class CronChannelWatchTest {
         runCurrent()
         assertEquals(11L, h.controller.watchMarkForTest()!!.rowId)
         assertTrue(h.poster.posted.isEmpty())
+    }
+
+    // ── BL-07: what a refusal of the read means ─────────────────────────
+
+    /** Only Hermes' word for "this socket is not attached to the chat" rebinds, as "the chat is not there" does. */
+    @Test
+    fun `a read refused because the socket is not attached to the chat rebinds and retries once`() = runTest {
+        val tip = "20261002_090000_tip"
+        val h = harness(this, cronTurn(10L, 11L, "nightly-backup", "Backup ok."))
+        h.controller.ensureBoundForTest()
+        val before = h.gateway.resumes.size
+
+        h.gateway.staleRuntimes += h.controller.cronRuntimeId.value!!
+        h.controller.watchPollOnceForTest()
+        runCurrent()
+
+        assertEquals("rebound once, onto a runtime of this generation", before + 1, h.gateway.resumes.count { it == tip })
+        assertEquals("the mark carries the real anchor", 11L, h.controller.watchMarkForTest()!!.rowId)
+        assertTrue(h.poster.posted.isEmpty())
+    }
+
+    /** A server that cannot answer now is neither gone nor unattached: the poll fails, and nothing is bound again. */
+    @Test
+    fun `a read refused because the server is draining is not a rebind`() = runTest {
+        val tip = "20261002_090000_tip"
+        val h = harness(this, cronTurn(10L, 11L, "nightly-backup", "Backup ok."))
+        h.controller.ensureBoundForTest()
+        val before = h.gateway.resumes.size
+
+        h.gateway.historyFailure = RpcException(4001, "runtime_draining", Json.parseToJsonElement("""{"reason":"runtime_draining"}"""))
+        val poll = runCatching { h.controller.watchPollOnceForTest() }
+        runCurrent()
+
+        assertTrue("the poll fails loudly", poll.isFailure)
+        assertEquals("the runtime is bound as it was", before, h.gateway.resumes.size)
+        assertNull("a failed read must not store a mark", h.controller.watchMarkForTest())
+
+        // the same for a refusal that is nobody's to retry
+        h.gateway.historyFailure = RpcException(4001, "not in memory (detached/reaped runtime)")
+        assertTrue(runCatching { h.controller.watchPollOnceForTest() }.isFailure)
+        assertEquals(before, h.gateway.resumes.size)
+        assertNull(h.controller.watchMarkForTest())
     }
 
     // ── growth + settle (E3 point 4) ────────────────────────────────────

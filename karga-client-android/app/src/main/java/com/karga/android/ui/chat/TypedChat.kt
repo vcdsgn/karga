@@ -526,6 +526,8 @@ internal sealed interface TypedChatUpdate {
     data class TurnStarted(val turnId: String, val prompt: String, val replySoFar: String, val own: Boolean) : TypedChatUpdate
     /** An approval answer Hermes did not take (M2.0, A2): the card is pending again. */
     data class AnswerRefused(val requestId: String) : TypedChatUpdate
+    /** A line above the composer for the turn's own account (BL-07: the message went into a new chat), as [TypedChatState.composerNote]s are. */
+    data class ComposerNote(val text: String) : TypedChatUpdate
     /** The agent asks before it runs a command (F11.01). The card stays until the user answers. */
     data class ApprovalAsked(val approval: TurnApproval) : TypedChatUpdate
     /** Hermes asks a question during the turn (F12.01). It waits until the user answers. */
@@ -893,6 +895,7 @@ internal data class TypedChatState(
                 copy(approval = approval?.let { if (it.requestId == update.requestId) it.copy(answered = null) else it })
             }
         }
+        if (update is TypedChatUpdate.ComposerNote) return copy(composerNote = update.text)
         val next = updateRunning {
             when (update) {
                 is TypedChatUpdate.Delta -> when (update.offset) {
@@ -915,7 +918,8 @@ internal data class TypedChatState(
                 is TypedChatUpdate.ApprovalAsked -> textClosed().copy(approval = update.approval)
                 is TypedChatUpdate.QuestionAsked -> textClosed().copy(question = update.question)
                 is TypedChatUpdate.SecretAsked -> textClosed().copy(secret = update.secret)
-                is TypedChatUpdate.ReviewNotice, is TypedChatUpdate.Withdrawn, is TypedChatUpdate.TurnStarted, is TypedChatUpdate.AnswerRefused -> this
+                is TypedChatUpdate.ReviewNotice, is TypedChatUpdate.Withdrawn, is TypedChatUpdate.TurnStarted, is TypedChatUpdate.AnswerRefused,
+                is TypedChatUpdate.ComposerNote -> this
                 is TypedChatUpdate.ReasoningDelta ->
                     copy(reasoning = TurnReasoning(TurnReasoningCopy.THINKING, reasoning?.detail.orEmpty() + update.text))
                 is TypedChatUpdate.ReasoningFinished ->
@@ -1462,6 +1466,8 @@ internal open class TypedChatController(
                     if (request != generation) return@takeWhile false
                     val was = mutableState.value
                     mutableState.write { it.apply(update) }
+                    // a line the port puts above the composer goes as the controller's own do (Flow 44, W6)
+                    if (update is TypedChatUpdate.ComposerNote) noteShown()
                     ended(was)
                     // keep listening after Complete: Hermes sends its background review summary afterwards
                     true

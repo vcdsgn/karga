@@ -24,9 +24,12 @@ import com.karga.android.contract.resultAs
 import com.karga.android.domain.SlashCommands
 import com.karga.android.net.AgentPrompt
 import com.karga.android.net.GatewayClient
+import com.karga.android.net.Refusal
 import com.karga.android.net.SessionStore
 import com.karga.android.net.TransportStatus
 import com.karga.android.net.SentPicture
+import com.karga.android.net.refusal
+import com.karga.android.net.refusalText
 import com.karga.android.ui.chat.AttachedRef
 import com.karga.android.ui.chat.ChatResync
 import com.karga.android.ui.chat.AutomationJob
@@ -118,7 +121,9 @@ import kotlinx.coroutines.delay
  * during the turn, and then complete.
  *
  * Every failure reaches the screen as an [IOException], so the reply shows as interrupted and the app keeps running.
- * A stale session (4001, for example after the server restarted) is replaced by a new one, and the send is retried once.
+ * A refusal Hermes answers is read as [Refusal] reads it (BL-07): a chat the server does not hold under the phone's id,
+ * or this socket is not attached to, is resumed once and the send is made again in the same chat; a new chat is opened
+ * only when the stored chat itself is gone, and a refusal that stands ends the turn as Failed, in Hermes' words.
  */
 internal class GatewayChatPort(
     private val clients: StateFlow<GatewayClient?>,
@@ -185,8 +190,9 @@ internal class GatewayChatPort(
     @Volatile private var lastReattach = 0L
 
     private suspend fun reattach(signal: com.karga.android.net.ResyncSignal) {
-        // a restarted backend lost the session and any reply it was running; the next prompt opens a fresh one
-        // (STALE_SESSION). A reply on screen would otherwise spin forever: say it is not running.
+        // a restarted backend lost the runtime session and any reply it was running; the next prompt resumes the
+        // stored chat under the id the server gives it now (send, BL-07). A reply on screen would otherwise spin forever:
+        // say it is not running.
         if (signal is com.karga.android.net.ResyncSignal.Full) {
             // the numbers start over with the epoch (karga #23)
             passedOn.clear()
@@ -404,19 +410,48 @@ internal class GatewayChatPort(
                 ownFollowsRunning = result.status == PromptSubmitStatus.STEERED
                 keepPictures(result.userRowId, pictures)
             }
-            try {
-                submit(sessionId)
-            } catch (stale: RpcException) {
+            /** Ends the turn as Failed, in Hermes' own words: the screen reads that, not the Stop of an interrupted reply. */
+            suspend fun endFailed(refused: RpcException) {
                 jobs.forEach { it.cancel() }
-                if (stale.code != STALE_SESSION) throw IOException(stale.message ?: "The prompt was not accepted.", stale)
-                // the server no longer knows this session (it restarted): open a new one and send once more
-                sessions.clear()
-                openChat.value = null
-                ownStored.value = openChat.value
-                sessionId = sessionFor(client)
+                turnChannel = null
+                send(TypedChatUpdate.Failed(refused.refusalText()))
+                close()
+            }
+            try {
+                submitUntilTaken(sessionId, ::submit)
+            } catch (refused: RpcException) {
+                // a server that cannot answer now, asked as often as it is asked again, and a refusal that stands:
+                // the turn ends as Failed, in Hermes' own words
+                if (refused.refusal() == Refusal.TryLater || refused.refusal() == Refusal.Refused) {
+                    endFailed(refused)
+                    return@channelFlow
+                }
+                // BL-07: the server does not hold the chat under the id the phone has, or this socket is not attached to
+                // it. The stored chat is resumed once, and the message goes again under the runtime id the server gives
+                // it: the same chat, so the bot knows what was said before. Before, any 4001 was read as "the session
+                // is gone": the chat was forgotten and the message sent into a new one
+                jobs.forEach { it.cancel() }
+                sessionId = try {
+                    recoverStaleSession(client)
+                } catch (resume: RpcException) {
+                    // only a resume that says the chat itself is gone opens a new one (its record is forgotten with it,
+                    // recoverStaleSession), and the screen says so in a line; any other refusal of the resume ends the turn
+                    if (resume.refusal() != Refusal.Gone) {
+                        endFailed(resume)
+                        return@channelFlow
+                    }
+                    send(TypedChatUpdate.ComposerNote(KargaChatCopy.CHAT_GONE_NEW_CHAT))
+                    sessionFor(client)
+                }
                 runningSession = sessionId
                 jobs = subscribe(client, sessionId)
-                submit(sessionId)
+                try {
+                    submitUntilTaken(sessionId, ::submit)
+                } catch (again: RpcException) {
+                    // sent again, once: whatever the server says now stands
+                    endFailed(again)
+                    return@channelFlow
+                }
             }
             awaitClose {
                 turnChannel = null
@@ -450,6 +485,25 @@ internal class GatewayChatPort(
             client.prompts.collect { if (it is AgentPrompt.Cancelled && !routerRunning) withdraw(it.srqId) }
         }
         return listOf(events, asks, withdrawn)
+    }
+
+    /**
+     * Submits the phone's prompt on [id] until the server takes it or says something final (BL-07). A refusal that says
+     * the server cannot answer now is asked again, the same send, after 2 s, 4 s and 8 s: the turn keeps its working
+     * line meanwhile, and the fourth refusal stands. Any other refusal is thrown at once. Only a refusal Hermes answered
+     * is ever sent again: a submit whose answer was lost may have been admitted, and is never repeated here.
+     */
+    private suspend fun submitUntilTaken(id: String, submit: suspend (String) -> Unit) {
+        for (wait in RETRY_WAITS_MS) {
+            try {
+                submit(id)
+                return
+            } catch (refused: RpcException) {
+                if (refused.refusal() != Refusal.TryLater) throw refused
+                delay(wait)
+            }
+        }
+        submit(id)
     }
 
     // ── the open chat's running turn (M2.0) ──────────────────────────────
@@ -1962,8 +2016,15 @@ internal class GatewayChatPort(
             val snap = try {
                 resumeSnapshot(client, sessions.own()?.storedSessionId ?: sessionId)
             } catch (refused: RpcException) {
-                if (isSessionNotFound(refused)) {
-                    sessionId = recoverStaleSession(client)
+                // BL-07: the server does not hold the chat under the phone's id, or this socket is not attached to it:
+                // resumed once more from the stored id, under the classifier; a chat that is gone for good is a refusal
+                // of the switch, never a new chat
+                if (refused.refusal() == Refusal.Gone || refused.refusal() == Refusal.AttachFirst) {
+                    sessionId = try {
+                        recoverStaleSession(client)
+                    } catch (gone: RpcException) {
+                        return ModelSwitch.Refused(errorReason(gone), errorDetail(gone))
+                    }
                     fence = client.sessionFence(sessionId)
                     if (fence == null) resumeSnapshot(client, sessionId) else null
                 } else {
@@ -2049,7 +2110,9 @@ internal class GatewayChatPort(
                     fence = client.sessionFence(sessionId)
                     continue
                 }
-                if (attempt == 0 && isSessionNotFound(error.code, reason, error.message)) {
+                // the server does not hold the chat under the phone's id, or this socket is not attached to it (BL-07):
+                // resumed once, and the mutation asked again; one that is gone for good refuses the switch
+                if (attempt == 0 && (error.refusal() == Refusal.Gone || error.refusal() == Refusal.AttachFirst)) {
                     sessionId = try {
                         recoverStaleSession(client)
                     } catch (refused: RpcException) {
@@ -2678,6 +2741,14 @@ internal class GatewayChatPort(
         leftForNew.value = false
     }
 
+    /** The chat on screen is no chat: its record is gone, and nothing is current until a chat is opened or sent to. */
+    private suspend fun forgetChat() {
+        sessions.clear()
+        openChat.value = null
+        ownStored.value = openChat.value
+        openRuntime = null
+    }
+
     /**
      * The stored chat, resumed on the server, as turns. A stored session the server no longer has is forgotten, so the
      * next send opens a new chat. Waits briefly for the connection, so a chat opened at launch still loads.
@@ -2728,11 +2799,9 @@ internal class GatewayChatPort(
         } catch (rejected: RpcException) {
             // diagnostics carry the exception class and message only, never chat content
             android.util.Log.w(TAG, "history: resume rejected: ${rejected.javaClass.simpleName}: ${rejected.message}")
-            settling.withLock {
-                sessions.clear()
-                openChat.value = null
-                ownStored.value = openChat.value
-            }
+            // only a chat the server no longer has is forgotten (BL-07): one it cannot answer for now, or refuses to
+            // resume for another reason, is still the phone's, and is resumed again next time
+            if (rejected.refusal() == Refusal.Gone) settling.withLock { forgetChat() }
             emptyList()
         } catch (failure: Exception) {
             android.util.Log.w(TAG, "history: failed: ${failure.javaClass.simpleName}: ${failure.message}")
@@ -2872,15 +2941,6 @@ internal class GatewayChatPort(
     private fun isFenceRefusal(reason: String?): Boolean =
         reason in setOf("revision_conflict", "stale_revision", "stale_generation")
 
-    private fun isSessionNotFound(error: RpcException): Boolean =
-        isSessionNotFound(error.code, errorReason(error), error.rpcMessage)
-
-    private fun isSessionNotFound(code: Int, reason: String?, rawMessage: String?): Boolean =
-        code == STALE_SESSION && (
-            reason.equals("not_found", ignoreCase = true) ||
-                rawMessage?.contains("session not found", ignoreCase = true) == true
-            )
-
     /** Lightweight `session.resume` without transcript rows: refreshes the runtime session id and canonical fence. */
     private suspend fun resumeSnapshot(client: GatewayClient, sessionId: String): JsonObject? {
         val response = client.request(
@@ -2909,7 +2969,14 @@ internal class GatewayChatPort(
         return obj
     }
 
-    /** After a server restart the stored runtime id is stale: resume once from its stored id, or open a new chat if gone. */
+    /**
+     * The stored chat, resumed once without its rows, for a call the server refused because it does not hold the chat
+     * under the id the phone has, or because this socket is not attached to it (BL-07: [Refusal.Gone],
+     * [Refusal.AttachFirst]): the runtime id the server gives it now. The resume's own refusal is thrown as it came, so
+     * each caller says what it means for its call: a chat the server no longer has is forgotten here, and a send opens
+     * a new one for the message ([send]) where a setting fails ([withSessionRetry]). Without a record there is nothing
+     * to resume, and a chat is opened as [sessionFor] opens one.
+     */
     private suspend fun recoverStaleSession(client: GatewayClient): String {
         val stored = sessions.own()?.storedSessionId
         if (stored != null) {
@@ -2918,28 +2985,35 @@ internal class GatewayChatPort(
                 val id = resumed?.get("session_id")?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
                 if (id != null) return id
             } catch (refused: RpcException) {
-                if (!isSessionNotFound(refused)) throw refused
+                if (refused.refusal() == Refusal.Gone) forgetChat()
+                throw refused
             }
         }
-        sessions.clear()
-        openChat.value = null
-        ownStored.value = openChat.value
-        openRuntime = null
         return sessionFor(client)
     }
 
-    /** Runs a session-bound call; on `4001 not_found` / `session not found`, resumes the chat once and retries. */
+    /**
+     * Runs a session-bound call on the chat's runtime id. Refused because the server does not hold the chat under that
+     * id, or because this socket is not attached to it (BL-07), the stored chat is resumed once and the call is made again
+     * under the id the server gives it now. A chat that is gone for good fails the call: a setting never opens a new
+     * chat. Any other refusal is thrown as it came.
+     */
     private suspend fun <T> withSessionRetry(client: GatewayClient, block: suspend (String) -> T): T {
         val first = sessionFor(client)
         return try {
             block(first)
         } catch (refused: RpcException) {
-            if (!isSessionNotFound(refused)) throw refused
-            val fresh = recoverStaleSession(client)
-            block(fresh)
+            when (refused.refusal()) {
+                Refusal.Gone, Refusal.AttachFirst -> block(recoverStaleSession(client))
+                Refusal.TryLater, Refusal.Refused -> throw refused
+            }
         }
     }
 
+    /**
+     * With a record, the chat's runtime id as the phone has it. A chat is created only when there is no record (BL-07):
+     * a record whose chat the server no longer holds is forgotten by [recoverStaleSession] first, and never beside one.
+     */
     private suspend fun sessionFor(client: GatewayClient): String {
         settledSession()?.let {
             openChat.value = it.storedSessionId
@@ -2960,9 +3034,6 @@ internal class GatewayChatPort(
     }
 
     private companion object {
-        /** The gateway's "session not found": the server no longer has the session (it restarted). */
-        const val STALE_SESSION = 4001
-
         /** JSON-RPC method not found (legacy gateways that predate `session.mutate` / `profiles.configure`). */
         const val METHOD_NOT_FOUND = -32601
 
@@ -2988,6 +3059,9 @@ internal class GatewayChatPort(
 
         /** How long before the server is asked again about a turn it did not say whose it is, when that request failed at once. */
         const val JOIN_RESUME_RETRY_MS = 2_000L
+
+        /** The waits before a prompt the server could not take now is sent again, the same send (BL-07); a fourth refusal stands. */
+        val RETRY_WAITS_MS = longArrayOf(2_000L, 4_000L, 8_000L)
     }
 }
 

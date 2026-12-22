@@ -155,7 +155,7 @@ Written 2026-12-22 from a read of the whole repository at `a2ff4516`, the open i
 | Lane | Files | Order |
 | --- | --- | --- |
 | Server push | `C/observer.rs` | BL-05 |
-| Chat core | `A/ui/karga/chat/GatewayChatPort.kt`, `A/ui/chat/TypedChat.kt` | BL-07, BL-09, BL-08, BL-10, BL-16, BL-03, BL-11, BL-12, BL-54, BL-40, BL-31, BL-32 |
+| Chat core | `A/ui/karga/chat/GatewayChatPort.kt`, `A/ui/chat/TypedChat.kt` | BL-09, BL-08, BL-10, BL-16, BL-03, BL-11, BL-12, BL-54, BL-40, BL-31, BL-32 |
 | Notices | `A/notify/`, `A/ClientRuntime.kt`, `A/MainActivity.kt` | BL-13, BL-14, BL-15, BL-35, BL-33 |
 | Screens | `A/ui/chat/KargaChatScreen.kt`, `KargaChatStage.kt`, `KargaChatsHost.kt` | BL-20 to BL-27, then BL-36, BL-37, BL-46 |
 | Mac | `karga-client-macos/` | BL-50, BL-51, BL-52 |
@@ -198,21 +198,6 @@ Lane: server push · Size M · Priority 1 · New · Built; the device step is op
 The wake watcher rings at once, and once per prompt, for the events and the requests by which Hermes asks, for a prompt that already waits when it attaches to a chat, and for a chat it does not hold (DESIGN.md, Notifications).
 
 **Done.** On a device in Instant mode, with the app closed: a command that needs approval brings a notice, and the tap opens the card (BL-14).
-
-#### BL-07 A refusal never moves the user into a new chat
-Lane: chat core · Size M · Priority 1 · The strongest cause found for #23 · *Proven*
-
-**Why.** Hermes 1.0 answers every refusal of a session verb with code 4001 and says why in `data.reason` (`not_found`, `permission_denied` with "resume required", `runtime_draining`, `stale_generation`, …). `GatewayChatPort.send` reads any 4001 as "the session is gone": it clears the chat's record and sends the message into a **new chat**, where the bot knows nothing of the conversation. The first refusal seen on #29 (`permission_denied`, "resume required") is this case. Even a real `not_found` opens a new chat without asking for the stored one. `history()` forgets the chat on any refusal at all, also while Hermes restarts.
-
-**Change**
-1. One classifier for refusals, used by the port, `GatewayClient.isStaleSession` and `CronChannel`: *gone* (`not_found`), *attach first* (`permission_denied` on the subscription, `stale_generation`), *try later* (`runtime_draining`, `runtime_retired`, `storage_unavailable`, code 5001), *refused* (the rest).
-2. `send`: on *gone* or *attach first*, resume the stored chat once and send again under the same submission id (BL-11). On *try later*, keep the message waiting and say so. On *refused*, end the turn as Failed with the reason.
-3. A new chat is opened only when the stored chat itself is *gone*, and the screen says so in one line. New copy: V approves it.
-4. `history()` clears the record only on *gone*.
-
-**Tests.** `GatewayChatWatchTest`: "resume required" sends no `session.create`; `not_found` asks `session.resume` of the stored id first; `runtime_draining` at launch leaves the record. All three fail today.
-
-**Done.** Restart the test identity's server (K67) in mid-chat, send: the message is in the same chat, and the bot knows the context.
 
 #### BL-08 A chat opened before the connection is up still appears
 Lane: chat core · Size S · Priority 1 · Part of #23 · *Proven*

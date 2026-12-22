@@ -718,18 +718,6 @@ class GatewayClient(
     private fun networkUsable(state: NetworkState): Boolean =
         state.hasNetwork && (state.hasVpn || !requiresTailnetVpn(config.host))
 
-    /**
-     * Hermes' refusal of a session it no longer holds, in either wording the phone meets: Hermes' own
-     * (`session not found`) or the class karga-core names it by (`not_found`). The chat port's test for the same.
-     */
-    private fun isStaleSession(error: RpcException): Boolean {
-        if (error.code != STALE_SESSION) return false
-        val reason = (error.data as? JsonObject)?.get("reason")?.jsonPrimitive?.contentOrNull
-        return listOf(error.rpcMessage, reason).any { wording ->
-            wording.equals("not_found", ignoreCase = true) || wording?.contains("session not found", ignoreCase = true) == true
-        }
-    }
-
     private fun verdictOf(cause: EndCause): CloseCodes.Verdict = when (cause) {
         is EndCause.Closed -> CloseCodes.onClosed(cause.code ?: -1, cause.reason ?: "")
         is EndCause.Failed -> CloseCodes.onFailure(cause.cause, httpCodeOf(cause.cause))
@@ -1210,34 +1198,75 @@ class GatewayClient(
      * attached device, where an answer frame reaches the agent through this socket only and leaves another device's
      * card standing. A `resolved` of 1 or more is [ApprovalOutcome.Delivered]; 0 is [ApprovalOutcome.Settled]. A
      * Hermes without the method gets the answer frame, as before.
+     *
+     * A refusal is read as [Refusal] reads it (BL-07). Only a chat the server no longer has settles the request:
+     * nothing waits there. A chat this socket is not attached to is resumed once, and the answer goes again under the
+     * id the server gives it; any other refusal, and a second one, leave the request open, so the card asks again.
      */
     suspend fun answerApproval(prompt: AgentPrompt.Approval, choice: ApprovalChoice, all: Boolean? = null): ApprovalOutcome {
         if (!socketUp || status.value !is TransportStatus.Online) return ApprovalOutcome.Unsent
-        val params = buildJsonObject {
-            prompt.params.sessionId?.let { put("session_id", it) }
-            // the approval's own id, the one Hermes files it under; without it Hermes would answer the oldest one
-            put("request_id", prompt.params.requestId)
-            put("choice", GatewayJson.encodeToJsonElement(ApprovalChoice.serializer(), choice).jsonPrimitive.content)
-            all?.let { put("all", it) }
-        }
         val response = try {
-            request("approval.respond", params)
+            request("approval.respond", approvalParams(prompt, prompt.params.sessionId, choice, all))
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (failure: Exception) {
             return ApprovalOutcome.Unsent
         }
-        val error = response.frame.error
-        if (error != null) {
-            return when (error.code) {
-                SRQ_UNSUPPORTED_CODE -> if (respondApproval(prompt, choice, all)) ApprovalOutcome.Delivered else ApprovalOutcome.Unsent
-                // the session is gone and no live session holds the request: nothing waits for an answer
-                STALE_SESSION -> ApprovalOutcome.Settled
-                else -> ApprovalOutcome.Refused
-            }
+        val error = response.frame.error ?: return approvalOutcome(response)
+        if (error.code == SRQ_UNSUPPORTED_CODE) {
+            return if (respondApproval(prompt, choice, all)) ApprovalOutcome.Delivered else ApprovalOutcome.Unsent
         }
+        return when (error.refusal()) {
+            Refusal.Gone -> ApprovalOutcome.Settled
+            Refusal.AttachFirst -> attachAndAnswerAgain(prompt, choice, all)
+            Refusal.TryLater, Refusal.Refused -> ApprovalOutcome.Refused
+        }
+    }
+
+    private fun approvalParams(prompt: AgentPrompt.Approval, sessionId: String?, choice: ApprovalChoice, all: Boolean?): JsonObject =
+        buildJsonObject {
+            sessionId?.let { put("session_id", it) }
+            // the approval's own id, the one Hermes files it under; without it Hermes would answer the oldest one
+            put("request_id", prompt.params.requestId)
+            put("choice", GatewayJson.encodeToJsonElement(ApprovalChoice.serializer(), choice).jsonPrimitive.content)
+            all?.let { put("all", it) }
+        }
+
+    /** `resolved` of the answer to an `approval.respond`: 1 or more is delivered, 0 is settled elsewhere. */
+    private fun approvalOutcome(response: GatewayFrame.Response): ApprovalOutcome {
         val resolved = (response.frame.result as? JsonObject)?.get("resolved")?.jsonPrimitive?.intOrNull ?: 0
         return if (resolved >= 1) ApprovalOutcome.Delivered else ApprovalOutcome.Settled
+    }
+
+    /**
+     * The chat the request was asked in, resumed once without its transcript, and the answer again under the runtime id
+     * the server gives it now. The resume and the second answer are asked once each: a resume that fails or is refused,
+     * and an answer that is refused again, leave the request open ([ApprovalOutcome.Refused]).
+     */
+    private suspend fun attachAndAnswerAgain(prompt: AgentPrompt.Approval, choice: ApprovalChoice, all: Boolean?): ApprovalOutcome {
+        val asked = prompt.params.sessionId ?: return ApprovalOutcome.Refused
+        val resumed = try {
+            request("session.resume", buildJsonObject {
+                put("session_id", asked)
+                put("defer_history", true)
+                put("omit_messages", true)
+            })
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            return ApprovalOutcome.Refused
+        }
+        if (resumed.frame.error != null) return ApprovalOutcome.Refused
+        val live = (resumed.frame.result as? JsonObject)?.get("session_id")?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() } ?: asked
+        val again = try {
+            request("approval.respond", approvalParams(prompt, live, choice, all))
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            return ApprovalOutcome.Unsent
+        }
+        if (again.frame.error != null) return ApprovalOutcome.Refused
+        return approvalOutcome(again)
     }
 
     /** Single-question clarify; empty string = cancel-all (a result without `answers`, per the contract). */
@@ -1300,8 +1329,9 @@ class GatewayClient(
             // replay from it, so its watermark is forgotten here; asking again on every reconnect, and reading that one
             // refusal as a failed setup, kept a phone that had opened a stored chat from ever coming back online.
             // Events of that session watermarks it anew when they come, and the chat on screen resumes its stored id as
-            // it does after any stale session (GatewayChatPort).
-            if (!isStaleSession(refused)) throw refused
+            // it does after any stale session (GatewayChatPort). Only a session the server says it no longer has is
+            // forgotten (BL-07): a server that cannot answer now, or refuses for another reason, ends the replay as before
+            if (refused.refusal() != Refusal.Gone) throw refused
             watermarks.removeSeq(sessionId)
             return
         }
@@ -1421,9 +1451,6 @@ class GatewayClient(
         private const val EVENT_BUFFER = 1024
         private const val PROMPT_BUFFER = 64
         private const val RESYNC_BUFFER = 16
-
-        /** Hermes' code for a session it no longer has; its answers by durable identity cover what can still be found. */
-        private const val STALE_SESSION = 4001
 
         /** JSON-RPC error code for "method not supported by this client". */
         const val SRQ_UNSUPPORTED_CODE = -32601
