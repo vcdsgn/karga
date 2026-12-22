@@ -413,19 +413,27 @@ class ClientRuntime(
     internal val karga: com.karga.android.ui.karga.chat.KargaLiveChat by lazy {
         val latestStt = kotlinx.coroutines.flow.MutableStateFlow(com.karga.android.net.SttSettings())
         scope.launch { configStore.stt.collect { latestStt.value = it } }
+        // BL-06: the chat's one scope, the main thread's, a child of the runtime's: the controller, the dictation host
+        // and the port change the chat's state there only. Everything else here keeps the runtime's scope.
+        val chat = com.karga.android.ui.karga.chat.chatScope(scope)
+        val onOwnThread = com.karga.android.ui.karga.chat.chatOnMainThread()
         com.karga.android.ui.karga.chat.KargaLiveChat(
-            scope = scope,
+            scope = chat,
             voice = voice,
             settings = { latestStt.value },
             // karga-dev #19: the launch speech check starts once this phone holds speech settings, which a phone
             // paired a moment ago receives seconds after its first chat opens
             settingsArrived = { configStore.stt.first { it.isEnabled } },
+            onOwnThread = onOwnThread,
             port = com.karga.android.ui.karga.chat.GatewayChatPort(
                 clients = _clients,
                 sessions = com.karga.android.net.DataStoreSessionStore.fromContext(appContext),
                 readMemory = { hermesActionsHttp.readMemory() },
                 pins = com.karga.android.net.ChatPinsHttp(config = { activeConfig ?: ConnectionConfig() }, key = key),
-                scope = scope,
+                scope = chat,
+                // BL-06: no large answer is parsed on the chat's thread
+                compute = kotlinx.coroutines.Dispatchers.Default,
+                onOwnThread = onOwnThread,
                 // F19.05: the pictures sent with a message, kept by its row so the reopened chat shows them again
                 sentPictures = com.karga.android.net.FileSentImageStore.fromContext(appContext),
                 profile = { bots.activeName() ?: gatewayProfile.value },
@@ -483,7 +491,7 @@ class ClientRuntime(
 
     /** The demo (K58): the same chat screens over a ready-made conversation, with no server. Built the first time it is entered. */
     internal val demo: com.karga.android.ui.karga.demo.DemoChat by lazy {
-        com.karga.android.ui.karga.demo.DemoChat(scope = scope, voice = voice, cacheDir = appContext.cacheDir)
+        com.karga.android.ui.karga.demo.DemoChat(scope = scope, voice = voice, cacheDir = appContext.cacheDir, onOwnThread = com.karga.android.ui.karga.chat.chatOnMainThread())
     }
 
     // ── N14 (R4c): push-wake — delivery mode, register, the hold machine ──
@@ -701,6 +709,8 @@ class ClientRuntime(
             onForegroundGained = foregroundTracker::onForegroundGained,
             onPhase = connectTiming::mark,
             routing = bots.routing,
+            // BL-06: a resume's rows, a listing or a replay is read off the caller's thread, the chat's when the port asks
+            compute = kotlinx.coroutines.Dispatchers.Default,
         )
         botMarks.reset()
         activeConfig = config

@@ -62,6 +62,8 @@ internal class DemoChat(
     voice: SttController,
     /** Where its two pictures are cached once they are fetched. Emptied when the demo starts. */
     cacheDir: File,
+    /** Whether the calling thread is the chat's own, as a debug build of the app checks it (BL-06). */
+    onOwnThread: () -> Boolean = { true },
 ) {
     init {
         // every launch starts again: nothing the last run cached stays, and the bay fails its first fetch again
@@ -97,12 +99,16 @@ internal class DemoChat(
         cacheFile = { key -> File(File(cacheDir, DemoContent.DEMO_MEDIA_CACHE), key) },
     )
 
+    // BL-06: the chat's one scope, the main thread's, as the paired chat has it
+    private val chatScope = com.karga.android.ui.karga.chat.chatScope(scope)
+
     val live = KargaLiveChat(
-        scope = scope,
+        scope = chatScope,
         voice = voice,
         settings = { SttSettings() },
         port = port,
-        makeController = { port -> DemoChatController(port, scope, ask) },
+        onOwnThread = onOwnThread,
+        makeController = { port -> DemoChatController(port, chatScope, ask, onOwnThread) },
         client = offlineClient(),
     )
 
@@ -217,7 +223,8 @@ internal class DemoChatController(
     port: TypedChatPort,
     scope: CoroutineScope,
     private val ask: () -> Unit,
-) : TypedChatController(port, scope) {
+    onOwnThread: () -> Boolean = { true },
+) : TypedChatController(port, scope, onOwnThread = onOwnThread) {
     /** Nothing runs in the demo, and the waiting turns are only shown: every conversation opens from any other. */
     override val opensWhileBusy = true
 

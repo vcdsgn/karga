@@ -29,13 +29,16 @@ import com.karga.android.ui.karga.chat.KargaAttachKind
 import com.karga.android.ui.karga.chat.KargaGoalStatus
 import com.karga.android.ui.karga.chat.goalFromText
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.test.setMain
 import okhttp3.Request
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -43,6 +46,8 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
+import org.junit.AfterClass
+import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
@@ -58,12 +63,26 @@ class DemoChatTest {
     private val dispatcher = UnconfinedTestDispatcher()
     private val scope = TestScope(dispatcher)
 
+    /** The demo's chat runs on the main thread's scope (BL-06): here that is the test's own dispatcher. */
+    @Before
+    fun main() = Dispatchers.setMain(dispatcher)
+
     /** How many times the sheet was asked for. */
     private var asked = 0
     private val ask: () -> Unit = { asked++ }
 
     @get:Rule
     val temp = TemporaryFolder()
+
+    companion object {
+        /**
+         * Main stays set for the whole class: a demo built by one test can still be returning from the I/O dispatcher
+         * (its speech check) when the next one begins, and a coroutine that resumes on an unset Main fails the test.
+         */
+        @JvmStatic
+        @AfterClass
+        fun noMain() = Dispatchers.resetMain()
+    }
 
     // ── the data interface: reads ──────────────────────────────────────────────────────────────────────────────
 

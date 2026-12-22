@@ -156,11 +156,11 @@ Written 2026-12-22 from a read of the whole repository at `a2ff4516`, the open i
 | --- | --- | --- |
 | Server wire | `C/wire.rs` | BL-03, then the server half of BL-11 |
 | Server push | `C/observer.rs` | BL-05 |
-| Chat core | `A/ui/karga/chat/GatewayChatPort.kt`, `A/ui/chat/TypedChat.kt` | BL-06, BL-07, BL-09, BL-08, BL-10, BL-16, BL-11, BL-12, BL-40, BL-31, BL-32 |
+| Chat core | `A/ui/karga/chat/GatewayChatPort.kt`, `A/ui/chat/TypedChat.kt` | BL-07, BL-09, BL-08, BL-10, BL-16, BL-11, BL-12, BL-54, BL-40, BL-31, BL-32 |
 | Notices | `A/notify/`, `A/ClientRuntime.kt`, `A/MainActivity.kt` | BL-13, BL-14, BL-15, BL-35, BL-33 |
 | Screens | `A/ui/chat/KargaChatScreen.kt`, `KargaChatStage.kt`, `KargaChatsHost.kt` | BL-20 to BL-27, then BL-36, BL-37, BL-46 |
 | Mac | `karga-client-macos/` | BL-50, BL-51, BL-52 |
-| Any | tools, CI, single files | BL-17, BL-30, BL-34, BL-38, BL-39, BL-41 to BL-45, BL-47, BL-48, BL-53 |
+| Any | tools, CI, single files | BL-17, BL-30, BL-34, BL-38, BL-39, BL-41 to BL-45, BL-47, BL-48, BL-53, BL-55 |
 
 **Release gates.** The app is ready for people other than V when stages 1 and 2 are done, BL-30's numbers are recorded and BL-42's scenarios pass on a device. Stage 3 and 4 items that are left then are known and listed, not discovered by users.
 
@@ -200,21 +200,6 @@ Lane: server push · Size M · Priority 1 · New · Built; the device step is op
 The wake watcher rings at once, and once per prompt, for the events and the requests by which Hermes asks, for a prompt that already waits when it attaches to a chat, and for a chat it does not hold (DESIGN.md, Notifications).
 
 **Done.** On a device in Instant mode, with the app closed: a command that needs approval brings a notice, and the tap opens the card (BL-14).
-
-#### BL-06 The chat's state changes on one thread
-Lane: chat core, first · Size M · Priority 1 · New · *Proven* under stress
-
-**Why.** `TypedChatController` says it is confined to the UI thread and changes its state by read, modify, write. It is given the runtime's scope, which is `Dispatchers.Default` (`KargaLiveChat`, `ClientRuntime.scope`), while typing, Send and Stop come from the main thread. In a stress test wired the same way, 20 of 20 runs lost reply text and 13 of 20 stayed "running" for good, because the turn's end was overwritten. Real typing collides far less often, but a lost end is exactly "Thinking" that never goes away.
-
-**Change**
-1. Give the controller and `KargaDictationHost` a scope on `Dispatchers.Main.immediate`, in `KargaLiveChat` and in `DemoChat`.
-2. The port's suspending functions are then called from the main thread: move decoding and mapping (`decodeSessionResume`, `rowsOf`, `StoredChats.rows`, `modelChoiceRows`) onto `Dispatchers.Default` inside the port, so no large answer is parsed on the main thread.
-3. Replace `mutableState.value = mutableState.value…` by `mutableState.update { }` where the new state depends on the old one.
-4. Assert the thread in debug builds, so the rule cannot rot again.
-
-**Tests.** A stress test like the probe: 4,000 pieces while the draft is edited, 20 rounds, nothing lost, no turn left running. The existing controller tests pass unchanged.
-
-**Done.** The stress test is in the suite and passes 100 times in a row.
 
 #### BL-07 A refusal never moves the user into a new chat
 Lane: chat core · Size M · Priority 1 · The strongest cause found for #23 · *Proven*
@@ -690,6 +675,26 @@ Lane: any · Size S · Priority 2 · K67 · *Proven*
 **Tests.** A `PATH` with another `karga-core` first: the one beside the program is chosen.
 
 **Done.** With Karga installed, `karga run` from a checkout logs the checkout's commit. Until then: `PATH=<build folder>:$PATH`.
+
+#### BL-54 Two reads of one chat keep their order
+Lane: chat core · Size S · Priority 2 · New · *Read*
+
+**Why.** Everything in `GatewayChatPort` runs on one thread, but two of its reads can be under way at once. (1) `refreshRows`, after another device's turn, and `beginTurn`'s ask for the turn that follows: whichever answers last puts its rows on screen, so older rows can replace newer text. (2) `settleOnReturn` and `reattach` call `endTurn()` after their answer, which clears `runningTurnId` of a turn whose `beginTurn` is still asking: its rows then name the turn `joined`, and `TurnStarted` appends a second, empty one. Both windows are short, and neither was seen on a device.
+
+**Change.** A read says at its start which one it is; an answer that is not of the latest read changes nothing. `endTurn()` ends the turn the answer was asked about, not one that began meanwhile.
+
+**Tests.** With the scripted transport, both pairs answered in reverse order: one turn, with the newer text.
+
+**Done.** The tests pass.
+
+#### BL-55 Comments and tests say what the code does, not who asked for it
+Lane: any · Size S · Priority 3 · Hard rule 10 · *Read*
+
+**Why.** About 200 comments, test names and messages in the sources name the maintainer or tell what was seen on their phone, from before the rule.
+
+**Change.** Reword them to the fault and the behaviour, and keep the decision number and the issue. No code changes.
+
+**Done.** A search for the maintainer's initial in comments finds none, and the diff touches comments and test names only.
 
 ### Stage 5: the Mac client
 

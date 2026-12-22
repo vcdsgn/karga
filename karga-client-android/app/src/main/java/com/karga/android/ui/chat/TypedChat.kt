@@ -22,6 +22,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.takeWhile
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
@@ -122,6 +123,9 @@ internal fun android.content.SharedPreferences.takeWaiting(chat: String): List<W
 
 /** The reason a refused attachment shows on its tile (F19.06). Copy pending Figma; a decision to confirm. */
 internal const val ATTACH_FAILED_REASON = "Could not attach. Try again."
+
+/** BL-06: the rule, as a debug build of the app checks every change of the chat's state against it. */
+internal const val OWN_THREAD_RULE = "The chat's state changes on one thread only, and this change came from another thread"
 
 /** The context counters for this chat (F21), from session.usage. A null field is unknown, and nothing is guessed. */
 internal data class ContextUsage(val model: String, val used: Long?, val max: Long?, val percent: Int?, val compressions: Int)
@@ -1019,12 +1023,19 @@ internal data class TypedChatState(
 /**
  * UI-thread confined. The composition owns the scope and cancels it on exit. Open for the demo's stand-in (K58), which
  * turns every change into the call-to-action sheet; the reads are the base's.
+ *
+ * BL-06: the state changes on the scope's one thread only, so a read, a decision and a write are never interleaved with
+ * another's: the scope is the chat's ([com.karga.android.ui.karga.chat.chatScope]), typing, Send and Stop come from the
+ * main thread, and the port's events are collected there too. Every write goes through [write], which checks
+ * [onOwnThread] first: a debug build of the app passes the main-thread check, and the default checks nothing.
  */
 internal open class TypedChatController(
     private val port: TypedChatPort,
     private val scope: CoroutineScope,
     /** Where a staged picture is opened for its tile copy; the default keeps that off the main thread. */
     private val previewDispatcher: CoroutineDispatcher = Dispatchers.Default,
+    /** Whether the calling thread is the controller's own; every write of its state is checked against it ([write]). */
+    private val onOwnThread: () -> Boolean = { true },
 ) {
     private val mutableState = MutableStateFlow(TypedChatState())
     val state = mutableState.asStateFlow()
@@ -1037,6 +1048,16 @@ internal open class TypedChatController(
     /** When the newest turn was begun ([System.nanoTime]), so a resync asked before it cannot end it. */
     private var turnBegunAt = Long.MIN_VALUE
 
+    /**
+     * BL-06: the one place the controller's state is written, and only on its own thread. A change is a function of the
+     * state as it is when the write lands, so nothing of the state is read and written back around another's write;
+     * a value decided from a read on the same thread is passed as it is.
+     */
+    private fun <T> MutableStateFlow<T>.write(update: (T) -> T) {
+        check(onOwnThread()) { OWN_THREAD_RULE }
+        update(update)
+    }
+
     init {
         scope.launch { port.resyncs.collect { resync(it) } }
         // turns of the open chat that this phone did not start, live (M2.0); a watch that fails ends quietly
@@ -1044,7 +1065,7 @@ internal open class TypedChatController(
             try {
                 port.watch().collect { update ->
                     val was = mutableState.value
-                    mutableState.value = was.apply(update)
+                    mutableState.write { it.apply(update) }
                     ended(was)
                 }
             } catch (cancelled: CancellationException) {
@@ -1068,7 +1089,7 @@ internal open class TypedChatController(
         resyncTurns(update)
         // what the server still waits for goes on the running turn, whichever way the rows went (karga #22)
         val waiting = update.waiting ?: return
-        mutableState.value = mutableState.value.awaiting(waiting)
+        mutableState.write { it.awaiting(waiting) }
         ended(was)
     }
 
@@ -1085,10 +1106,12 @@ internal open class TypedChatController(
                 // the server's rows are the truth, the running turn among them; a prompt this phone sent whose submit
                 // is not answered yet is not among them, so it stays where it is
                 val waiting = current.turns.lastOrNull()?.takeIf { it.status == TypedChatTurn.Status.Sending && it.turnId == null && !server.endsWith(it.prompt) }
-                mutableState.value = current.copy(
-                    turns = if (waiting != null) server + waiting else server,
-                    runningTurnId = serverRunning.turnId,
-                )
+                mutableState.write {
+                    current.copy(
+                        turns = if (waiting != null) server + waiting else server,
+                        runningTurnId = serverRunning.turnId,
+                    )
+                }
                 return
             }
             if (turnBegunAt > update.askedAt) return
@@ -1098,7 +1121,7 @@ internal open class TypedChatController(
             when {
                 // the server still holds the phone's prompt in its queue behind another device's turn: it keeps waiting
                 queued != null && runningHere != null && runningHere !== last ->
-                    mutableState.value = current.copy(turns = server, runningTurnId = null)
+                    mutableState.write { current.copy(turns = server, runningTurnId = null) }
                 // the prompt ran and ended while this phone was not listening: the server's rows replace the screen's
                 server != null && server.endsWith(last.prompt) -> endOwn(current.copy(turns = server, runningTurnId = null))
                 // the same, and another turn followed it on the server: its row is behind the turns the screen shows before
@@ -1120,7 +1143,7 @@ internal open class TypedChatController(
         if (server.isNullOrEmpty()) return
         if (update.running) {
             // a turn runs on the server while nothing runs here (the phone joined it, M2.0): it is shown in flight
-            if (serverRunning != null) mutableState.value = current.copy(turns = server, runningTurnId = serverRunning.turnId)
+            if (serverRunning != null) mutableState.write { current.copy(turns = server, runningTurnId = serverRunning.turnId) }
             return
         }
         val last = current.turns.lastOrNull()
@@ -1133,14 +1156,14 @@ internal open class TypedChatController(
             (last?.turnId != null && server.endsWith(last.prompt) && server.last().reply != last.reply) ||
             // one whose prompt the phone never learned (the server was slow to say whose turn it was): its row is empty here
             (last?.turnId != null && last.prompt.isBlank())
-        if (missed) mutableState.value = current.copy(turns = server, runningTurnId = null)
+        if (missed) mutableState.write { current.copy(turns = server, runningTurnId = null) }
     }
 
     /** The phone's own turn is over: its stream is stopped, and a late update of it is ignored. */
     private fun endOwn(state: TypedChatState) {
         generation++
         active?.cancel()
-        mutableState.value = state
+        mutableState.write { state }
     }
 
     /** Whether the last of these turns is the prompt [prompt] (the server's copy may carry attachment refs after it). */
@@ -1169,7 +1192,7 @@ internal open class TypedChatController(
     }
 
     fun edit(value: String) {
-        mutableState.value = mutableState.value.withDraft(value).copy(composerNote = null)
+        mutableState.write { it.withDraft(value).copy(composerNote = null) }
     }
 
     /**
@@ -1181,7 +1204,7 @@ internal open class TypedChatController(
         val text = mutableState.value.composerNote ?: return
         noteTimer = scope.launch {
             delay(TRANSIENT_LINE_MS)
-            if (mutableState.value.composerNote == text) mutableState.value = mutableState.value.copy(composerNote = null)
+            mutableState.write { if (it.composerNote == text) it.copy(composerNote = null) else it }
         }
     }
 
@@ -1215,7 +1238,7 @@ internal open class TypedChatController(
                     return
                 }
                 if (attached.any { it.attachment.state is KargaAttachState.Failed }) {
-                    mutableState.value = live.givenBack(head.copy(staged = attached), note = com.karga.android.ui.karga.chat.KargaChatCopy.ATTACH_FAILED_NOTE)
+                    mutableState.write { live.givenBack(head.copy(staged = attached), note = com.karga.android.ui.karga.chat.KargaChatCopy.ATTACH_FAILED_NOTE) }
                     noteShown()
                     continue
                 }
@@ -1256,7 +1279,7 @@ internal open class TypedChatController(
         val current = mutableState.value
         val message = current.waiting.getOrNull(index) ?: return
         val rest = current.copy(waiting = current.waiting.filterIndexed { i, _ -> i != index })
-        mutableState.value = rest.givenBack(message)
+        mutableState.write { rest.givenBack(message) }
     }
 
     /**
@@ -1269,11 +1292,13 @@ internal open class TypedChatController(
         val current = mutableState.value
         val (plain, withPictures) = messages.partition { it.staged.isEmpty() }
         val back = withPictures.map { message -> message.copy(staged = message.staged.map { it.copy(id = ++attachmentSeq) }) }
-        mutableState.value = current.copy(
-            waiting = current.waiting + plain,
-            draft = (back.map { it.text } + listOfNotNull(current.draft.takeIf { it.isNotBlank() })).joinToString("\n\n"),
-            staged = back.flatMap { it.staged } + current.staged,
-        )
+        mutableState.write {
+            current.copy(
+                waiting = current.waiting + plain,
+                draft = (back.map { it.text } + listOfNotNull(current.draft.takeIf { it.isNotBlank() })).joinToString("\n\n"),
+                staged = back.flatMap { it.staged } + current.staged,
+            )
+        }
         scope.launch { release() }
     }
 
@@ -1282,7 +1307,7 @@ internal open class TypedChatController(
         val current = mutableState.value
         if (current.waiting.isEmpty()) return
         val messages = current.waiting.toTypedArray()
-        mutableState.value = current.copy(waiting = emptyList()).givenBack(*messages)
+        mutableState.write { current.copy(waiting = emptyList()).givenBack(*messages) }
     }
 
     /**
@@ -1298,8 +1323,9 @@ internal open class TypedChatController(
         val question = turn.question ?: return answerSecretWithDraft(before, turn, text)
         if (question.answer != null) return false
         if (!port.answerQuestion(question.requestId, text)) return false
-        mutableState.value = before.withTurn(turn) { copy(question = question.copy(answer = text)) }
-            .copy(draft = "", draftSource = PromptSource.Typed)
+        mutableState.write {
+            before.withTurn(turn) { copy(question = question.copy(answer = text)) }.copy(draft = "", draftSource = PromptSource.Typed)
+        }
         return true
     }
 
@@ -1307,13 +1333,12 @@ internal open class TypedChatController(
     private fun answerSecretWithDraft(before: TypedChatState, turn: TypedChatTurn, text: String): Boolean {
         val secret = turn.secret ?: return false
         if (!port.answerSecret(secret.requestId, text)) return false
-        mutableState.value = before.withTurn(turn) { copy(secret = null) }
-            .copy(draft = "", draftSource = PromptSource.Typed)
+        mutableState.write { before.withTurn(turn) { copy(secret = null) }.copy(draft = "", draftSource = PromptSource.Typed) }
         return true
     }
 
     fun useOriginal() {
-        mutableState.value = mutableState.value.useOriginal()
+        mutableState.write { it.useOriginal() }
     }
 
     /**
@@ -1323,10 +1348,10 @@ internal open class TypedChatController(
     fun acceptDictation(text: String) {
         // clean-up switched off (F25.03): the words land as heard, with no chip claiming anything
         if (refiner != null && !refineEnabled()) {
-            mutableState.value = mutableState.value.acceptDictation(text, null, DictationCleanup.Original)
+            mutableState.write { it.acceptDictation(text, null, DictationCleanup.Original) }
             return
         }
-        mutableState.value = mutableState.value.acceptDictation(text, null, DictationCleanup.NotRefined)
+        mutableState.write { it.acceptDictation(text, null, DictationCleanup.NotRefined) }
         refine()
     }
 
@@ -1344,10 +1369,10 @@ internal open class TypedChatController(
         val run = refiner ?: return
         val source = mutableState.value.draftSource as? PromptSource.Dictated ?: return
         if (source.cleanup != DictationCleanup.NotRefined) return
-        mutableState.value = mutableState.value.refining()
+        mutableState.write { it.refining() }
         scope.launch {
             val result = runCatching { run(source.original) }.getOrNull()
-            mutableState.value = mutableState.value.refined(source.original, result)
+            mutableState.write { it.refined(source.original, result) }
         }
     }
 
@@ -1363,7 +1388,7 @@ internal open class TypedChatController(
             if (before.busy && before.staged.isEmpty() && answerWithDraft(before)) return
             // karga-dev #21: a file still going up belongs to this message: nothing leaves before it is ready
             if (before.staged.any { it.attachment.state is KargaAttachState.Uploading }) {
-                mutableState.value = before.copy(composerNote = com.karga.android.ui.karga.chat.KargaChatCopy.STILL_UPLOADING)
+                mutableState.write { before.copy(composerNote = com.karga.android.ui.karga.chat.KargaChatCopy.STILL_UPLOADING) }
                 noteShown()
                 return
             }
@@ -1371,7 +1396,7 @@ internal open class TypedChatController(
             // with what is staged with it, and goes when nothing runs (release). It used to be steered into the reply:
             // Hermes delivers a steer only once the current tool batch ends, and joins those typed meanwhile into one row.
             if (before.draft.isBlank()) return
-            mutableState.value = before.held()
+            mutableState.write { before.held() }
             return
         }
         if (!before.canSend) return
@@ -1393,13 +1418,13 @@ internal open class TypedChatController(
                 val up = live.copy(staged = live.staged.map { item -> attached.firstOrNull { it.id == item.id } ?: item })
                 when {
                     attached.any { it.attachment.state is KargaAttachState.Failed } -> {
-                        mutableState.value = up.copy(composerNote = com.karga.android.ui.karga.chat.KargaChatCopy.ATTACH_FAILED_NOTE)
+                        mutableState.write { up.copy(composerNote = com.karga.android.ui.karga.chat.KargaChatCopy.ATTACH_FAILED_NOTE) }
                         noteShown()
                     }
                     // a reply began meanwhile: nothing starts now, and the pictures come off the server again, so that reply cannot take them
                     live.busy -> {
                         takeOff(attached)
-                        mutableState.value = live
+                        mutableState.write { live }
                     }
                     else -> sendNow(up)
                 }
@@ -1418,9 +1443,11 @@ internal open class TypedChatController(
             staged = emptyList(),
             turns = begun.turns.dropLast(1) + begun.turns.last().copy(attachments = ready.map { it.attachment }),
         )
-        mutableState.value = composer?.let {
-            sent.copy(draft = it.draft, draftSource = it.draftSource, staged = it.staged, composerNote = it.composerNote)
-        } ?: sent
+        mutableState.write {
+            composer?.let {
+                sent.copy(draft = it.draft, draftSource = it.draftSource, staged = it.staged, composerNote = it.composerNote)
+            } ?: sent
+        }
         // a new message ends the listening for the previous turn, so its late review summary is not shown here
         stream(composedPrompt(before), request, pictures)
     }
@@ -1434,7 +1461,7 @@ internal open class TypedChatController(
                 port.send(text, pictures).takeWhile { update ->
                     if (request != generation) return@takeWhile false
                     val was = mutableState.value
-                    mutableState.value = was.apply(update)
+                    mutableState.write { it.apply(update) }
                     ended(was)
                     // keep listening after Complete: Hermes sends its background review summary afterwards
                     true
@@ -1444,7 +1471,7 @@ internal open class TypedChatController(
             }
             if (request == generation) {
                 val was = mutableState.value
-                mutableState.value = was.streamEnded()
+                mutableState.write { it.streamEnded() }
                 ended(was)
             }
         }
@@ -1464,7 +1491,7 @@ internal open class TypedChatController(
         val request = ++generation
         // the bubble is the command as it was typed; the staged files stay in the composer
         val begun = base.copy(draft = display, draftSource = PromptSource.Typed, staged = emptyList()).begin()
-        mutableState.value = begun.copy(staged = base.staged)
+        mutableState.write { begun.copy(staged = base.staged) }
         stream(message, request)
         return true
     }
@@ -1482,7 +1509,7 @@ internal open class TypedChatController(
         val turn = current.cardTurn() ?: return false
         val secret = turn.secret ?: return false
         if (!port.answerSecret(secret.requestId, value)) return false
-        mutableState.value = current.withTurn(turn) { copy(secret = null) }
+        mutableState.write { current.withTurn(turn) { copy(secret = null) } }
         return true
     }
 
@@ -1493,7 +1520,7 @@ internal open class TypedChatController(
         val question = turn.question ?: return
         if (question.answer != null) return
         if (!port.answerQuestion(question.requestId, answer)) return
-        mutableState.value = current.withTurn(turn) { copy(question = question.copy(answer = answer)) }
+        mutableState.write { current.withTurn(turn) { copy(question = question.copy(answer = answer)) } }
     }
 
     open fun answerApproval(answer: TurnApprovalAnswer) {
@@ -1502,7 +1529,7 @@ internal open class TypedChatController(
         val approval = turn.approval ?: return
         if (approval.answered != null) return
         if (!port.answer(approval.requestId, answer)) return
-        mutableState.value = current.withTurn(turn) { copy(approval = approval.copy(answered = answer)) }
+        mutableState.write { current.withTurn(turn) { copy(approval = approval.copy(answered = answer)) } }
     }
 
     /** The turn whose cards are on screen (M2.0): the running one, else the last. */
@@ -1524,11 +1551,11 @@ internal open class TypedChatController(
         val runningHere = current.turns.firstOrNull { it.turnId != null && it.turnId == current.runningTurnId }
         if (runningHere != null && runningHere !== current.turns.last()) {
             // another device's turn runs and the phone's own prompt waits behind it: only the running turn ends here
-            mutableState.value = current.runningEnded()
+            mutableState.write { current.runningEnded() }
         } else {
             generation++
             active?.cancel()
-            mutableState.value = current.streamEnded()
+            mutableState.write { current.streamEnded() }
         }
         giveBackWaiting()
         scope.launch { port.interrupt() }
@@ -1561,7 +1588,7 @@ internal open class TypedChatController(
     fun loadHistory() {
         if (historyLoaded) return
         historyLoaded = true
-        if (mutableState.value.turns.isEmpty()) mutableState.value = mutableState.value.copy(loadingChat = true)
+        mutableState.write { if (it.turns.isEmpty()) it.copy(loadingChat = true) else it }
         scope.launch {
             val turns = try {
                 port.history()
@@ -1571,13 +1598,15 @@ internal open class TypedChatController(
                 emptyList()
             }
             val restored = turns.isNotEmpty() && mutableState.value.turns.isEmpty()
-            mutableState.value = if (restored) {
-                // a turn the server has running as the chat is read is shown in flight, and followed (M2.0)
-                mutableState.value.copy(turns = turns, loadingChat = false, runningTurnId = runningId(turns))
-            } else {
-                mutableState.value.copy(loadingChat = false)
+            mutableState.write {
+                if (restored) {
+                    // a turn the server has running as the chat is read is shown in flight, and followed (M2.0)
+                    it.copy(turns = turns, loadingChat = false, runningTurnId = runningId(turns))
+                } else {
+                    it.copy(loadingChat = false)
+                }
             }
-            if (restored) shown.value++
+            if (restored) shown.write { it + 1 }
         }
     }
 
@@ -1607,10 +1636,10 @@ internal open class TypedChatController(
     fun openChat(id: String): Boolean {
         if (mutableState.value.busy && !opensWhileBusy) return false
         generation++
-        shown.value++
+        shown.write { it + 1 }
         val before = mutableState.value
         // the chat being opened shows placeholders at once, not the previous chat and not the empty greeting
-        mutableState.value = TypedChatState(draft = before.draft, loadingChat = true)
+        mutableState.write { TypedChatState(draft = before.draft, loadingChat = true) }
         scope.launch {
             val turns = try {
                 port.openChat(id)
@@ -1620,7 +1649,7 @@ internal open class TypedChatController(
                 emptyList()
             }
             // a chat that could not be loaded leaves the one before it, never its placeholders
-            mutableState.value = if (turns.isNotEmpty()) TypedChatState(draft = before.draft, turns = turns, runningTurnId = runningId(turns)) else before.copy(loadingChat = false)
+            mutableState.write { if (turns.isNotEmpty()) TypedChatState(draft = before.draft, turns = turns, runningTurnId = runningId(turns)) else before.copy(loadingChat = false) }
         }
         return true
     }
@@ -1632,15 +1661,15 @@ internal open class TypedChatController(
      */
     fun switchBot(id: String?, draft: String) {
         generation++
-        shown.value++
+        shown.write { it + 1 }
         val mine = generation
         active?.cancel()
         if (id == null) {
             leaveForNewChat()
-            mutableState.value = TypedChatState(draft = draft)
+            mutableState.write { TypedChatState(draft = draft) }
             return
         }
-        mutableState.value = TypedChatState(draft = draft, loadingChat = true)
+        mutableState.write { TypedChatState(draft = draft, loadingChat = true) }
         scope.launch {
             val turns = try {
                 port.openChat(id)
@@ -1654,9 +1683,9 @@ internal open class TypedChatController(
             if (turns.isEmpty()) {
                 port.leaveChat()
                 port.forgetSession()
-                mutableState.value = TypedChatState(draft = typed)
+                mutableState.write { TypedChatState(draft = typed) }
             } else {
-                mutableState.value = TypedChatState(draft = typed, turns = turns, runningTurnId = runningId(turns))
+                mutableState.write { TypedChatState(draft = typed, turns = turns, runningTurnId = runningId(turns)) }
             }
         }
     }
@@ -1677,9 +1706,9 @@ internal open class TypedChatController(
         val last = current.turns.lastOrNull() ?: return
         if (current.busy || last.prompt.isBlank()) return
         val typed = current.draft
-        mutableState.value = current.copy(draft = last.prompt)
+        mutableState.write { current.copy(draft = last.prompt) }
         send()
-        mutableState.value = mutableState.value.copy(draft = typed)
+        mutableState.write { it.copy(draft = typed) }
     }
 
     /** The text sent to Hermes: the draft, then the references of the attachments that are ready (F19). */
@@ -1693,7 +1722,7 @@ internal open class TypedChatController(
     open fun addAttachment(name: String, size: String, kind: KargaAttachKind, mime: String, bytes: ByteArray) {
         val id = ++attachmentSeq
         val tile = KargaAttachment(name, size, kind, KargaAttachState.Uploading(null))
-        mutableState.value = mutableState.value.copy(staged = mutableState.value.staged + StagedAttachment(id, tile, ref = null))
+        mutableState.write { it.copy(staged = it.staged + StagedAttachment(id, tile, ref = null)) }
         scope.launch {
             // the tiles show the photo itself where the phone can open one (F19.03–F19.05); a file keeps its glyph.
             // Made before the upload so the ring runs over the picture, and off the main thread.
@@ -1702,14 +1731,18 @@ internal open class TypedChatController(
             } else {
                 runCatching { withContext(previewDispatcher) { picturePreview(bytes) } }.getOrNull()
             }
-            mutableState.value = mutableState.value.withStaged(id) { item ->
-                item.copy(attachment = item.attachment.copy(preview = preview))
+            mutableState.write {
+                it.withStaged(id) { item ->
+                    item.copy(attachment = item.attachment.copy(preview = preview))
+                }
             }
             // karga-dev #21: while a reply runs, or a message waits, the picture stays on the phone: the server hands what it
             // holds to whichever turn starts next. It goes up right before its own message.
             if (mutableState.value.let { it.busy || it.waiting.isNotEmpty() }) {
-                mutableState.value = mutableState.value.withStaged(id) { item ->
-                    item.copy(attachment = item.attachment.copy(state = KargaAttachState.Ready), held = HeldAttachment(mime, bytes))
+                mutableState.write {
+                    it.withStaged(id) { item ->
+                        item.copy(attachment = item.attachment.copy(state = KargaAttachState.Ready), held = HeldAttachment(mime, bytes))
+                    }
                 }
                 return@launch
             }
@@ -1720,11 +1753,13 @@ internal open class TypedChatController(
             } catch (failure: Exception) {
                 null
             }
-            mutableState.value = mutableState.value.withStaged(id) { item ->
-                if (attached == null) {
-                    item.copy(attachment = item.attachment.copy(state = KargaAttachState.Failed(ATTACH_FAILED_REASON)))
-                } else {
-                    item.copy(attachment = item.attachment.copy(state = KargaAttachState.Ready), ref = attached.ref, path = attached.path)
+            mutableState.write {
+                it.withStaged(id) { item ->
+                    if (attached == null) {
+                        item.copy(attachment = item.attachment.copy(state = KargaAttachState.Failed(ATTACH_FAILED_REASON)))
+                    } else {
+                        item.copy(attachment = item.attachment.copy(state = KargaAttachState.Ready), ref = attached.ref, path = attached.path)
+                    }
                 }
             }
         }
@@ -1734,7 +1769,7 @@ internal open class TypedChatController(
     fun refuseAttachment(name: String, size: String, kind: KargaAttachKind, reason: String) {
         val id = ++attachmentSeq
         val tile = KargaAttachment(name, size, kind, KargaAttachState.Failed(reason))
-        mutableState.value = mutableState.value.copy(staged = mutableState.value.staged + StagedAttachment(id, tile, ref = null))
+        mutableState.write { it.copy(staged = it.staged + StagedAttachment(id, tile, ref = null)) }
     }
 
     /** The context counters for this chat (F21), read only. */
@@ -1825,7 +1860,7 @@ internal open class TypedChatController(
     fun removeAttachment(id: Int) {
         val current = mutableState.value
         val item = current.staged.firstOrNull { it.id == id } ?: return
-        mutableState.value = current.copy(staged = current.staged.filter { it.id != id })
+        mutableState.write { current.copy(staged = current.staged.filter { it.id != id }) }
         val path = item.path ?: return
         scope.launch {
             val off = try {
@@ -1835,18 +1870,20 @@ internal open class TypedChatController(
             } catch (failure: Exception) {
                 false
             }
-            mutableState.value = mutableState.value.copy(
-                composerNote = if (off) com.karga.android.ui.karga.chat.KargaChatCopy.ATTACH_REMOVED else com.karga.android.ui.karga.chat.KargaChatCopy.ATTACH_STILL_ON_SERVER,
-            )
+            mutableState.write {
+                it.copy(
+                    composerNote = if (off) com.karga.android.ui.karga.chat.KargaChatCopy.ATTACH_REMOVED else com.karga.android.ui.karga.chat.KargaChatCopy.ATTACH_STILL_ON_SERVER,
+                )
+            }
             noteShown()
         }
     }
 
     open fun newChat() {
         generation++
-        shown.value++
+        shown.write { it + 1 }
         active?.cancel()
         leaveForNewChat()
-        mutableState.value = TypedChatState()
+        mutableState.write { TypedChatState() }
     }
 }

@@ -60,6 +60,12 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.withContext
+import kotlin.coroutines.CoroutineContext
+import kotlin.coroutines.EmptyCoroutineContext
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.booleanOrNull
@@ -117,6 +123,10 @@ class ConnectionLostException(detail: String) : IllegalStateException("connectio
 /** The client was stopped while a call was in flight or parked. */
 class ClientStoppedException : IllegalStateException("gateway client stopped")
 
+/** The open requests of a resume's answer alone (BL-06), read where the answer arrives while its rows are decoded elsewhere. */
+@Serializable
+private class OpenRequestsOnly(@SerialName("open_requests") val openRequests: List<OpenRequestEntry>? = null)
+
 /**
  * The A3 transport orchestrator: everything between a raw [GatewayTransport]
  * and the app.
@@ -164,6 +174,12 @@ class GatewayClient(
     private val onLinkWarning: (String) -> Unit = LinkLog::warn,
     /** Bots (karga-dev #15): names each frame's bot and learns which bot each session is; null names none. */
     private val routing: BotRouting? = null,
+    /**
+     * BL-06: where the helpers read an answer that can be large (a resume's rows, a listing, a replay): never on the
+     * caller's thread, which is the chat's when the port asks. The caller gets the answer back on its own thread.
+     * Empty by default, so a test keeps its own scheduler.
+     */
+    private val compute: CoroutineContext = EmptyCoroutineContext,
 ) : ConnectionOwner.Link {
 
     private val ownJobs = SupervisorJob(scope.coroutineContext[Job])
@@ -974,16 +990,24 @@ class GatewayClient(
         return Gateway.decodeSessionCreate(response)
     }
 
-    suspend fun sessionResume(params: SessionResumeParams): SessionResumeResult {
+    /**
+     * BL-06: [onAnswer] runs where the answer arrives, on the caller's thread, before its rows are decoded on
+     * [compute]: the router counts there what reached it before the answer, whose text the rows hold. The open
+     * requests are read there too, small as they are: a withdrawal the socket delivers during the decode is handled
+     * first, and a list read after it would put the withdrawn request back as open, a card that cannot be answered.
+     */
+    suspend fun sessionResume(params: SessionResumeParams, onAnswer: () -> Unit = {}): SessionResumeResult {
         val id = nextRpcId()
         // X1-B: the seed request is the one call whose answer V is waiting for, and a
         // response frame cannot overtake a replayed one — so it goes out as soon as
         // the socket is up rather than behind capabilities' round trip.
         val response = rpc(id, Gateway.sessionResume(id, params), sendEarly = true)
         learnFence(response.frame.result as? JsonObject, authoritative = true)
-        val resumed = Gateway.decodeSessionResume(response)
-        rememberOpenRequests(resumed.openRequests)
-        return resumed
+        if (response.frame.error == null) {
+            onAnswer()
+            rememberOpenRequests(openRequestsOf(response.frame.result))
+        }
+        return withContext(compute) { Gateway.decodeSessionResume(response) }
     }
 
     suspend fun sessionMostRecent(): SessionMostRecentResult {
@@ -993,13 +1017,15 @@ class GatewayClient(
 
     suspend fun sessionList(): SessionListResult {
         val id = nextRpcId()
-        return Gateway.decodeSessionList(rpc(id, Gateway.sessionList(id)))
+        val response = rpc(id, Gateway.sessionList(id))
+        return withContext(compute) { Gateway.decodeSessionList(response) }
     }
 
     /** E1: the title-registry lookup (`session.list {title, include_hidden}` — Desktop's canonical-chat resolve). */
     suspend fun sessionList(params: SessionListParams): SessionListResult {
         val id = nextRpcId()
-        return Gateway.decodeSessionList(rpc(id, Gateway.sessionList(id, params)))
+        val response = rpc(id, Gateway.sessionList(id, params))
+        return withContext(compute) { Gateway.decodeSessionList(response) }
     }
 
     /**
@@ -1061,7 +1087,8 @@ class GatewayClient(
 
     suspend fun eventsSince(sessionId: String, lastSeen: Long): SessionEventsSinceResult {
         val id = nextRpcId()
-        return Gateway.decodeEventsSince(rpc(id, Gateway.eventsSince(id, sessionId, lastSeen)))
+        val response = rpc(id, Gateway.eventsSince(id, sessionId, lastSeen))
+        return withContext(compute) { Gateway.decodeEventsSince(response) }
     }
 
     /**
@@ -1265,7 +1292,8 @@ class GatewayClient(
     private suspend fun replayOneSession(sessionId: String, lastSeen: Long) {
         val id = nextRpcId()
         val result = try {
-            Gateway.decodeEventsSince(performRpc(id, Gateway.eventsSince(id, sessionId, lastSeen)))
+            val response = performRpc(id, Gateway.eventsSince(id, sessionId, lastSeen))
+            withContext(compute) { Gateway.decodeEventsSince(response) }
         } catch (refused: RpcException) {
             // Hermes keeps a session's replay only while it holds that session: one detached on the last disconnect,
             // reaped, evicted or torn down after its idle time is refused with 4001 (karga-dev #26). Nothing is left to
@@ -1288,6 +1316,9 @@ class GatewayClient(
         replayVerdicts[sessionId] =
             ReplayVerdict(sessionId, count = result.count.toInt(), truncated = result.truncated, latestSeq = result.latestSeq)
         rememberOpenRequests(result.openRequests)
+        // BL-06: read after the decode, and in no danger: the settle gate keeps every event and server request of
+        // this connection back in [gateBuffer] until the replay and the capabilities are settled, so no withdrawal
+        // can be handled before this list, and none that comes after it is undone by it
         _resync.emit(ResyncSignal.Replayed(sessionId, result.count.toInt(), result.truncated))
     }
 
@@ -1307,6 +1338,19 @@ class GatewayClient(
             } ?: return@forEach
             openPromptMap[entry.id] = prompt
             _prompts.tryEmit(prompt)
+        }
+    }
+
+    /**
+     * Only the `open_requests` of a resume's answer, read where the answer arrives; the rest is decoded on [compute].
+     * Null when they cannot be read: the full decode says so.
+     */
+    private fun openRequestsOf(result: JsonElement?): List<OpenRequestEntry>? {
+        val rows = result as? JsonObject ?: return null
+        return try {
+            GatewayJson.decodeFromJsonElement(OpenRequestsOnly.serializer(), rows).openRequests
+        } catch (unreadable: SerializationException) {
+            null
         }
     }
 
