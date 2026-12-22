@@ -59,6 +59,15 @@
 //! and ends with it. A prompt admitted to a chat Hermes last said was idle is answered `streaming`; behind a
 //! running turn it stays `queued` ([`Wire::starts_next`]).
 //!
+//! The same goes for a resume's answer, from which the phone learns what runs: Hermes 1.0 sends neither
+//! `inflight` nor `queued` but lists the chat's admissions in `pending`, in order, each `started` or `queued`
+//! with its text. For an answer without an `inflight`, the first `started` admission that is not on its way
+//! into the running turn (`steering`) is sent as `inflight {user: its text, assistant: "", streaming: true}`,
+//! marked `display_kind: "internal_notification"` when Hermes started it itself (`automation`) or wrote it
+//! for the model alone (`display_kind: "hidden"`, whose text goes out empty); the first `queued` admission
+//! that is neither is `queued: {user}`, whether or not a turn runs. A chat that runs with no such admission
+//! gets no `inflight`, and nothing is guessed ([`Wire::from_admissions`]).
+//!
 //! The translation leans on what that Hermes answered, so it is checked rather than trusted: [`Shared::watch`]
 //! asks, on a socket of karga-core's own at the start and every five minutes, for a chat that cannot exist, and
 //! compares the verdicts with the ones recorded here ([`CALLS`]). A call that must be refused and is taken, or
@@ -1473,6 +1482,7 @@ impl Wire {
             }
             changed |= Self::readable(asked.as_ref(), result);
             changed |= self.starts_next(asked.as_ref(), result);
+            changed |= Self::from_admissions(asked.as_ref(), result);
             changed |= say_karga(result, &self.shared.chats);
             if let Some(Value::Array(rows)) = result.get_mut("sessions") {
                 for row in rows.iter_mut().filter_map(Value::as_object_mut) {
@@ -1620,6 +1630,80 @@ impl Wire {
             .get_mut("info")
             .and_then(Value::as_object_mut)
             .map_or(false, untitled)
+    }
+
+    /// What a resume's answer says of the running turn and the queue, in the words the apps were cut from.
+    /// Hermes 1.0 sends neither `inflight` nor `queued`: it lists the chat's admissions in `pending`, each
+    /// `started` or `queued` with its text, so a chat opened mid-turn came to the phone as one that runs
+    /// nothing. While the chat runs, the first `started` admission that is not on its way into the running
+    /// turn (`steering`) is the running turn: its text as the prompt, no reply yet, streaming; a turn Hermes
+    /// started by itself (`automation`) is marked as a machine notice, as the app reads its own, and one whose
+    /// text is for the model alone (`display_kind: "hidden"`) is that with no text. The first `queued`
+    /// admission that is neither is the queue, whether or not a turn runs. An answer that already carries an
+    /// `inflight` is left as it came, `queued` with it; nothing is guessed for a chat that runs with no such
+    /// admission, and nothing of a text is logged.
+    fn from_admissions(asked: Option<&Asked>, result: &mut Map<String, Value>) -> bool {
+        // A `session.activate`'s answer too: it goes up as the resume it is there.
+        if !asked.is_some_and(|asked| asked.method == "session.resume") {
+            return false;
+        }
+        if !result.get("inflight").is_none_or(Value::is_null) {
+            return false;
+        }
+        let Some(pending) = result.get("pending").and_then(Value::as_array) else {
+            return false;
+        };
+        let admissions = || pending.iter().filter(|admission| admission.is_object());
+        let says = |admission: &Value, key: &str, word: &str| {
+            admission.get(key).and_then(Value::as_str) == Some(word)
+        };
+        let is = |admission: &Value, key: &str| {
+            admission.get(key).and_then(Value::as_bool) == Some(true)
+        };
+        let hidden = |admission: &Value| says(admission, "display_kind", "hidden");
+        let text = |admission: &Value| str_of(admission, "text").unwrap_or_default().to_owned();
+        let running = if result.get("running").and_then(Value::as_bool) == Some(true) {
+            admissions()
+                .find(|admission| {
+                    says(admission, "status", "started") && !is(admission, "steering")
+                })
+                .map(|admission| {
+                    let shown = !hidden(admission);
+                    (
+                        if shown {
+                            text(admission)
+                        } else {
+                            String::new()
+                        },
+                        !shown || is(admission, "automation"),
+                    )
+                })
+        } else {
+            None
+        };
+        let waiting = admissions()
+            .find(|admission| {
+                says(admission, "status", "queued")
+                    && !hidden(admission)
+                    && !is(admission, "automation")
+            })
+            .map(text);
+        let mut changed = false;
+        if let Some((user, notice)) = running {
+            let mut inflight = json!({"user": user, "assistant": "", "streaming": true});
+            if notice {
+                inflight["display_kind"] = json!("internal_notification");
+            }
+            result.insert("inflight".to_owned(), inflight);
+            changed = true;
+        }
+        if result.get("queued").is_none_or(Value::is_null) {
+            if let Some(user) = waiting {
+                result.insert("queued".to_owned(), json!({"user": user}));
+                changed = true;
+            }
+        }
+        changed
     }
 
     /// Chats Karga opened: the answer to a `session.create` sent through here, a row Hermes still marks `karga`.
@@ -3934,5 +4018,314 @@ mod tests {
                 & 0o777;
             assert_eq!(mode, 0o600);
         }
+    }
+
+    // ── BL-04: a chat opened while the bot works says so ────────────────────────────────────────
+
+    /// One admission as Hermes 1.0 lists it in a resume's `pending` (`CanonicalPendingAdmission`): the
+    /// contract's keys, made-up values.
+    fn admission(status: &str, text: &str) -> Value {
+        json!({
+            "admission_id": "adm-1",
+            "ref": {"profile_id": "default", "session_id": CHAT},
+            "sequence": 1,
+            "status": status,
+            "outcome": null,
+            "authority_epoch": 3,
+            "execution_generation": 4,
+            "input_id": "in-1",
+            "text": text,
+            "steering": false,
+            "automation": false,
+            "display_kind": null,
+        })
+    }
+
+    /// A resume's answer in Hermes 1.0's shape (`CanonicalSnapshot`): what runs is in `pending`; there is
+    /// no `inflight` and no `queued`.
+    fn snapshot(running: bool, pending: Value) -> Value {
+        json!({
+            "session_id": CHAT,
+            "stored_session_id": STORED,
+            "messages": [],
+            "message_count": 0,
+            "running": running,
+            "authority_epoch": 3,
+            "replay_epoch": "e",
+            "last_sequence": 9,
+            "subscription_id": "sub-1",
+            "revision": 2,
+            "execution_generation": 4,
+            "pending": pending,
+            "prompts": [],
+            "info": {"title": "Notes", "model": "m", "provider": "p"},
+        })
+    }
+
+    /// The phone resumes CHAT, and Hermes answers `result`: the answer as the phone gets it.
+    fn resume_answer(wire: &mut Wire, result: Value) -> Value {
+        wire.on_phone_frame(
+            json!({"jsonrpc":"2.0","id":2,"method":"session.resume","params":{"session_id":CHAT}})
+                .to_string(),
+        );
+        serde_json::from_str(&to_phone(wire, reply(2, result))).unwrap()
+    }
+
+    /// The keys of an object, sorted: what a decoder meets, and no more.
+    fn keys(value: &Value) -> Vec<String> {
+        let mut keys: Vec<String> = value
+            .as_object()
+            .expect("an object")
+            .keys()
+            .cloned()
+            .collect();
+        keys.sort();
+        keys
+    }
+
+    /// A chat opened mid-turn: the running admission is listed `started`, and the phone gets the `inflight`
+    /// the apps were cut from — the prompt, no text yet, streaming — and nothing of a queue.
+    #[test]
+    fn a_started_admission_is_the_running_turn() {
+        let mut wire = canonical();
+        let pending = json!([admission("started", "Summarise the notes")]);
+        let out = resume_answer(&mut wire, snapshot(true, pending.clone()));
+        assert_eq!(
+            out["result"]["inflight"],
+            json!({"user": "Summarise the notes", "assistant": "", "streaming": true})
+        );
+        assert_eq!(
+            keys(&out["result"]["inflight"]),
+            ["assistant", "streaming", "user"]
+        );
+        assert!(out["result"].get("queued").is_none(), "{}", out["result"]);
+        // `pending` stays as it came, and so does everything else.
+        assert_eq!(out["result"]["pending"], pending);
+        assert_eq!(out["result"]["running"], true);
+        assert_eq!(out["result"]["execution_generation"], 4);
+        assert_eq!(out["result"]["info"]["title"], "Notes");
+    }
+
+    /// A prompt waiting behind the running one is listed `queued`: the phone gets it as `queued`.
+    #[test]
+    fn a_queued_admission_behind_the_running_one_is_the_queue() {
+        let mut wire = canonical();
+        let pending = json!([admission("started", "First"), admission("queued", "Second")]);
+        let out = resume_answer(&mut wire, snapshot(true, pending.clone()));
+        assert_eq!(
+            out["result"]["inflight"],
+            json!({"user": "First", "assistant": "", "streaming": true})
+        );
+        assert_eq!(out["result"]["queued"], json!({"user": "Second"}));
+        assert_eq!(keys(&out["result"]["queued"]), ["user"]);
+        assert_eq!(out["result"]["pending"], pending);
+    }
+
+    /// Between two turns a prompt can wait in the queue: the phone gets it as `queued` and no `inflight`,
+    /// for all that an admission is listed: nothing runs.
+    #[test]
+    fn a_queued_admission_alone_is_the_queue_and_nothing_runs() {
+        let mut wire = canonical();
+        let out = resume_answer(
+            &mut wire,
+            snapshot(false, json!([admission("queued", "Next one")])),
+        );
+        assert_eq!(out["result"]["queued"], json!({"user": "Next one"}));
+        assert!(out["result"].get("inflight").is_none(), "{}", out["result"]);
+        // However the admissions read: with nothing running there is no running turn.
+        let out = resume_answer(
+            &mut wire,
+            snapshot(false, json!([admission("started", "Left over")])),
+        );
+        assert!(out["result"].get("inflight").is_none(), "{}", out["result"]);
+        assert!(out["result"].get("queued").is_none(), "{}", out["result"]);
+    }
+
+    /// A queued prompt on its way into the running turn is listed `started` too, and `steering`: the running
+    /// turn is the first `started` that is not one, and nothing runs when there is none.
+    #[test]
+    fn a_steering_admission_is_not_the_running_turn() {
+        let mut wire = canonical();
+        let mut steering = admission("started", "And also the budget");
+        steering["steering"] = json!(true);
+        let out = resume_answer(
+            &mut wire,
+            snapshot(
+                true,
+                json!([steering.clone(), admission("started", "Quarterly report")]),
+            ),
+        );
+        assert_eq!(out["result"]["inflight"]["user"], "Quarterly report");
+        assert!(out["result"].get("queued").is_none(), "{}", out["result"]);
+        let out = resume_answer(&mut wire, snapshot(true, json!([steering])));
+        assert!(out["result"].get("inflight").is_none(), "{}", out["result"]);
+    }
+
+    /// A turn Hermes started by itself (`automation`) is marked as a machine notice, so the app reads it as
+    /// the bot's own, never as a prompt bubble; an automation waiting in the queue is not the queue shown.
+    #[test]
+    fn an_automation_is_marked_as_a_notice() {
+        let mut wire = canonical();
+        let mut automation = admission("started", "The nightly report");
+        automation["automation"] = json!(true);
+        let out = resume_answer(&mut wire, snapshot(true, json!([automation])));
+        assert_eq!(
+            out["result"]["inflight"],
+            json!({"user": "The nightly report", "assistant": "", "streaming": true, "display_kind": "internal_notification"})
+        );
+        assert_eq!(
+            keys(&out["result"]["inflight"]),
+            ["assistant", "display_kind", "streaming", "user"]
+        );
+        let mut automation = admission("queued", "Water the plants");
+        automation["automation"] = json!(true);
+        let out = resume_answer(
+            &mut wire,
+            snapshot(
+                true,
+                json!([admission("started", "Quarterly report"), automation]),
+            ),
+        );
+        assert!(out["result"].get("queued").is_none(), "{}", out["result"]);
+    }
+
+    /// A `hidden` admission is text for the model that no client shows as a user bubble: the running turn is
+    /// a notice without text, and a hidden one in the queue is not the queue shown.
+    #[test]
+    fn a_hidden_admission_shows_no_text() {
+        let mut wire = canonical();
+        let mut hidden = admission("started", "[goal: dismiss]");
+        hidden["display_kind"] = json!("hidden");
+        let out = resume_answer(&mut wire, snapshot(true, json!([hidden])));
+        assert_eq!(
+            out["result"]["inflight"],
+            json!({"user": "", "assistant": "", "streaming": true, "display_kind": "internal_notification"})
+        );
+        let mut hidden = admission("queued", "[widget: open]");
+        hidden["display_kind"] = json!("hidden");
+        let out = resume_answer(
+            &mut wire,
+            snapshot(
+                false,
+                json!([hidden.clone(), admission("queued", "The visible one")]),
+            ),
+        );
+        assert_eq!(out["result"]["queued"], json!({"user": "The visible one"}));
+        let out = resume_answer(&mut wire, snapshot(false, json!([hidden])));
+        assert!(out["result"].get("queued").is_none(), "{}", out["result"]);
+    }
+
+    /// `running: true` with no admission that says what does: the answer is left as it came (the app is
+    /// taught that case), and so is one with no `pending` at all.
+    #[test]
+    fn a_running_chat_with_no_started_admission_is_left_as_it_came() {
+        let mut wire = canonical();
+        wire.on_phone_frame(
+            json!({"jsonrpc":"2.0","id":2,"method":"session.resume","params":{"session_id":CHAT}})
+                .to_string(),
+        );
+        let frame = reply(2, snapshot(true, json!([])));
+        assert_eq!(to_phone(&mut wire, frame.clone()), frame);
+        let mut none = snapshot(true, Value::Null);
+        none.as_object_mut().unwrap().remove("pending");
+        wire.on_phone_frame(
+            json!({"jsonrpc":"2.0","id":3,"method":"session.resume","params":{"session_id":CHAT}})
+                .to_string(),
+        );
+        let frame = reply(3, none);
+        assert_eq!(to_phone(&mut wire, frame.clone()), frame);
+    }
+
+    /// An answer that already says what runs, as the apps were cut from, is left alone, `queued` with it; a
+    /// null is as good as absent.
+    #[test]
+    fn an_answer_with_an_inflight_is_left_alone() {
+        let mut wire = canonical();
+        wire.on_phone_frame(
+            json!({"jsonrpc":"2.0","id":2,"method":"session.resume","params":{"session_id":CHAT}})
+                .to_string(),
+        );
+        let mut result = snapshot(
+            true,
+            json!([admission("started", "First"), admission("queued", "Second")]),
+        );
+        result["inflight"] = json!({"user": "First", "assistant": "So far", "streaming": true});
+        let frame = reply(2, result);
+        assert_eq!(to_phone(&mut wire, frame.clone()), frame);
+        let mut result = snapshot(true, json!([admission("started", "First")]));
+        result["inflight"] = Value::Null;
+        result["queued"] = Value::Null;
+        let out = resume_answer(&mut wire, result);
+        assert_eq!(out["result"]["inflight"]["user"], "First");
+        assert_eq!(
+            out["result"]["queued"],
+            Value::Null,
+            "no queued admission: as it came"
+        );
+    }
+
+    /// Only a resume's answer is read so: a `session.create`'s passes as it came, and so does a resume's
+    /// answer to a request this socket never carried.
+    #[test]
+    fn an_answer_to_another_method_is_left_alone() {
+        let mut wire = canonical();
+        wire.on_phone_frame(
+            json!({"jsonrpc":"2.0","id":7,"method":"session.create","params":{"source":"karga"}})
+                .to_string(),
+        );
+        let frame = reply(
+            7,
+            snapshot(
+                true,
+                json!([admission("started", "First"), admission("queued", "Second")]),
+            ),
+        );
+        assert_eq!(to_phone(&mut wire, frame.clone()), frame);
+        let frame = reply(99, snapshot(true, json!([admission("started", "First")])));
+        assert_eq!(to_phone(&mut wire, frame.clone()), frame);
+    }
+
+    /// On the legacy wire the answer is the apps' own already: byte for byte.
+    #[test]
+    fn on_the_legacy_wire_a_resume_s_answer_passes_byte_for_byte() {
+        let mut wire = Wire::new(Shared::in_memory());
+        to_phone(&mut wire, READY_LEGACY.to_owned());
+        wire.on_phone_frame(
+            json!({"jsonrpc":"2.0","id":2,"method":"session.resume","params":{"session_id":CHAT}})
+                .to_string(),
+        );
+        let frame = reply(
+            2,
+            snapshot(
+                true,
+                json!([admission("started", "First"), admission("queued", "Second")]),
+            ),
+        );
+        assert_eq!(to_phone(&mut wire, frame.clone()), frame);
+    }
+
+    /// A `session.activate` goes up as a resume, and its answer is read as one's here too.
+    #[test]
+    fn a_session_activate_s_answer_says_what_runs() {
+        let mut wire = canonical();
+        rewritten(wire.on_phone_frame(
+            json!({"jsonrpc":"2.0","id":5,"method":"session.activate","params":{"session_id":CHAT}}).to_string(),
+        ));
+        let out: Value = serde_json::from_str(&to_phone(
+            &mut wire,
+            reply(
+                5,
+                snapshot(
+                    true,
+                    json!([
+                        admission("started", "Quarterly report"),
+                        admission("queued", "Second")
+                    ]),
+                ),
+            ),
+        ))
+        .unwrap();
+        assert_eq!(out["result"]["inflight"]["user"], "Quarterly report");
+        assert_eq!(out["result"]["queued"], json!({"user": "Second"}));
     }
 }

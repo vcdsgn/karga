@@ -154,7 +154,7 @@ Written 2026-12-22 from a read of the whole repository at `a2ff4516`, the open i
 
 | Lane | Files | Order |
 | --- | --- | --- |
-| Server wire | `C/wire.rs` | BL-04, BL-03, then the server half of BL-11 |
+| Server wire | `C/wire.rs` | BL-03, then the server half of BL-11 |
 | Server push | `C/observer.rs` | BL-05 |
 | Chat core | `A/ui/karga/chat/GatewayChatPort.kt`, `A/ui/chat/TypedChat.kt` | BL-06, BL-07, BL-09, BL-08, BL-10, BL-16, BL-11, BL-12, BL-40, BL-31, BL-32 |
 | Notices | `A/notify/`, `A/ClientRuntime.kt`, `A/MainActivity.kt` | BL-13, BL-14, BL-15, BL-35, BL-33 |
@@ -181,18 +181,18 @@ Lane: server wire, then chat core · Size M · Priority 1 · Closes #22 · Needs
 **Done.** On a device: raise a question, kill the app, open it, answer. Hermes' record says `answered`. The same after 35 s offline.
 
 #### BL-04 A chat opened while the bot works says so
-Lane: server wire · Size M · Priority 1 · Part of #22 and #23 · *Read*, matches the resume logged on #22 (`running: true`, no `inflight`)
+Lane: chat core, with BL-03 · Size S · Priority 1 · Part of #22 and #23 · *Read* · The server half is built
 
-**Why.** The phone learns what runs from `inflight` (prompt and text so far) and `queued`. Hermes 1.0 sends neither: it lists admissions in `pending`, each with `text` and `status` (`started`, `queued`). So `joinOpenChat` returns early (`resumed.running != true || inflight == null`), `beginTurn` cannot tell whose turn it is, and a chat opened mid-turn shows an idle composer over a working bot.
+karga-core fills in `inflight` and `queued` from Hermes' admissions, so a chat opened mid-turn shows its prompt, the working line and Stop, also with the installed app. `inflight.assistant` is always empty: Hermes does not say what the reply holds so far.
 
 **Change**
-1. In `C/wire.rs`, for an answer to `session.resume` on the canonical wire, when `running` is true and `inflight` is absent: `inflight = {user: <text of the started admission>, assistant: "", streaming: true}`. The first `queued` admission becomes `queued: {user: …}`. Skip an admission with `display_kind: "hidden"`, and mark one Hermes started by itself (`automation`) so that `isNoticeTurn` still recognises it.
-2. App: treat `running: true` without `inflight` as a turn of unknown prompt, never as nothing running.
-3. Text streamed before the phone joined: read it once with `session.events.since` from the turn's start if the ring still has it; otherwise the rows at the turn's end fill it in, as they do now.
+1. App: treat `running: true` without `inflight` as a turn of unknown prompt, never as nothing running.
+2. Text streamed before the phone joined: read it once with `session.events.since` from the turn's start if the ring still has it; otherwise the rows at the turn's end fill it in, as they do now.
+3. The bot's own turn in a chat with no row before it is no prompt bubble (`resumedTurns` falls to its last branch).
 
-**Tests.** `wire::tests` with `pending` started, queued, hidden and empty. `GatewayChatWatchTest`: a cold open mid-turn shows the prompt, the working line and Stop.
+**Tests.** `GatewayChatWatchTest`: a cold open mid-turn shows the text so far and follows the stream; `running` without `inflight` shows the working line and Stop.
 
-**Done.** On a device: start a long turn, kill the app, open it: prompt, working line and Stop are there, and the reply ends normally.
+**Done.** `scripts/qa-karga-device.py join-mid-turn` passes, and the reply is whole from its first word before it ends.
 
 #### BL-05 A sleeping phone is woken for an approval and a question
 Lane: server push · Size M · Priority 1 · New · Built; the device step is open
