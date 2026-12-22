@@ -429,6 +429,22 @@ def join_mid_turn(phone, args):
 
 
 @check
+def same_chat_after_restart(phone, args):
+    """The server is restarted (--between) in mid-chat: the next message goes to the same chat, which knows the one before (BL-07)."""
+    if not args.between:
+        raise Failed("--between is the command that restarts the test identity's server")
+    on_test_bot(phone, args)
+    word = f"lantern{int(time.time()) % 1000}"
+    send(phone, f"The word is {word}. Reply with one line: NOTED")
+    settled(phone, "^NOTED", 60)
+    subprocess.run(shlex.split(args.between), check=True, timeout=120)
+    time.sleep(args.wait)
+    send(phone, "Which word did I give you before? Reply with one line: WORD= and the word")
+    settled(phone, f"^WORD=? ?{word}", 90)
+    phone.shot("same-chat")
+
+
+@check
 def late_connection(phone, args):
     """The app is opened with no network: the chat of last time is waited for, never the greeting, and appears by itself (BL-08)."""
     on_test_bot(phone, args)
@@ -479,6 +495,8 @@ def main():
     parser.add_argument("--list", action="store_true", help="the checks and what each proves")
     parser.add_argument("--bot", help="the Hermes profile kept for tests: messages go to this bot alone")
     parser.add_argument("--answer", choices=["tap", "typed", "skip"], default="tap", help="question: how it is answered")
+    parser.add_argument("--between", help="same-chat-after-restart: the program, with its arguments, run between the two messages (no shell)")
+    parser.add_argument("--wait", type=int, default=0, help="same-chat-after-restart: seconds between it and the second message")
     parser.add_argument("--link", help="pair: the link `karga pair` prints")
     args = parser.parse_args()
     if args.list or not args.check:
