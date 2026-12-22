@@ -178,7 +178,8 @@ pub struct PushConfig {
     pub min_push_interval_secs: u64,
     /// Per-device soft hourly cap; beyond it log `push_capped` and skip.
     pub hourly_cap: u32,
-    /// Completion-class trigger debounce (approvals skip it: 60 s deadline).
+    /// Completion-class trigger debounce (a prompt skips it: an approval or
+    /// a question has a bot waiting for a person).
     pub debounce_secs: u64,
     /// Observer `gateway.ping` keepalive cadence.
     pub observer_ping_secs: u64,

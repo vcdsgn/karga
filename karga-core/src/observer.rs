@@ -9,8 +9,15 @@
 //!   is the safe state; the phone's wake fetch sees and answers it live);
 //! - holds the Bot Chat session for the bound profile (resume + keep), and
 //!   drops the hold on `session.reclaimed`;
-//! - turns completion-class events into a debounced doorbell and
-//!   approval-class server requests into an immediate one;
+//! - turns completion-class events into a debounced doorbell, and a prompt
+//!   into an immediate one, once per prompt (BL-05): an approval-class
+//!   server request, the `approval.request` and `clarify.request` events
+//!   Hermes 1.0 publishes to a session's viewers, a prompt that a
+//!   `session.resume` answer lists as already waiting, and a chat it does
+//!   not hold that the running guard sees `waiting`. The ids already rung
+//!   for are kept over a reconnect of the socket, so a prompt delivered
+//!   again (an open request replayed to a viewer that attaches later, a
+//!   question listed by a resume answer) rings once;
 //! - runs the 5-minute `session.list` sweep with high-water marks in the
 //!   push state file (`message_count` only — the bulk listing carries no
 //!   `live_message_count`, contract §3 N12 correction);
@@ -34,12 +41,27 @@ use tokio_tungstenite::tungstenite::protocol::WebSocketConfig as TsWsConfig;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 
-/// Approval-class server→client requests (contract §3 trigger table).
+/// Approval-class server→client requests (contract §3 trigger table): the
+/// method IS the request name, with a string `srq-` id.
 const APPROVAL_METHODS: [&str; 4] = ["approval", "clarify", "sudo", "secret"];
+/// The prompt events of Hermes 1.0 (`PendingControls.register` and
+/// `register_clarify`): an approval or a question, published to the viewers
+/// attached to the session. The payload names the prompt (`prompt_id`), the
+/// generation and the kind; its question or command is never read here.
+const PROMPT_EVENTS: [&str; 2] = ["approval.request", "clarify.request"];
+/// The same prompts settled (answered, skipped, timed out, or their turn
+/// resolved): cancel-class, like [`CANCEL_EVENTS`].
+const SETTLED_EVENTS: [&str; 2] = ["approval.settled", "clarify.settled"];
 /// Completion-class events that arm the debounce.
 const COMPLETE_EVENT: &str = "message.complete";
 /// Cancel-class events: log-only, never push.
 const CANCEL_EVENTS: [&str; 2] = ["request.cancel", "approval.cancelled"];
+/// How many prompt ids already rung for, and chats whose wait was rung for,
+/// are kept: past it the oldest leaves first (as `branch_retries` keeps 256
+/// fences). A prompt is open for minutes and is delivered again within them
+/// (a resume answer after a reconnect); a bot raises nothing like 256 in
+/// that time.
+const RUNG_CAP: usize = 256;
 /// Reconnect backoff bounds (contract §3).
 const BACKOFF_START: Duration = Duration::from_secs(1);
 const BACKOFF_CAP: Duration = Duration::from_secs(30);
@@ -77,6 +99,9 @@ struct SweepFlow {
     bot_chat: HashSet<String>,
     /// Outstanding `session.history` id, the row it asks about, and when it was sent.
     pending_history: Option<(u64, String, tokio::time::Instant)>,
+    /// Outstanding `session.resume` calls: id → the session resumed. Their
+    /// answers are read before the list/guard/history chain ([`Observer::resume_answered`]).
+    pending_resume: HashMap<u64, String>,
     /// The rows of the last `session.list` answer, for the rows waited for.
     last_rows: Vec<serde_json::Value>,
     /// Trigger label of the running pass: "sweep" (300 s backstop), "reply"
@@ -154,6 +179,8 @@ pub fn spawn(
                     settling: HashMap::new(),
                     baselined: false,
                     next_id: 1,
+                    rung: Recent::new(RUNG_CAP),
+                    waited: Recent::new(RUNG_CAP),
                 };
                 let pcfg = push.clone();
                 let dial = upstream.clone();
@@ -185,6 +212,15 @@ struct Observer {
     chats: Arc<crate::wire::Chats>,
     /// Session ids this connection holds (Bot Chat + sweep growth resumes).
     held: HashSet<String>,
+    /// The prompts already rung for: an event's `prompt_id`, or a server
+    /// request's id. Kept over a reconnect of the socket and over a
+    /// `gateway.ready`, since a prompt can outlive both (a question an
+    /// earlier owner asked is restored on attach, with its id).
+    rung: Recent,
+    /// The chats not held whose wait the running guard rang for, by session
+    /// id: forgotten when a later guard answer sees the chat no longer
+    /// `waiting`, so its next wait rings again.
+    waited: Recent,
     /// Bot Chat rows that grew and are waited for, by id.
     settling: HashMap<String, SettleWatch>,
     /// First successful `session.list` baselines without pushing.
@@ -399,6 +435,7 @@ impl Observer {
             pending_growth: Vec::new(),
             bot_chat: HashSet::new(),
             pending_history: None,
+            pending_resume: HashMap::new(),
             last_rows: Vec::new(),
             via: "sweep",
             changed_at: None,
@@ -581,20 +618,31 @@ impl Observer {
         match classify_frame(&v) {
             // Answer to one of our requests. Ids echo verbatim — ours are
             // numeric, so another client's string ids never land here.
-            // Only the sweep list carries state. An answer is matched against the
+            // The answer to a resume is read first: it says whether a prompt
+            // already waits in that chat. Then the sweep chain, which only
+            // the sweep list carries state for. An answer is matched against the
             // first pending request, so the passes ask one request at a time, and
             // no sweep or trigger starts a list while the settle pass waits for its
-            // history answer.
+            // history answer. A resume's id is never one of theirs.
             Some(FrameKind::Response { id, result, error }) => {
-                if let Some(want) = flow.pending_list {
+                if let Some(sid) = id.as_u64().and_then(|id| flow.pending_resume.remove(&id)) {
+                    self.resume_answered(sid, result.as_ref(), error.as_ref())
+                        .await;
+                } else if let Some(want) = flow.pending_list {
                     if responds_to(&id, want) {
                         flow.pending_list = None;
                         if let Some(result) = result {
                             let rows = result["sessions"].as_array().cloned().unwrap_or_default();
                             flow.bot_chat.clear();
                             flow.last_rows = rows.clone();
-                            let (marks, growth) =
-                                self.process_list(ws, &rows, &mut flow.bot_chat).await;
+                            let (marks, growth) = self
+                                .process_list(
+                                    ws,
+                                    &rows,
+                                    &mut flow.bot_chat,
+                                    &mut flow.pending_resume,
+                                )
+                                .await;
                             if growth.is_empty() {
                                 // No growth: finalize now (the rows may still tell a waited-for
                                 // Bot Chat row where it stands).
@@ -649,30 +697,40 @@ impl Observer {
                         let old = self.hub.state().sweep_marks();
                         let mut finished: Vec<(String, i64)> = Vec::new();
                         for (sid, delta) in growth {
-                            // `working`/`waiting`/`starting` = a turn still
-                            // runs on it (server.py:3031-3038); `idle` or
-                            // absent = finished (or never live here).
-                            let running = !fail_open
-                                && live.iter().any(|l| {
-                                    l["session_key"].as_str() == Some(sid.as_str())
-                                        && matches!(
-                                            l["status"].as_str(),
-                                            Some("working" | "waiting" | "starting")
-                                        )
-                                });
-                            if running {
-                                // Keep the PRIOR mark: the delta stays
-                                // pending until the turn finishes.
-                                match old.get(&sid) {
-                                    Some(prior) => {
-                                        marks.insert(sid.clone(), prior.clone());
-                                    }
-                                    None => {
-                                        marks.remove(&sid);
+                            // `working`/`starting` = a turn still runs on it
+                            // (server.py:3031-3038); `idle` or absent =
+                            // finished (or never live here); `waiting` = the
+                            // turn is parked on a prompt, and is a ring for a
+                            // chat this observer does not hold (BL-05).
+                            let turn = turn_status(&live, &sid, fail_open);
+                            let rings = waiting_rings(
+                                turn,
+                                self.held.contains(&sid),
+                                &mut self.waited,
+                                &sid,
+                            );
+                            if rings {
+                                tracing::info!(
+                                    sid = %sid, delta, via = flow.via,
+                                    "prompt push: a chat the observer does not hold waits on a prompt"
+                                );
+                                self.fire_prompt().await;
+                            }
+                            match turn {
+                                Turn::Finished => finished.push((sid, delta)),
+                                Turn::Running | Turn::Waiting => {
+                                    // Keep the PRIOR mark: the delta stays
+                                    // pending until the turn finishes, so the
+                                    // next sweep asks the guard again.
+                                    match old.get(&sid) {
+                                        Some(prior) => {
+                                            marks.insert(sid.clone(), prior.clone());
+                                        }
+                                        None => {
+                                            marks.remove(&sid);
+                                        }
                                     }
                                 }
-                            } else {
-                                finished.push((sid, delta));
                             }
                         }
                         // Marks are written for this bot alone (state file 0600); the other bots' stay.
@@ -743,7 +801,7 @@ impl Observer {
                         }
                     }
                 }
-                // capabilities/ping/resume replies: nothing to act on.
+                // capabilities/ping replies: nothing to act on.
             }
             // Every event arrives in the one envelope: name is
             // params.type, the body is params.payload.
@@ -770,11 +828,13 @@ impl Observer {
                         .await;
                     // A dashboard restart orphans any in-flight guard:
                     // drop it — unwritten marks leave the delta pending for
-                    // this fresh pull to re-see.
+                    // this fresh pull to re-see. The resumes too: the new
+                    // gateway holds none of them, and will answer none.
                     flow.pending_active = None;
                     flow.pending_marks = None;
                     flow.pending_growth.clear();
                     flow.pending_history = None;
+                    flow.pending_resume.clear();
                     flow.pending_list = Some(id);
                 }
                 t if t == COMPLETE_EVENT => {
@@ -784,8 +844,27 @@ impl Observer {
                     *debounce =
                         Some(tokio::time::Instant::now() + Duration::from_secs(pcfg.debounce_secs));
                 }
+                t if PROMPT_EVENTS.contains(&t) => {
+                    // Hermes 1.0's approval or question, to the viewers attached
+                    // to the session: as a server request is, at once, once per
+                    // prompt, and it supersedes a debounced push (the wake
+                    // fetch fetches everything). A prompt already rung for
+                    // supersedes nothing: the debounce stands. NEVER answer.
+                    if self.prompt(payload["prompt_id"].as_str()).await {
+                        *debounce = None;
+                    }
+                }
                 t if CANCEL_EVENTS.contains(&t) => {
                     tracing::debug!(etype = %t, "observer: cancel-class event (no push)");
+                }
+                t if SETTLED_EVENTS.contains(&t) => {
+                    // Cancel-class too: the prompt is over. Its id may leave
+                    // the memory; a settled prompt is not raised again (an
+                    // answered or skipped question is not restored on attach).
+                    if let Some(id) = payload["prompt_id"].as_str() {
+                        self.rung.remove(id);
+                    }
+                    tracing::debug!(etype = %t, "observer: prompt settled (no push)");
                 }
                 "session.reclaimed" => {
                     // Another consumer took the session: drop the hold
@@ -824,11 +903,13 @@ impl Observer {
             // The agent asking the client something (the method IS the
             // request name, with an id). Approval-class: doorbell
             // immediately, cancel any pending debounced push (superseded —
-            // the wake fetch fetches everything). NEVER answer or decline.
-            Some(FrameKind::ServerRequest { method }) => {
+            // the wake fetch fetches everything), once per request. NEVER
+            // answer or decline.
+            Some(FrameKind::ServerRequest { method, id }) => {
                 if APPROVAL_METHODS.contains(&method.as_str()) {
-                    *debounce = None;
-                    self.fire("approval").await;
+                    if self.prompt(id.as_deref()).await {
+                        *debounce = None;
+                    }
                 } else {
                     // Some other server→client request we never answer
                     // (silence is the safe state).
@@ -930,14 +1011,15 @@ impl Observer {
     }
 
     /// The pass body over a `session.list` answer: the candidate marks + growth of [`Self::read_pass`] for
-    /// this bot, then the holds it opens. The CALLER finalizes (no growth → write; growth → the
-    /// `session.active_list` running-guard first, so a still-running turn keeps its prior mark and stays
-    /// pending).
+    /// this bot, then the holds it opens, each remembered in `pending_resume` by its request id so its answer is
+    /// read. The CALLER finalizes (no growth → write; growth → the `session.active_list` running-guard first, so a
+    /// still-running turn keeps its prior mark and stays pending).
     async fn process_list(
         &mut self,
         ws: &mut Ws,
         rows: &[serde_json::Value],
         bot_chat: &mut HashSet<String>,
+        pending_resume: &mut HashMap<u64, String>,
     ) -> (HashMap<String, SweepMark>, Vec<(String, i64)>) {
         let old = self.hub.state().sweep_marks();
         let first_run = !self.baselined;
@@ -951,16 +1033,20 @@ impl Observer {
         for sid in &pass.to_resume {
             // Stored-id resume (the dashboard stamps the live-consumer lease
             // itself); source per R4c §2.3. `send` names the bot (K68, karga-dev #14).
-            self.send(
-                ws,
-                "session.resume",
-                serde_json::json!({
-                    "session_id": sid,
-                    "source": "karga",
-                }),
-            )
-            .await;
+            let id = self
+                .send(
+                    ws,
+                    "session.resume",
+                    serde_json::json!({
+                        "session_id": sid,
+                        "source": "karga",
+                    }),
+                )
+                .await;
             self.held.insert(sid.clone());
+            if id != 0 {
+                pending_resume.insert(id, sid.clone());
+            }
         }
 
         for (sid, delta) in &pass.growth {
@@ -1022,43 +1108,96 @@ impl Observer {
         }
     }
 
+    /// A prompt waits (an approval or a question): one ring per prompt, and
+    /// true when it rang. `id` is the event's `prompt_id` or the server
+    /// request's; a frame without one rings as it did before the memory
+    /// existed. A prompt handled while every device was attached counts as
+    /// rung for all the same: that phone received the frame itself.
+    async fn prompt(&mut self, id: Option<&str>) -> bool {
+        if let Some(id) = id {
+            if !self.rung.insert(id) {
+                tracing::debug!("observer: prompt already rung for (no push)");
+                return false;
+            }
+        }
+        self.fire_prompt().await;
+        true
+    }
+
+    /// The answer to a `session.resume` this observer asked for. A result
+    /// lists what already waits in the chat (`prompts`, `open_requests`):
+    /// one ring for the whole answer when any of it was not rung for yet,
+    /// and every prompt it lists is remembered, so neither a later event nor
+    /// a later answer rings for it again. An error means the chat is not held
+    /// after all: the hold is dropped, the code alone is said, and a later
+    /// growth resumes it again.
+    async fn resume_answered(
+        &mut self,
+        sid: String,
+        result: Option<&serde_json::Value>,
+        error: Option<&serde_json::Value>,
+    ) {
+        if let Some(err) = error {
+            self.held.remove(&sid);
+            tracing::warn!(
+                sid = %sid, code = %err["code"],
+                "session.resume refused: the chat is not held; a later growth tries again"
+            );
+            return;
+        }
+        let listed = prompts_listed(result.unwrap_or(&serde_json::Value::Null));
+        let fresh = listed.iter().filter(|id| self.rung.insert(id)).count();
+        if fresh > 0 {
+            tracing::info!(
+                sid = %sid, prompts = listed.len(),
+                "prompt push: a prompt already waits in a chat the observer resumed"
+            );
+            self.fire_prompt().await;
+        }
+    }
+
     /// Fan a trigger out to every registered device, suppressed per device
     /// while its `/ws` session is live (it received the same frame live).
+    /// The minimum interval never drops a doorbell: one that falls inside
+    /// it is sent when the gate opens, once.
     async fn fire(&self, trigger: &'static str) {
-        self.fire_gated(trigger, false).await;
-    }
-
-    /// [Self::fire] for a trigger that stands for a finished turn (a reply
-    /// completed, a Bot Chat row settled). The minimum interval would drop
-    /// it after an earlier push of the same turn or of one that ended just
-    /// before — it is sent when the gate opens instead, once.
-    async fn fire_finished(&self, trigger: &'static str) {
-        self.fire_gated(trigger, true).await;
-    }
-
-    async fn fire_gated(&self, trigger: &'static str, keep: bool) {
         for (fp, _token) in self.hub.state().registered() {
             if self.live.count(&fp) > 0 {
                 self.metrics.push_debounced_suppressed();
                 tracing::debug!(device = %fp, trigger, "push suppressed: device attached");
                 continue;
             }
-            if keep {
-                if let Some(wait) = self.hub.push_wait_secs(&fp) {
-                    tracing::info!(
-                        device = %fp, trigger, wait_secs = wait,
-                        "push deferred: a finished turn is not lost to the minimum interval"
-                    );
-                    let hub = self.hub.clone();
-                    let fp_deferred = fp.clone();
-                    defer_push(self.live.clone(), fp, wait, move || {
-                        tokio::spawn(async move { hub.push_now(&fp_deferred, trigger).await });
-                    });
-                    continue;
-                }
+            if let Some(wait) = self.hub.push_wait_secs(&fp) {
+                tracing::info!(
+                    device = %fp, trigger, wait_secs = wait,
+                    "push deferred: not lost to the minimum interval"
+                );
+                let hub = self.hub.clone();
+                let fp_deferred = fp.clone();
+                defer_push(self.live.clone(), fp, wait, move || {
+                    tokio::spawn(async move { hub.push_now(&fp_deferred, trigger).await });
+                });
+                continue;
             }
             self.hub.push_now(&fp, trigger).await;
         }
+    }
+
+    /// [Self::fire] for a trigger that stands for a finished turn (a reply
+    /// completed, a Bot Chat row settled).
+    async fn fire_finished(&self, trigger: &'static str) {
+        self.fire(trigger).await;
+    }
+
+    /// [Self::fire] for a prompt: an approval or a question waits, so the
+    /// doorbell goes out at once, with no debounce, and is kept through the
+    /// minimum interval like a finished turn's (a bot now waits for a
+    /// person: losing the wake would lose the prompt until its timeout).
+    /// The trigger label is `approval`, as it was for server requests. A
+    /// prompt settled before the gate opened still gets its wake then: a
+    /// needless one is accepted over machinery to take a deferred push back.
+    async fn fire_prompt(&self) {
+        self.fire("approval").await;
     }
 
     /// Send one JSON-RPC request; returns its id (0 on send failure, which
@@ -1091,6 +1230,129 @@ impl Observer {
     }
 }
 
+/// The ids of the prompts already handled, bounded: past `cap` the oldest
+/// leaves first. Kept in the [`Observer`], so it survives a reconnect of the
+/// socket (the prompts do: the gateway holds them until a person answers).
+struct Recent {
+    cap: usize,
+    ids: std::collections::VecDeque<String>,
+}
+
+impl Recent {
+    fn new(cap: usize) -> Self {
+        Self {
+            cap,
+            ids: std::collections::VecDeque::new(),
+        }
+    }
+
+    fn contains(&self, id: &str) -> bool {
+        self.ids.iter().any(|kept| kept == id)
+    }
+
+    /// Remember `id`: true when it was not remembered yet.
+    fn insert(&mut self, id: &str) -> bool {
+        if self.contains(id) {
+            return false;
+        }
+        if self.ids.len() >= self.cap {
+            self.ids.pop_front();
+        }
+        self.ids.push_back(id.to_owned());
+        true
+    }
+
+    /// Forget `id`: true when it was remembered.
+    fn remove(&mut self, id: &str) -> bool {
+        match self.ids.iter().position(|kept| kept == id) {
+            Some(at) => self.ids.remove(at).is_some(),
+            None => false,
+        }
+    }
+}
+
+/// What the running guard (`session.active_list`) says of one grown chat
+/// ([`turn_status`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Turn {
+    /// `working` or `starting`: the turn still runs, and its reply is not
+    /// stored yet.
+    Running,
+    /// `waiting`: the turn is parked on a prompt (an approval, a question, a
+    /// value), whether or not this observer is attached to the chat.
+    Waiting,
+    /// `idle` or absent: finished, or never live here. The guard's own error
+    /// reads as finished too (fail-open: a possibly-mid-turn wake beats a
+    /// missing doorbell).
+    Finished,
+}
+
+/// The status of session `sid` in a `session.active_list` answer.
+fn turn_status(live: &[serde_json::Value], sid: &str, fail_open: bool) -> Turn {
+    if fail_open {
+        return Turn::Finished;
+    }
+    match live
+        .iter()
+        .find(|l| l["session_key"].as_str() == Some(sid))
+        .and_then(|l| l["status"].as_str())
+    {
+        Some("working" | "starting") => Turn::Running,
+        Some("waiting") => Turn::Waiting,
+        _ => Turn::Finished,
+    }
+}
+
+/// The waiting rule of the running guard (BL-05): a grown chat that is
+/// `waiting` rings, once per wait, for a chat the observer does not hold —
+/// past `HOLD_CAP`, or a resume the gateway refused. Such a chat receives no
+/// events, so the guard is the only place its wait shows; the sweeps that
+/// follow ask the guard again (its mark stays pending), and ring nothing
+/// more while the same wait lasts. A held chat got its prompt as an event or
+/// in its resume answer, so it does not ring here. The wait is remembered in
+/// `waited` by session id, and forgotten when a guard answer sees the chat
+/// no longer `waiting`, so its next wait rings again.
+fn waiting_rings(turn: Turn, held: bool, waited: &mut Recent, sid: &str) -> bool {
+    match turn {
+        Turn::Waiting => !held && waited.insert(sid),
+        Turn::Running | Turn::Finished => {
+            waited.remove(sid);
+            false
+        }
+    }
+}
+
+/// The prompts a `session.resume` answer lists as waiting in the resumed
+/// chat: `prompts` of kind `approval` or `clarify`, by `prompt_id`
+/// (`PendingControls.snapshot`), and `open_requests` of the approval-class
+/// methods, by their id (`session_server_requests.open_requests`). Ids only:
+/// the question, the command and the choices in the same entries are never
+/// read.
+fn prompts_listed(result: &serde_json::Value) -> Vec<String> {
+    let mut ids: Vec<String> = result["prompts"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|p| matches!(p["kind"].as_str(), Some("approval" | "clarify")))
+        .filter_map(|p| p["prompt_id"].as_str())
+        .map(str::to_owned)
+        .collect();
+    ids.extend(
+        result["open_requests"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|r| {
+                r["method"]
+                    .as_str()
+                    .is_some_and(|m| APPROVAL_METHODS.contains(&m))
+            })
+            .filter_map(|r| r["id"].as_str())
+            .map(str::to_owned),
+    );
+    ids
+}
+
 /// The three frame kinds of the wire protocol (mirrors the app's
 /// `GatewayFrame`, android `contract/GatewayWire.kt`; one real turn lives
 /// in `tests/fixtures/N12.4-real-gateway-frames-2026-10-08.json`). The
@@ -1111,8 +1373,10 @@ enum FrameKind {
         payload: serde_json::Value,
     },
     /// `method != "event"` with an id: the agent asking the client
-    /// something (the method IS the request name).
-    ServerRequest { method: String },
+    /// something (the method IS the request name; the id is the request's,
+    /// a string `srq-` one, kept so the same request delivered twice rings
+    /// once).
+    ServerRequest { method: String, id: Option<String> },
     /// `{"id":…,"result"|"error":…}` — an answer to a request.
     Response {
         id: serde_json::Value,
@@ -1139,6 +1403,10 @@ fn classify_frame(v: &serde_json::Value) -> Option<FrameKind> {
         } else {
             Some(FrameKind::ServerRequest {
                 method: method.to_string(),
+                id: v
+                    .get("id")
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::to_owned),
             })
         }
     } else if v.get("id").is_some() {
@@ -1294,8 +1562,8 @@ mod wire_tests {
             });
             assert!(
                 matches!(classify_frame(&f),
-                    Some(FrameKind::ServerRequest { method }) if method == m),
-                "{m} must classify as a server request"
+                    Some(FrameKind::ServerRequest { method, id }) if method == m && id.as_deref() == Some("srq-7")),
+                "{m} must classify as a server request, by its id"
             );
         }
     }
@@ -1499,6 +1767,122 @@ mod settle_tests {
             ("tool", ""),
             ("assistant", "Done: 3 rows.")
         ])));
+    }
+}
+
+/// BL-05: a prompt rings once, and a chat the observer does not hold rings once per wait.
+#[cfg(test)]
+mod prompt_tests {
+    use super::*;
+
+    fn live_status(sid: &str, status: &str) -> serde_json::Value {
+        serde_json::json!({"session_key": sid, "status": status})
+    }
+
+    /// The memory of ids already rung for is bounded, the oldest out first, and says whether an id is new.
+    #[test]
+    fn the_memory_of_prompts_rung_for_is_bounded_oldest_out_first() {
+        let mut rung = Recent::new(4);
+        assert!(rung.insert("pr-1"), "the first time is new");
+        assert!(!rung.insert("pr-1"), "the same prompt again is not");
+        assert!(rung.contains("pr-1"));
+        for n in 2..=4 {
+            assert!(rung.insert(&format!("pr-{n}")));
+        }
+        // Past the cap the oldest leaves first.
+        assert!(rung.insert("pr-5"));
+        assert!(!rung.contains("pr-1"), "the oldest left first");
+        assert!(rung.contains("pr-2") && rung.contains("pr-5"));
+        // A settled prompt leaves it, and only a remembered one can; with room
+        // again, nothing leaves.
+        assert!(rung.remove("pr-3"));
+        assert!(!rung.remove("pr-3"));
+        assert!(rung.insert("pr-6"));
+        assert!(rung.contains("pr-2") && !rung.contains("pr-3"));
+        assert_eq!(RUNG_CAP, 256);
+    }
+
+    /// A resume answer lists what waits: approvals and questions by `prompt_id`, and the approval-class server
+    /// requests by id. Another kind or method, and an entry without an id, is not a prompt; nothing of the content
+    /// beside the ids is read.
+    #[test]
+    fn a_resume_answer_lists_the_prompts_that_wait() {
+        let result = serde_json::json!({
+            "session_id": "s-chat", "running": true,
+            "prompts": [
+                {"kind": "approval", "prompt_id": "pr-a", "execution_generation": 2,
+                 "command": "rm -rf build", "choices": ["once", "deny"]},
+                {"kind": "clarify", "prompt_id": "pr-q", "execution_generation": 2,
+                 "question": "Which folder?", "choices": ["a"]},
+                {"kind": "other", "prompt_id": "pr-x"},
+                {"kind": "clarify"},
+                {"prompt_id": "pr-nokind"},
+            ],
+            "open_requests": [
+                {"id": "srq-sudo", "method": "sudo", "params": {"session_id": "s-chat"}},
+                {"id": "srq-batch", "method": "clarify",
+                 "params": {"session_id": "s-chat", "question": "One or two?"}},
+                {"id": "srq-theme", "method": "ui.theme.apply", "params": {}},
+                {"method": "secret"},
+            ],
+        });
+        assert_eq!(
+            prompts_listed(&result),
+            ["pr-a", "pr-q", "srq-sudo", "srq-batch"]
+        );
+        assert!(
+            prompts_listed(&serde_json::json!({"session_id": "s-chat"})).is_empty(),
+            "a chat with nothing waiting lists nothing"
+        );
+        assert!(prompts_listed(&serde_json::Value::Null).is_empty());
+    }
+
+    /// The guard reads a grown chat as running, waiting or finished from the live registry; its own error reads as
+    /// finished.
+    #[test]
+    fn the_guard_reads_waiting_apart_from_working() {
+        let live = [
+            live_status("s-working", "working"),
+            live_status("s-starting", "starting"),
+            live_status("s-waiting", "waiting"),
+            live_status("s-idle", "idle"),
+        ];
+        assert_eq!(turn_status(&live, "s-working", false), Turn::Running);
+        assert_eq!(turn_status(&live, "s-starting", false), Turn::Running);
+        assert_eq!(turn_status(&live, "s-waiting", false), Turn::Waiting);
+        assert_eq!(turn_status(&live, "s-idle", false), Turn::Finished);
+        assert_eq!(
+            turn_status(&live, "s-elsewhere", false),
+            Turn::Finished,
+            "absent: never live here"
+        );
+        assert_eq!(
+            turn_status(&live, "s-waiting", true),
+            Turn::Finished,
+            "the guard's error fails open"
+        );
+    }
+
+    /// A chat the observer does not hold rings once per wait; a held chat never rings here (its prompt came as an
+    /// event or in its resume answer); a later guard answer that sees the chat run or finish forgets the wait, so
+    /// the next one rings again.
+    #[test]
+    fn the_waiting_rule_rings_once_per_wait_for_a_chat_not_held() {
+        let mut waited = Recent::new(RUNG_CAP);
+        // Not held: the first guard answer that sees it wait rings, the next ones do not.
+        assert!(waiting_rings(Turn::Waiting, false, &mut waited, "s-over"));
+        assert!(!waiting_rings(Turn::Waiting, false, &mut waited, "s-over"));
+        // Held: nothing, and nothing remembered.
+        assert!(!waiting_rings(Turn::Waiting, true, &mut waited, "s-held"));
+        assert!(!waited.contains("s-held"));
+        // The turn works on: the wait is forgotten...
+        assert!(!waiting_rings(Turn::Running, false, &mut waited, "s-over"));
+        assert!(!waited.contains("s-over"));
+        // ...so the next wait rings again...
+        assert!(waiting_rings(Turn::Waiting, false, &mut waited, "s-over"));
+        // ...and a finished turn is forgotten the same way.
+        assert!(!waiting_rings(Turn::Finished, false, &mut waited, "s-over"));
+        assert!(waiting_rings(Turn::Waiting, false, &mut waited, "s-over"));
     }
 }
 

@@ -220,18 +220,11 @@ Lane: server wire · Size M · Priority 1 · Part of #22 and #23 · *Read*, matc
 **Done.** On a device: start a long turn, kill the app, open it: prompt, working line and Stop are there, and the reply ends normally.
 
 #### BL-05 A sleeping phone is woken for an approval and a question
-Lane: server push · Size M · Priority 1 · New · *Read*
+Lane: server push · Size M · Priority 1 · New · Built; the device step is open
 
-**Why.** The wake watcher rings at once only for server requests whose method is `approval`, `clarify`, `sudo` or `secret` (`C/observer.rs`, `APPROVAL_METHODS`). On Hermes 1.0 an approval and a question are events, `approval.request` and `clarify.request`, and the observer's socket never looks like an old client, so it gets them as they are. `handle_frame` files them under "stream delta (no push)". With the app parked, nobody is told that the bot waits, until the turn times out and ends.
+The wake watcher rings at once, and once per prompt, for the events and the requests by which Hermes asks, for a prompt that already waits when it attaches to a chat, and for a chat it does not hold (DESIGN.md, Notifications).
 
-**Change**
-1. Handle the two event types as the server requests are handled: clear the debounce, `fire("approval")`, never answer. Handle `*.settled` as a cancel (log only).
-2. Do not ring twice for one `prompt_id`, or for the prompts a resume lists again.
-3. Check that the observer is attached to the chat when the question is raised: it holds the Bot Chat and up to 16 chats that grew. Write down what happens to a chat it does not hold, and close that gap if it is real.
-
-**Tests.** `observer` unit tests for both events and the duplicate; e2e: a phone with no socket gets one push for a question in the default bot and one in another bot, and a phone with a live socket gets none.
-
-**Done.** On a device in Instant mode, with the app closed: a command that needs approval brings a notice, and the tap opens the card.
+**Done.** On a device in Instant mode, with the app closed: a command that needs approval brings a notice, and the tap opens the card (BL-14).
 
 #### BL-06 The chat's state changes on one thread
 Lane: chat core, first · Size M · Priority 1 · New · *Proven* under stress
