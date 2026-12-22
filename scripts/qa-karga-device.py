@@ -233,6 +233,22 @@ class Phone:
             )
         return seen
 
+    def wait_notice(self, seconds=120):
+        """The app's first notice, as soon as Android holds one."""
+        end = time.time() + seconds
+        while time.time() < end:
+            if seen := self.notices():
+                return seen[0]
+            time.sleep(1)
+        raise Failed(f"no notice within {seconds} s")
+
+    def tap_notice(self, title):
+        self.shell("cmd statusbar expand-notifications")
+        time.sleep(1.5)
+        self.shot("shade")
+        self.tap(title)
+        time.sleep(1)
+
     def clear_log(self):
         self.shell("logcat -c; logcat -b crash -c")
 
@@ -329,6 +345,40 @@ def question(phone, args):
     phone.shot("answered")
 
 
+def answer_coffee(phone):
+    phone.tap(re.compile("^coffee", re.I))
+    phone.tap("Confirm and continue")
+    phone.wait(re.compile("^CHOSE:? .*coffee", re.I), 60)
+
+
+@check
+def question_after_kill(phone, args):
+    """A question that waits is on screen again after the app was ended and opened, and its answer arrives (BL-03)."""
+    ask(phone, args)
+    phone.stop()
+    phone.start()
+    phone.wait(re.compile("^Pick one"), 40)
+    phone.shot("card-again")
+    answer_coffee(phone)
+    phone.shot("answered")
+
+
+@check
+def question_offline(phone, args):
+    """A question asked before 35 s without a network is still there afterwards, and its answer arrives (BL-03)."""
+    ask(phone, args)
+    phone.offline(True)
+    try:
+        time.sleep(35)
+        phone.shot("offline")
+    finally:
+        phone.offline(False)
+    phone.wait(re.compile("^Pick one"), 40)
+    phone.shot("online")
+    answer_coffee(phone)
+    phone.shot("answered")
+
+
 @check
 def approval(phone, args):
     """A command that needs approval runs once it is approved in the chat, in the bot named by --bot."""
@@ -347,6 +397,72 @@ def approval(phone, args):
     phone.wait(re.compile("^CHECK-42"), 60)
     print(f"the reply came {time.time() - start:.0f} s after the approval")
     phone.shot("approved")
+
+
+def settled(phone, marker, seconds=20):
+    """The reply that ends with [marker] is on screen, whole, and nothing on screen still runs."""
+    phone.wait(re.compile(marker), seconds)
+    end = time.time() + seconds
+    while time.time() < end:
+        seen = phone.texts()
+        if "Thinking" not in seen and "Stop" not in seen:
+            return
+        time.sleep(1)
+    phone.shot("still-running")
+    raise Failed("the reply has ended on the server, and the screen still shows it running")
+
+
+@check
+def join_mid_turn(phone, args):
+    """The app is ended and opened while a long reply runs: the prompt, the working line and Stop are there (BL-04)."""
+    on_test_bot(phone, args)
+    send(phone, "Write a story of about 700 words about a lighthouse. End with a last line that says only: END-42")
+    phone.wait("Stop", 30)
+    time.sleep(3)
+    phone.stop()
+    phone.start()
+    phone.wait(re.compile("^Write a story of about 700 words"), 30)
+    phone.wait("Stop", 6)
+    phone.shot("joined")
+    settled(phone, r"(^|\n)END-42\s*$", 180)
+    phone.shot("settled")
+
+
+@check
+def late_connection(phone, args):
+    """The app is opened with no network: the chat of last time is waited for, never the greeting, and appears by itself (BL-08)."""
+    on_test_bot(phone, args)
+    send(phone, "Reply with one line: HERE-42")
+    settled(phone, "^HERE-42", 60)
+    phone.stop()
+    phone.offline(True)
+    try:
+        phone.start()
+        time.sleep(30)
+        phone.shot("offline")
+        greeting = phone.find(re.compile("^What should"))
+    finally:
+        phone.offline(False)
+    if greeting:
+        raise Failed("a chat with a history was shown as a new one while there was no connection")
+    phone.wait("HERE-42", 60)
+    phone.shot("online")
+
+
+@check
+def return_to_reply(phone, args):
+    """The app goes to the background while the bot writes; the notice comes, its tap shows the whole reply, settled (#29)."""
+    on_test_bot(phone, args)
+    send(phone, "Write a story of about 250 words about a lighthouse. End with a last line that says only: END-42")
+    phone.wait("Stop", 30)
+    time.sleep(4)
+    phone.home()
+    notice = phone.wait_notice(180)
+    phone.note("notice.txt", notice["raw"])
+    print(f"notice: {notice['title']!r} / {notice['text']!r}")
+    phone.tap_notice(notice["title"])
+    settled(phone, r"(^|\n)END-42\s*$")
+    phone.shot("settled")
 
 
 @check
