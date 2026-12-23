@@ -32,6 +32,16 @@ fun RpcException.refusal(): Refusal = refusalOf(code, data, rpcMessage)
 
 fun RpcError.refusal(): Refusal = refusalOf(code, data, message)
 
+/**
+ * BL-12: whether Hermes refused this call for [reason], which it names in `data.reason` and in its message
+ * ([refusalOf]). [Refusal.Refused] lumps the rest together; the chat port reads a submit's `invalid_params` by it.
+ */
+fun RpcException.refusalIs(reason: String): Boolean {
+    val fields = data as? JsonObject
+    val named = fields?.get("reason").let { (it as? JsonPrimitive)?.takeIf { p -> p.isString }?.content } ?: rpcMessage
+    return code == GONE && named.equals(reason, ignoreCase = true)
+}
+
 /** A chat the server no longer has: Hermes 1.0's code for every refusal, and the older gateways' for this one. */
 private const val GONE = 4001
 private const val GONE_OLDER_GATEWAY = 4007

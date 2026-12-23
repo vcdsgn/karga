@@ -44,9 +44,13 @@ internal data class OutboundMessage(
     }
 }
 
-/** What was staged with a message, as the outbox keeps it (BL-11): no bytes, and for a file the reference Hermes gave it. */
+/**
+ * What was staged with a message, as the outbox keeps it (BL-11): no bytes, and for a file the reference Hermes gave it.
+ * BL-12: for a picture that is on the server, where it keeps it and its type, so that a message that left the phone goes
+ * again under its id with the same list.
+ */
 @Serializable
-internal data class OutboundItem(val name: String, val size: String, val kind: String, val ref: String? = null)
+internal data class OutboundItem(val name: String, val size: String, val kind: String, val ref: String? = null, val path: String? = null, val mime: String? = null)
 
 /**
  * BL-11: the messages of the phone's that Hermes is not known to have. One message is one entry, under the id it is

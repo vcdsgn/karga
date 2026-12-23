@@ -65,6 +65,33 @@ class WaitingKeepTest {
     }
 
     @Test
+    fun `a message that left with pictures keeps where the server keeps them, and comes back Ready with them`() = runBlocking {
+        val outbox = InMemoryMessageOutbox()
+        val up = StagedAttachment(
+            7, KargaAttachment("shot.png", "1 KB", KargaAttachKind.Image, KargaAttachState.Ready), ref = null,
+            path = "/home/user/cache/images/upload-1.png", mime = "image/png", held = HeldAttachment("image/png", byteArrayOf(1)),
+        )
+        outbox.put(WaitingMessage("see this", staged = listOf(up), id = "9d2a", wire = "see this").toOutbound("stored-1"))
+        val entry = outbox.of("stored-1").single()
+        assertEquals(OutboundMessage.State.Sent, entry.state)
+        assertEquals("the entry keeps where the server keeps the picture, and its type", "/home/user/cache/images/upload-1.png", entry.items.single().path)
+        assertEquals("image/png", entry.items.single().mime)
+        val back = entry.message()
+        val tile = back.staged.single()
+        assertEquals(KargaAttachState.Ready, tile.attachment.state)
+        assertEquals("it goes again under its id with the same list, as it came", "/home/user/cache/images/upload-1.png", tile.path)
+        assertEquals("image/png", tile.mime)
+        assertNull("no bytes: a path the server no longer has cannot be put up again", tile.held)
+
+        // one that never left is marked, as before
+        outbox.put(WaitingMessage("see this", staged = listOf(up), id = "9d2b").toOutbound("stored-1"))
+        assertEquals(KargaAttachState.Failed(KargaChatCopy.ATTACH_AGAIN), outbox.of("stored-1").first { it.id == "9d2b" }.message().staged.single().attachment.state)
+        // and so is one an older version kept: it names no path
+        outbox.put(WaitingMessage("see this", staged = listOf(up.copy(path = null, mime = null)), id = "9d2c", wire = "see this").toOutbound("stored-1"))
+        assertEquals(KargaAttachState.Failed(KargaChatCopy.ATTACH_AGAIN), outbox.of("stored-1").first { it.id == "9d2c" }.message().staged.single().attachment.state)
+    }
+
+    @Test
     fun `a message that left without an answer comes back with the text that went out`() = runBlocking {
         val outbox = InMemoryMessageOutbox()
         val chat = OutboundMessage.newChat(null)

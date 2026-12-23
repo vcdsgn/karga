@@ -133,6 +133,10 @@ class BotsTest {
         assertEquals(named, routing.scope(named).wire)
         val ping = """{"jsonrpc":"2.0","id":3,"method":"ping"}"""
         assertEquals(ping, routing.scope(ping).wire)
+        // BL-12: `runtime.describe` takes no params at all: a `profile` on it is refused
+        val runtimeDescribe = """{"jsonrpc":"2.0","id":4,"method":"runtime.describe"}"""
+        assertEquals(runtimeDescribe, routing.scope(runtimeDescribe).wire)
+        assertEquals(runtimeDescribe, routing.scope(runtimeDescribe, BotPin("dev")).wire)
     }
 
     @Test

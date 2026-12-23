@@ -38,6 +38,7 @@ import com.karga.android.net.SessionStore
 import com.karga.android.net.TransportStatus
 import com.karga.android.net.SentPicture
 import com.karga.android.net.refusal
+import com.karga.android.net.refusalIs
 import com.karga.android.net.refusalText
 import com.karga.android.ui.chat.HeldMessage
 import com.karga.android.ui.chat.WaitingMessage
@@ -57,6 +58,7 @@ import com.karga.android.ui.chat.ContextUsage
 import com.karga.android.ui.chat.ModelChoices
 import com.karga.android.ui.chat.ModelSwitch
 import com.karga.android.ui.chat.SettingResult
+import com.karga.android.ui.chat.StagedAttachment
 import com.karga.android.ui.chat.SteerResult
 import com.karga.android.ui.chat.promptOf
 import com.karga.android.ui.chat.ResumedRows
@@ -453,12 +455,14 @@ internal class GatewayChatPort(
 
     override fun send(text: String): Flow<TypedChatUpdate> = send(text, emptyList())
 
-    override fun send(text: String, pictures: List<SentPicture>): Flow<TypedChatUpdate> = under(text, pictures, null)
+    override fun send(text: String, pictures: List<SentPicture>): Flow<TypedChatUpdate> = under(text, pictures, null, emptyList())
 
-    override fun send(text: String, pictures: List<SentPicture>, id: String): Flow<TypedChatUpdate> = under(text, pictures, id)
+    override fun send(text: String, pictures: List<SentPicture>, id: String): Flow<TypedChatUpdate> = under(text, pictures, id, emptyList())
+
+    override fun send(text: String, pictures: List<SentPicture>, id: String, staged: List<StagedAttachment>): Flow<TypedChatUpdate> = under(text, pictures, id, staged)
 
     /**
-     * [send] under the message's own [id] (BL-11). On a session authority (Hermes 1.0 through a karga-core that passes
+     * [send] under the message's own [id] (BL-11) with [staged], what was staged with it (BL-12). On a session authority (Hermes 1.0 through a karga-core that passes
      * ids) the frame goes out under that `submission_id`, and a submit that could not go out, or whose answer was lost,
      * is not a failure: the port waits for the connection for as long as the turn is wanted, and submits the same frame
      * again under the same id, which Hermes answers with the same admission. [TypedChatUpdate.Unsent] says the message
@@ -466,11 +470,19 @@ internal class GatewayChatPort(
      * ends the send with the rows, read once. Without an id, or on the older wire, a send is as it was: the frame is
      * parked by the client while offline, and a lost answer ends the turn as interrupted.
      */
-    private fun under(text: String, pictures: List<SentPicture>, id: String?): Flow<TypedChatUpdate> = channelFlow {
+    private fun under(text: String, pictures: List<SentPicture>, id: String?, staged: List<StagedAttachment>): Flow<TypedChatUpdate> = channelFlow {
         turnChannel = this
         var jobs = emptyList<Job>()
         // BL-11: the id this send is under, for when its flow ends
         var mine = id
+        // BL-12: the message's pictures that are on the server, named by its submit; a path Hermes no longer has asks for
+        // the bytes once more ([uploadAgain]), and the list is the new one's from then on
+        var up = staged.filter { it.onServer }
+        var reuploaded = false
+        // BL-12: whether the message moved to another chat than the one its pictures went up in
+        var replaced = false
+        // BL-12: whether its pictures are gone from the server with no bytes left to put them up again, so its tiles say to attach them again
+        var picturesGone = false
         try {
             // BL-11: the id the frame goes out under. The message keeps it through every retry; only one that goes into
             // a new chat, because the one it was typed in is gone, gets another
@@ -485,28 +497,33 @@ internal class GatewayChatPort(
             firstEventAt = 0L
             firstTokenAt = 0L
             /** Ends the turn as Failed, in Hermes' own words: the screen reads that, not the Stop of an interrupted reply. */
-            suspend fun endFailed(refused: RpcException) {
+            suspend fun endFailed(reason: String) {
                 jobs.forEach { it.cancel() }
                 turnChannel = null
                 submission?.let { dropEntry(it) }
-                send(TypedChatUpdate.Failed(refused.refusalText()))
+                send(TypedChatUpdate.Failed(reason, picturesGone))
                 close()
             }
+            suspend fun endFailed(refused: RpcException) = endFailed(refused.refusalText())
             /**
              * Submits the phone's prompt on [sessionId]. Under [submission], on a session authority ([ids]), the frame
              * goes out under that id and is never parked ([GatewayClient.submitPrompt]): its entry says Sent before it
-             * goes, and leaves when Hermes says it has the message. True when the admission says the turn is over
-             * already: the rows are read once, and this send ends with them.
+             * goes, and leaves when Hermes says it has the message. BL-12: there it names exactly [up], the message's own
+             * pictures, and no key when it has none (Hermes refuses an empty list); on the older wire the server hands
+             * whatever was staged to the next prompt, and pictures staged on another session are attached to this one
+             * first, as before. True when the admission says the turn is over already: the rows are read once, and this
+             * send ends with them.
              */
             suspend fun submit(client: GatewayClient, sessionId: String, ids: Boolean): Boolean {
                 submitting = text
                 val key = submission
                 val admitted = try {
-                    restage(client, sessionId)
+                    // karga-dev #21, the older wire: pictures this phone staged on another session are attached to this one before the prompt goes
+                    if (!ids) restage(client, sessionId)
                     if (key != null) {
                         // BL-11: the entry says the frame is about to go out, as Sent: it went out, and no answer is known yet
                         if (outbox?.sent(key, text) != true) keep(key, text, OutboundMessage.State.Sent)
-                        if (ids) client.submitPrompt(sessionId, text, key)
+                        if (ids) client.submitPrompt(sessionId, text, key, attachments = up.map { Gateway.Attachment(it.path!!, it.mime!!) })
                         else Gateway.PromptAdmission(client.promptSubmit(sessionId, text), null)
                     } else {
                         Gateway.PromptAdmission(client.promptSubmit(sessionId, text), null)
@@ -530,8 +547,8 @@ internal class GatewayChatPort(
                 }
                 submitting = null
                 if (key != null) dropEntry(key)
-                // the prompt took every picture this phone had staged
-                stagedPictures.clear()
+                // the prompt took every picture this phone had staged: the older wire's queue is the server's
+                if (!ids) stagedPictures.clear()
                 if (admitted.over) {
                     // BL-11: the turn is over (it ran and ended, or was lost with a restart): the rows are the truth about it.
                     // Hermes' word is the screen's first, so that the message is its own from here: the rows may end the turn
@@ -574,7 +591,14 @@ internal class GatewayChatPort(
                 }
                 // BL-11: the screen is told Hermes has the message, after the rows named the turn it goes on to
                 if (ids && key != null) send(TypedChatUpdate.Admitted(key))
-                keepPictures(admitted.result.userRowId, pictures)
+                // BL-12: an answer that names the row keeps the pictures with it; Hermes 1.0's names none, on a `queued`
+                // admission as on a `started` one (its `AdmissionReceipt` has no such field), so the pictures wait by
+                // the id the message went out under, and the rows that hold the message file them ([filePictures])
+                if (admitted.result.userRowId != null) keepPictures(admitted.result.userRowId, pictures)
+                else if (key != null && pictures.isNotEmpty()) {
+                    while (unfiledPictures.size >= UNFILED_PICTURES) unfiledPictures.remove(unfiledPictures.keys.first())
+                    unfiledPictures[key] = pictures
+                }
                 return false
             }
             /** BL-11: a turn that is over is the rows': read once, shown, and this send's flow ends with them. */
@@ -613,7 +637,20 @@ internal class GatewayChatPort(
                     sessionReadyAt = android.os.SystemClock.elapsedRealtime()
                     runningSession = sessionId
                     jobs = subscribe(live, sessionId)
-                    val over = submitUntilTaken(sessionId) { submit(live, it, ids) }
+                    val over = try {
+                        submitUntilTaken(sessionId) { submit(live, it, ids) }
+                    } catch (refused: RpcException) {
+                        // BL-12: Hermes refuses a submit that names pictures it cannot take as `invalid_params`, a path it no
+                        // longer has and an empty list alike, and says nothing that tells them apart (`admit_attachments`).
+                        // The bytes go up once more and the message goes again under its id with the new paths: a repeat
+                        // with the same bytes is the same admission, whatever the paths. Only then, and once: any other
+                        // refusal, or a second one, is the turn's end as before. A picture with no bytes left (a message
+                        // that came back from the outbox) cannot go up again, and the refusal stands
+                        if (!ids || up.isEmpty() || reuploaded || !refused.refusalIs("invalid_params")) throw refused
+                        reuploaded = true
+                        up = uploadAgain(live, sessionId, up) ?: run { picturesGone = true; throw refused }
+                        submitUntilTaken(sessionId) { submit(live, it, ids) }
+                    }
                     if (over) {
                         endedBeforeUs(live)
                         return@channelFlow
@@ -641,6 +678,7 @@ internal class GatewayChatPort(
                             return@channelFlow
                         }
                         send(TypedChatUpdate.ComposerNote(KargaChatCopy.CHAT_GONE_NEW_CHAT))
+                        replaced = true
                         // BL-11: a message that goes into a new chat is a new message there: it has a new id, since the
                         // old one belongs to a chat the server no longer holds
                         submission?.let { dropEntry(it) }
@@ -654,6 +692,11 @@ internal class GatewayChatPort(
                     runningSession = sessionId
                     jobs = subscribe(live, sessionId)
                     try {
+                        // BL-12: a new chat may be another bot's, whose staging holds nothing of the old one's pictures
+                        // (the folder is the bot's own): they go up there first, for this message
+                        if (replaced && ids && up.isNotEmpty()) {
+                            up = uploadAgain(live, sessionId, up) ?: run { picturesGone = true; throw RpcException(0, PICTURES_NOT_ATTACHED) }
+                        }
                         val again = submitUntilTaken(sessionId) { submit(live, it, ids) }
                         if (again) {
                             endedBeforeUs(live)
@@ -672,6 +715,8 @@ internal class GatewayChatPort(
                     jobs.forEach { it.cancel() }
                     repeated = true
                     failed = true
+                    // BL-12: the attempt was lost whole, bytes or answer: the next socket gets its own
+                    reuploaded = false
                 }
             }
             awaitClose { }
@@ -733,8 +778,11 @@ internal class GatewayChatPort(
 
     override suspend fun drop(id: String) = dropEntry(id)
 
-    override suspend fun held(): List<HeldMessage> =
-        outbox?.of(chatKey()).orEmpty().map { HeldMessage(it.message(), it.state == OutboundMessage.State.Sent) }
+    override suspend fun held(): List<HeldMessage> {
+        // BL-12: only the wire of ids sends a message again with the pictures it names; on the older wire they are marked to be attached again
+        val namesPictures = repeatsUnderId() != false
+        return outbox?.of(chatKey()).orEmpty().map { HeldMessage(it.message(namesPictures), it.state == OutboundMessage.State.Sent) }
+    }
 
     /** The port's own chat as the server knows it, by its stored id; null for a new chat nothing was sent into, and after it is left. */
     override fun storedChat(): String? = ownStored.value
@@ -892,10 +940,14 @@ internal class GatewayChatPort(
     /** An own prompt the server steered into the running turn: that turn's end ends the phone's send too. */
     private var ownFollowsRunning = false
 
-    /** karga-dev #21: a picture this phone staged on the server: on which session, with the bytes to stage it again. */
+    /** karga-dev #21: a picture this phone staged on the server: on which session, with the bytes to stage it again. The older wire alone (BL-12). */
     private data class StagedPicture(val session: String, val name: String, val bytes: ByteArray)
 
-    /** The pictures staged so far, by the server's path: they go with the next prompt, or are taken off by the chip's cross. */
+    /**
+     * The pictures staged so far, by the server's path: on the older wire they go with the next prompt, or are taken off
+     * by the chip's cross (karga-dev #21). BL-12: on the wire of ids each message holds its own pictures, and the port
+     * keeps no list.
+     */
     private val stagedPictures = LinkedHashMap<String, StagedPicture>()
 
     /** Whether the turn that ended last was the phone's own, so what follows a reply reaches the right screen. */
@@ -2560,6 +2612,7 @@ internal class GatewayChatPort(
      * the one whose rows these are.
      */
     private suspend fun rowsOf(answer: Gateway.ResumeAnswer, storedSessionId: String, turnId: String, calling: Boolean? = clients.value?.replayStamp(answer.result.sessionId)?.calling): ResumedRows {
+        filePictures(answer, storedSessionId)
         val kept = sentPictures?.kept(storedSessionId).orEmpty()
         // the rows are mapped on compute: the lambda reads the kept pictures alone, and nothing of the router
         return withContext(compute) {
@@ -2576,6 +2629,29 @@ internal class GatewayChatPort(
         val store = sentPictures ?: return
         if (rowId == null || pictures.isEmpty()) return
         store.keep(sessions.own()?.storedSessionId ?: return, rowId, pictures)
+    }
+
+    /**
+     * BL-12: the pictures of the phone's own messages whose admission named no row, by the id each went out under. Bounded
+     * ([UNFILED_PICTURES]): a message whose row never comes (a chat left before it was filed) must not keep its thumbnails
+     * for the port's life.
+     */
+    private val unfiledPictures = LinkedHashMap<String, List<SentPicture>>()
+
+    /**
+     * BL-12: files those pictures under the rows that hold their messages. Hermes 1.0's answer to a submit names no row
+     * (`user_row_id` is in no `AdmissionReceipt`), so [keepPictures] could keep nothing there and a reopened chat drew
+     * the user's picture rows as name-only tiles; its rows do say which message each is (`display_metadata.submission_id`,
+     * [Gateway.ResumeIds.rowIds]), and the first rows read that hold a message are its.
+     */
+    private suspend fun filePictures(answer: Gateway.ResumeAnswer, storedSessionId: String) {
+        val store = sentPictures ?: return
+        if (unfiledPictures.isEmpty()) return
+        val rowIds = answer.ids.rowIds ?: return
+        answer.result.messages.forEachIndexed { index, row ->
+            val rowId = row.rowId ?: return@forEachIndexed
+            rowIds.getOrNull(index)?.forEach { id -> unfiledPictures.remove(id)?.let { store.keep(storedSessionId, rowId, it) } }
+        }
     }
 
     /** The client when its socket is up right now, or null at once — where [awaitOnline] would wait [HISTORY_WAIT_MS]. */
@@ -2606,7 +2682,8 @@ internal class GatewayChatPort(
     /** A Hermes setting, read only (Settings, F24). Null when it cannot be read. */
     /**
      * karga-dev #21: pictures staged on another session are attached to this one before the prompt goes. The server
-     * restarted since they were staged, or the chat was opened again: what the old session held is gone.
+     * restarted since they were staged, or the chat was opened again: what the old session held is gone. The older wire
+     * alone (BL-12): there the server queues what was staged per session, and a prompt takes whatever its session holds.
      */
     private suspend fun restage(client: GatewayClient, sessionId: String) {
         val stale = stagedPictures.filterValues { it.session != sessionId }
@@ -2617,18 +2694,31 @@ internal class GatewayChatPort(
         }
     }
 
+    /**
+     * BL-12: the message's pictures go up once more, each by its bytes as [attach] takes them, for a submit Hermes
+     * refused because it no longer had their paths, or for a new chat. Null when one has no bytes left (a message that
+     * came back from the outbox) or the server took none: nothing can go up for the message, and the refusal stands.
+     */
+    private suspend fun uploadAgain(client: GatewayClient, sessionId: String, up: List<StagedAttachment>): List<StagedAttachment>? = up.map { item ->
+        val held = item.held ?: return null
+        val again = client.imageAttachBytes(sessionId, held.bytes, item.attachment.name)
+        if (!again.attached || again.path == null || again.mime == null) return null
+        item.copy(path = again.path, mime = again.mime)
+    }
+
     /** Stages a file or photo for the next prompt in this chat (F19). An image has no text reference; a file has one. */
     override suspend fun attach(name: String, mime: String, bytes: ByteArray): AttachedRef? {
         val client = awaitOnline() ?: return null
         return try {
             withSessionRetry(client) { sessionId ->
                 if (mime.startsWith("image/")) {
-                    // karga-dev #21: the server's place for the picture is kept, so the chip's cross can take it off again
                     val result = client.imageAttachBytes(sessionId, bytes, name)
                     if (result.attached) {
-                        // karga-dev #21: remembered with its session, so it can be attached again if the prompt goes to another one
-                        result.path?.let { stagedPictures[it] = StagedPicture(sessionId, name, bytes) }
-                        AttachedRef(null, result.path)
+                        // karga-dev #21, the older wire: the server's place for the picture is kept, so the chip's cross can take it
+                        // off again and the prompt can stage it on another session. BL-12: on the wire of ids the message
+                        // holds its own pictures, with their bytes; the port keeps no list of its own there
+                        if (!client.isSessionAuthority) result.path?.let { stagedPictures[it] = StagedPicture(sessionId, name, bytes) }
+                        AttachedRef(null, result.path, result.mime)
                     } else null
                 } else {
                     val result = client.fileAttach(sessionId, bytes, name, mime)
@@ -3898,6 +3988,12 @@ internal class GatewayChatPort(
         const val HISTORY_WAIT_MS = 15_000L
 
         const val TAG = "KargaChat"
+
+        /** BL-12: how many messages' pictures wait for their row at most, by the id they went out under. */
+        const val UNFILED_PICTURES = 16
+
+        /** BL-12: the turn's reason when its pictures could not go up again for a new chat: the message is not sent without them. */
+        const val PICTURES_NOT_ATTACHED = "The picture could not be attached again."
 
         /** A return to the app within this window after the re-attach of a connection asks nothing more: it just asked what the server holds (BL-10 r2: the re-attach itself comes once per connection, so it needs no window). */
         const val REATTACH_ONCE_MS = 5_000L

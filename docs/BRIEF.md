@@ -173,28 +173,22 @@ The wake watcher rings at once, and once per prompt, for the events and the requ
 **Done.** On a device in Instant mode, with the app closed: a command that needs approval brings a notice, and the tap opens the card (BL-14).
 
 #### BL-12 A picture belongs to its message
-Lane: chat core · Size M · Priority 1 · Closes #21 (points 3 and 4) · *Read*; the failures are *Reported*
+Lane: chat core · Size S · Priority 1 · Closes #21 (points 3 and 4) · Built, but for the bytes on disk
 
-**Why.** The phone stages a picture on the server's session and hopes that the next prompt takes it. After a change of socket the session behind the same id has lost it, or gets it three times, and a picture on an idle chat cannot be taken off. `prompt.submit` on Hermes 1.0 takes `attachments: [{path, mime}]` (at most 10), and naming them clears whatever was staged (`H/gateway/session_ingress_media.py`, `admit_attachments`).
+Each message names its own pictures (DESIGN.md §6, Sends). Their bytes are in memory only, so a waiting message with a picture comes back after a restart with the tile "Attach it again".
 
-**Change**
-1. Tell Hermes once per connection that this client names its attachments: `runtime.describe` does it (`H/gateway/session_controls.py`, `describe`), and `image.attach_bytes` then stores a picture without queuing it for the next prompt. The app sends it, not karga-core, since installed apps rely on the queuing.
-2. Keep `path` and `mime` from the answer to `image.attach_bytes`, and send exactly this message's pictures as `attachments`. Leave the key out for a message without any: Hermes refuses an empty list.
-3. A path Hermes no longer has is refused with `invalid_params`: upload those bytes again once, then send under the same submission id.
-4. Remove `restage` and its session comparison. The cross on a chip then only forgets the picture on the phone, and the line "The server still holds that picture" goes.
-5. Keep the bytes in the outbox's folder until the message is confirmed, so that a waiting message with a picture survives a restart. This replaces the "Attach it again" tile (W8): V confirms.
-6. Pictures are per bot: the staging folder is the bot's own, so the upload and the prompt name the same bot.
+**Change.** Keep the bytes in the outbox's folder until Hermes has the message, so that the message survives a restart with its picture (decided; it replaces the tile of W8 wherever the bytes are there).
 
-**Tests.** A picture, 35 s offline, then the message: one picture on the row. A picture removed on an idle chat: none. Two messages, one picture each: each has its own.
+**Tests.** A waiting message with a picture, a restart: it goes with its picture, once. A file that is gone: the tile.
 
-**Done.** The three rounds of #21's last comment repeated on a device, with the server's rows as evidence.
+**Done.** On a device: a picture and a text sent offline, the app ended, the network back: one row with one picture.
 
 #### BL-14 A tapped notice opens what it announced
-Lane: notices · Size S · Priority 1 · #22 requirement 3 · Built; part of the device step is open
+Lane: notices · Size S · Priority 1 · #22 requirement 3 · Built; a job result's notice is not proven
 
-A tap on a reply's notice opens its chat, over another one and from an app that does not run (DESIGN.md, Notifications).
+A tap on a reply's or a question's notice opens its chat, over another one and from an app that does not run (DESIGN.md, Notifications).
 
-**Done.** On a device: a question's notice and a job result's, each tapped with the app closed and with it open.
+**Done.** On a device: a job result's notice, tapped with the app closed and with it open.
 
 #### BL-15 A muted bot is silent
 Lane: notices · Size S · Priority 2 · D4 · Built; the device step is open
@@ -202,6 +196,17 @@ Lane: notices · Size S · Priority 2 · D4 · Built; the device step is open
 A wake whose news was skipped by choice is served (DESIGN.md, Notifications). What a wake that finds nothing for this user does is V's open question (§6, decision V4).
 
 **Done.** On a device in Instant mode with one bot muted, a finished turn there leaves the shade empty.
+
+#### BL-58 A question that came just before the app was left is announced
+Lane: notices · Size S · Priority 2 · New · Seen on a device
+
+**Why.** A question or an approval that arrives while the app is open posts no notice, whatever chat is on screen, and leaving the app does not post one either. Asked in one chat while another was on screen, five seconds before the app was left, it waited out its 90 seconds with an empty shade.
+
+**Change.** As the app goes to the background, post the notice of every request that is still open and was not on screen, by the same words and the same mute. Beside it: a notice's tap opens the chat with the keyboard down, for it covers the question.
+
+**Tests.** `NotificationCoordinator`: an open request in another chat, in the chat on screen, in a muted bot, and one answered before the app is left.
+
+**Done.** On a device, the same steps bring the notice.
 
 #### BL-17 The fixes of #29 and #30 are proven on a device and released
 Lane: release · Size S · Priority 1 · Closes #29, #30 · *Reported*, fixed in `ef77acfe` and `a2ff4516`, both unpushed

@@ -56,6 +56,19 @@ import kotlinx.serialization.json.jsonPrimitive
  */
 object Gateway {
 
+    /**
+     * `runtime.describe` (BL-12): Hermes 1.0's canonical contract has it and this snapshot does not. It says this client
+     * names its attachments itself, so `image.attach_bytes` keeps a picture without queuing it for the next prompt. The
+     * gateway's own frame, as `ping` is: it takes no params, and refuses a `profile` (`invalid_params`).
+     */
+    private const val RUNTIME_DESCRIBE = "runtime.describe"
+
+    /** A picture a `prompt.submit` names (BL-12): where `image.attach_bytes` keeps it, and the type the server read from it. */
+    data class Attachment(val path: String, val mime: String)
+
+    /** An `image.attach_bytes` answer as the chat reads it (BL-12): whether the server took the picture, and where it keeps it with its type. */
+    data class AttachedImage(val attached: Boolean, val path: String?, val mime: String?)
+
     // ── connection lifecycle ────────────────────────────────────────────
 
     fun ping(id: Long): String =
@@ -90,9 +103,17 @@ object Gateway {
      * `prompt.submit` as the contract has it. With [submissionId] (BL-11) the frame carries the phone's own
      * `submission_id`, which Hermes 1.0's canonical contract has and this snapshot does not: a repeat under it is
      * answered with the same admission. Only a session authority is asked this way; the older wire's contract refuses
-     * a key it does not know.
+     * a key it does not know. With [attachments] (BL-12) the frame names the message's pictures as `{path, mime}`, and
+     * Hermes takes exactly those, whatever else was staged; an empty list is refused, so none is sent without one.
      */
-    fun promptSubmit(id: Long, sessionId: String, text: String, queued: Boolean? = null, submissionId: String? = null): String {
+    fun promptSubmit(
+        id: Long,
+        sessionId: String,
+        text: String,
+        queued: Boolean? = null,
+        submissionId: String? = null,
+        attachments: List<Attachment> = emptyList(),
+    ): String {
         val params = PromptSubmitParams(
             sessionId = sessionId,
             text = JsonPrimitive(text),
@@ -101,12 +122,18 @@ object Gateway {
         if (submissionId == null) {
             return GatewayWire.request(id, GatewayMethods.PROMPT_SUBMIT, params, PromptSubmitParams.serializer())
         }
-        val stamped = JsonObject(
-            GatewayJson.encodeToJsonElement(PromptSubmitParams.serializer(), params).jsonObject +
-                ("submission_id" to JsonPrimitive(submissionId)),
-        )
-        return GatewayWire.request(id, GatewayMethods.PROMPT_SUBMIT, stamped, JsonObject.serializer())
+        var stamped = GatewayJson.encodeToJsonElement(PromptSubmitParams.serializer(), params).jsonObject +
+            ("submission_id" to JsonPrimitive(submissionId))
+        if (attachments.isNotEmpty()) {
+            stamped = stamped + ("attachments" to JsonArray(attachments.map { picture ->
+                JsonObject(mapOf("path" to JsonPrimitive(picture.path), "mime" to JsonPrimitive(picture.mime)))
+            }))
+        }
+        return GatewayWire.request(id, GatewayMethods.PROMPT_SUBMIT, JsonObject(stamped), JsonObject.serializer())
     }
+
+    /** `runtime.describe`, once per socket (BL-12): the frame has no params at all, so no bot is put on it. */
+    fun runtimeDescribe(id: Long): String = GatewayWire.request(id, RUNTIME_DESCRIBE)
 
     /**
      * image.attach_bytes: queue one image for the NEXT turn (PROTOCOL.md v1
@@ -121,8 +148,15 @@ object Gateway {
             ImageAttachBytesParams.serializer(),
         )
 
-    fun decodeImageAttach(response: GatewayFrame.Response): AttachedImageResult =
-        response.resultAs(AttachedImageResult.serializer())
+    /**
+     * An `image.attach_bytes` answer (BL-12): the result the contract knows, and beside it the `mime` the server read
+     * from the bytes, which this snapshot does not: a `prompt.submit` names the picture as `{path, mime}`.
+     */
+    fun decodeImageAttach(response: GatewayFrame.Response): AttachedImage {
+        val result = response.resultAs(AttachedImageResult.serializer())
+        val mime = (response.frame.result as? JsonObject)?.get("mime")?.let { (it as? JsonPrimitive)?.takeIf { p -> p.isString }?.content }
+        return AttachedImage(result.attached, result.path, mime)
+    }
 
     /**
      * file.attach (N15): stage a non-image file from BYTES — `data_url`

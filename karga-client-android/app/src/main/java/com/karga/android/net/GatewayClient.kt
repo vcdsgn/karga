@@ -19,7 +19,6 @@ import com.karga.android.contract.generated.GatewayEvents
 import com.karga.android.contract.generated.GatewayReadyPayload
 import com.karga.android.contract.generated.OpenRequestEntry
 import com.karga.android.contract.generated.PingResult
-import com.karga.android.contract.generated.AttachedImageResult
 import com.karga.android.contract.generated.PromptSubmitResult
 import com.karga.android.contract.generated.RequestCancelPayload
 import com.karga.android.contract.generated.RpcEvent
@@ -38,6 +37,7 @@ import com.karga.android.contract.generated.ValueResult
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
@@ -396,6 +396,9 @@ class GatewayClient(
 
     /** True when the current connection's `gateway.ready` advertised Hermes 1.0.0's `session_authority`. */
     val isSessionAuthority: Boolean get() = _isSessionAuthority
+
+    /** BL-12: the socket attempt that already said it names its attachments ([describeOnce]), so that it says it once per socket. */
+    @Volatile private var described: CompletableDeferred<GatewayReadyPayload>? = null
 
     private val sessionFences = ConcurrentHashMap<String, SessionFence>()
 
@@ -1219,19 +1222,53 @@ class GatewayClient(
      * the caller sends the same frame again under the same id on a connection that is up. The answer is read as a
      * word beside the result ([Gateway.decodeAdmission]).
      */
-    suspend fun submitPrompt(sessionId: String, text: String, submissionId: String, queued: Boolean? = null): Gateway.PromptAdmission {
+    suspend fun submitPrompt(
+        sessionId: String,
+        text: String,
+        submissionId: String,
+        queued: Boolean? = null,
+        attachments: List<Gateway.Attachment> = emptyList(),
+    ): Gateway.PromptAdmission {
         val id = nextRpcId()
-        val wire = Gateway.promptSubmit(id, sessionId, text, queued, submissionId = submissionId)
+        val wire = Gateway.promptSubmit(id, sessionId, text, queued, submissionId = submissionId, attachments = attachments)
         return Gateway.decodeAdmission(rpc(id, wire, queueIfOffline = false))
     }
 
     /**
-     * Attach one image to the next prompt (`image.attach_bytes`). The bytes
-     * are base64-encoded here; the gateway sniffs the real type from the
-     * magic bytes. Not queued offline: an attach without a live socket must
-     * fail so the caller can surface it instead of sending text alone.
+     * BL-12: says once per socket, right before the first picture goes out on it, that this client names its attachments
+     * itself (`runtime.describe`, Hermes 1.0's canonical contract). From then on `image.attach_bytes` keeps a picture
+     * without queuing it for the next plain prompt, so a picture goes only with the message that names it
+     * ([submitPrompt]). The frame is the gateway's own, with no bot on it ([BotRouting]). Nothing waits for its answer,
+     * which says nothing the app reads; a refusal, or a lost answer, is logged and that is all: the server then queues
+     * pictures as before, and a submit that names its own takes exactly those, whatever else was staged
+     * (`gateway/session_controls.py`, `submit`). Only a session authority is asked: the older wire knows no such method,
+     * and keeps its queue. The frame goes on the wire before the caller's, which waits for the settle gate as every
+     * public call does, and Hermes serves a socket's frames in order.
      */
-    suspend fun imageAttachBytes(sessionId: String, bytes: ByteArray, filename: String? = null): AttachedImageResult {
+    private fun describeOnce() {
+        val attempt = readySignal ?: return
+        if (!_isSessionAuthority || described === attempt) return
+        described = attempt
+        val id = nextRpcId()
+        ownScope.launch(start = CoroutineStart.UNDISPATCHED) {
+            try {
+                val response = performRpc(id, Gateway.runtimeDescribe(id))
+                response.frame.error?.let { android.util.Log.w(TAG, "runtime.describe: the server refused it: ${it.code} ${it.message}") }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                android.util.Log.w(TAG, "runtime.describe: not answered: ${failure.javaClass.simpleName}")
+            }
+        }
+    }
+
+    /**
+     * Attach one image for the message that names it (`image.attach_bytes`; BL-12). The bytes are base64-encoded here;
+     * the gateway sniffs the real type from the magic bytes and answers with it. Not queued offline: an attach without
+     * a live socket must fail so the caller can surface it instead of sending text alone.
+     */
+    suspend fun imageAttachBytes(sessionId: String, bytes: ByteArray, filename: String? = null): Gateway.AttachedImage {
+        describeOnce()
         val id = nextRpcId()
         val b64 = java.util.Base64.getEncoder().encodeToString(bytes)
         val wire = Gateway.imageAttachBytes(id, sessionId, b64, filename)
@@ -1612,6 +1649,8 @@ class GatewayClient(
 
         /** N8 P3: [TransportStatus.WaitingToRetry.detail] while the loop is parked. */
         const val WAITING_FOR_NETWORK = "waiting for network"
+
+        private const val TAG = "KargaGateway"
 
         /** N16: park detail when the host is tailnet-only, a network exists,
          *  but no VPN does — the fact R4e demanded on screen (C1). */

@@ -36,6 +36,11 @@ class TypedChatWaitingTest {
         var attachFails = false
         val finish = CompletableDeferred<Unit>()
 
+        /** Whether the wire the client has repeats a send under its id (a session authority); by default it does. */
+        var ids = true
+
+        override fun repeatsUnderId(): Boolean? = ids
+
         private fun running(text: String, pictures: Int): Flow<TypedChatUpdate> = flow {
             sent += text
             emit(TypedChatUpdate.Delta("Working"))
@@ -49,7 +54,7 @@ class TypedChatWaitingTest {
 
         override suspend fun attach(name: String, mime: String, bytes: ByteArray): AttachedRef? {
             attached += name
-            return if (attachFails) null else AttachedRef(null, path = "/home/user/karga/$name")
+            return if (attachFails) null else AttachedRef(null, path = "/home/user/karga/$name", mime = mime)
         }
 
         override suspend fun detach(path: String): Boolean {
@@ -182,8 +187,10 @@ class TypedChatWaitingTest {
     }
 
     @Test
-    fun `the cross on a chip removes the picture on the server too`() = runTest {
+    fun `on the older wire the cross on a chip removes the picture on the server too`() = runTest {
+        // BL-12: on the wire of ids each message names its own pictures, and the cross forgets one here alone
         val port = Port()
+        port.ids = false
         val controller = TypedChatController(port, backgroundScope, previewDispatcher = Dispatchers.Unconfined)
         controller.addAttachment("shot.png", "1 KB", KargaAttachKind.Image, "image/png", ByteArray(8))
         runCurrent()
@@ -282,7 +289,9 @@ class TypedChatWaitingTest {
 
     @Test
     fun `a line about the composer goes by itself after 4 s, and sooner with the next edit`() = runTest {
+        // the line is the older wire's: there the cross tells the server (BL-12)
         val port = Port()
+        port.ids = false
         val controller = TypedChatController(port, backgroundScope, previewDispatcher = Dispatchers.Unconfined)
         fun note() = controller.state.value.composerNote
 

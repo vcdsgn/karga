@@ -177,8 +177,8 @@ class BotRouting(
         /** The default bot in the session map. */
         const val DEFAULT = ""
 
-        /** Frames that are the gateway's own and name no bot. */
-        private val UNSCOPED = setOf("ping", "client.capabilities", "capabilities")
+        /** Frames that are the gateway's own and name no bot: `runtime.describe` takes no params at all, and refuses a `profile` (BL-12). */
+        private val UNSCOPED = setOf("ping", "client.capabilities", "capabilities", "runtime.describe")
     }
 }
 

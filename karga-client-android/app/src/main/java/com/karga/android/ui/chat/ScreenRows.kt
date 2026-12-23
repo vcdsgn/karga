@@ -113,7 +113,8 @@ internal fun rowsOntoScreen(screen: List<TypedChatTurn>, rows: ChatResync, admit
  * where it runs. What the screen holds that no row has, it keeps: its tools, its reasoning, its cards (BL-11 r7: the
  * turn ended on the server while its end was still behind a read's hold, and the rows came first). What the row says
  * wins: the turn's status, its failure, its text (two messages joined into one row are one turn) and its reply where
- * that is longer, never a shorter one.
+ * that is longer, never a shorter one. BL-12: a row that holds the message is Hermes' word that it has it, so the
+ * bytes of its pictures, kept for a Retry, are let go here as at the admission.
  */
 private fun merged(row: TypedChatTurn, mine: List<TypedChatTurn>, running: Boolean): TypedChatTurn {
     val own = mine.first()
@@ -123,7 +124,7 @@ private fun merged(row: TypedChatTurn, mine: List<TypedChatTurn>, running: Boole
     val attachments = own.attachments.ifEmpty { row.attachments.ifEmpty { mine.firstOrNull { it.attachments.isNotEmpty() }?.attachments.orEmpty() } }
     // rule b: an end the server sent is final, whatever a snapshot read before it says
     val seen = mine.firstOrNull { it.status == TypedChatTurn.Status.Complete || it.status == TypedChatTurn.Status.Failed }
-    if (seen != null) return seen.copy(reply = reply, sentAs = row.sentAs ?: seen.sentAs, notices = notices, attachments = attachments, madeHere = false)
+    if (seen != null) return seen.copy(reply = reply, sentAs = row.sentAs ?: seen.sentAs, notices = notices, attachments = attachments, madeHere = false).letGoPictures()
     if (!running) {
         // the rows end a turn the screen shows running still: the end is the row's word, and the turn keeps its place and what it holds
         return own.copy(
@@ -141,7 +142,7 @@ private fun merged(row: TypedChatTurn, mine: List<TypedChatTurn>, running: Boole
             waiting = null,
             // rule f: a row holds its message now
             madeHere = false,
-        ).withoutOpenRequests()
+        ).withoutOpenRequests().letGoPictures()
     }
     return own.copy(
         prompt = row.prompt.ifBlank { own.prompt },
@@ -156,7 +157,7 @@ private fun merged(row: TypedChatTurn, mine: List<TypedChatTurn>, running: Boole
         attachments = attachments,
         // rule f: a row holds its message now
         madeHere = false,
-    )
+    ).letGoPictures()
 }
 
 /**

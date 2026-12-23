@@ -585,8 +585,11 @@ class TypedChatSubmissionTest {
     }
 
     @Test
-    fun `Edit on a message not sent yet gives its text back before what is typed, its attachments, and lets the rest go`() = runTest {
+    fun `on the older wire Edit on a message not sent yet gives its text back before what is typed, its attachments, and lets the rest go`() = runTest {
+        // BL-12: on the wire of ids a picture that is up is not taken off the server, and goes with nothing; the
+        // controller's own tests say so. Here the server would hand it to the next prompt, so it comes off
         val port = Port()
+        port.repeats = false
         val controller = TypedChatController(port, backgroundScope, previewDispatcher = Dispatchers.Unconfined)
         controller.addAttachment("report.pdf", "12 KB", KargaAttachKind.File, "application/pdf", ByteArray(1))
         runCurrent()

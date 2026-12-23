@@ -1,7 +1,12 @@
 package com.karga.android.ui.chat
 
 import com.karga.android.contract.Gateway
+import com.karga.android.ui.karga.chat.KargaAttachKind
+import com.karga.android.ui.karga.chat.KargaAttachState
+import com.karga.android.ui.karga.chat.KargaAttachment
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -187,6 +192,38 @@ class ScreenRowsTest {
         // an end the phone saw live is final: rows read before it do not remove the turn
         val seen = rewound.copy(status = TypedChatTurn.Status.Complete)
         assertEquals(listOf(a, seen, b), rowsOntoScreen(listOf(a, seen, b), rows(listOf(a, b))) { false })
+    }
+
+    // ── BL-12: a picture's bytes stay with its message as long as Retry may need them, and go when a row holds it ──
+
+    /** A picture the phone's message names on the server, with its bytes still held. */
+    private fun heldPicture() =
+        StagedAttachment(1, KargaAttachment("shot.png", "1 KB", KargaAttachKind.Image, KargaAttachState.Ready), ref = null, path = "/home/user/cache/images/upload-1.png", mime = "image/png", held = HeldAttachment("image/png", byteArrayOf(1)))
+
+    @Test
+    fun `BL-12, a row that holds the message lets its picture's bytes go, running or over`() {
+        val mine = bubble("a", admitted = false).copy(staged = listOf(heldPicture()))
+        val running = TypedChatTurn("Hi", "", status = TypedChatTurn.Status.Sending, turnId = "t", sentAs = "a")
+        val after = rowsOntoScreen(listOf(mine), rows(listOf(running), "a" to "started")) { false }
+        assertNull("Hermes has the message: its row is the proof", after.single().staged.single().held)
+        assertEquals("its place on the server stays, for a Retry of it", "/home/user/cache/images/upload-1.png", after.single().staged.single().path)
+        assertNotNull(mine.staged.single().held)
+
+        val over = TypedChatTurn("Hi", "Hi there", status = TypedChatTurn.Status.Complete, sentAs = "a")
+        assertNull(rowsOntoScreen(listOf(mine), rows(listOf(over))) { false }.single().staged.single().held)
+    }
+
+    @Test
+    fun `BL-12, rows that hold nothing of the message leave its picture's bytes`() {
+        val mine = bubble("a", admitted = false, unsent = true).copy(staged = listOf(heldPicture()))
+        val waiting = rowsOntoScreen(listOf(old, mine), rows(listOf(old))) { false }
+        assertEquals(listOf(old, mine.copy(unsent = false)), waiting)
+        assertNotNull(waiting.last().staged.single().held)
+        // and one interrupted before Hermes had it, which no row will ever hold: a Retry may need them
+        val stopped = TypedChatTurn("Hi", status = TypedChatTurn.Status.Interrupted, sentAs = "x", submission = Submission("x", false), madeHere = true, staged = listOf(heldPicture()))
+        val kept = rowsOntoScreen(listOf(old, stopped), rows(listOf(old))) { false }.last()
+        assertEquals(stopped, kept)
+        assertNotNull(kept.staged.single().held)
     }
 
     @Test
