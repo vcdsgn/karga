@@ -19,6 +19,7 @@ import com.karga.android.contract.generated.ImageAttachBytesParams
 import com.karga.android.contract.generated.PingResult
 import com.karga.android.contract.generated.PromptSubmitParams
 import com.karga.android.contract.generated.PromptSubmitResult
+import com.karga.android.contract.generated.PromptSubmitStatus
 import com.karga.android.contract.generated.RequestCancelPayload
 import com.karga.android.contract.generated.SessionCreateParams
 import com.karga.android.contract.generated.SessionCreateResult
@@ -37,8 +38,9 @@ import com.karga.android.contract.generated.TranscriptMessage
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 
 /**
@@ -84,17 +86,27 @@ object Gateway {
     fun decodeSessionCreate(response: GatewayFrame.Response): SessionCreateResult =
         response.resultAs(SessionCreateResult.serializer())
 
-    fun promptSubmit(id: Long, sessionId: String, text: String, queued: Boolean? = null): String =
-        GatewayWire.request(
-            id,
-            GatewayMethods.PROMPT_SUBMIT,
-            PromptSubmitParams(
-                sessionId = sessionId,
-                text = JsonPrimitive(text),
-                queued = queued,
-            ),
-            PromptSubmitParams.serializer(),
+    /**
+     * `prompt.submit` as the contract has it. With [submissionId] (BL-11) the frame carries the phone's own
+     * `submission_id`, which Hermes 1.0's canonical contract has and this snapshot does not: a repeat under it is
+     * answered with the same admission. Only a session authority is asked this way; the older wire's contract refuses
+     * a key it does not know.
+     */
+    fun promptSubmit(id: Long, sessionId: String, text: String, queued: Boolean? = null, submissionId: String? = null): String {
+        val params = PromptSubmitParams(
+            sessionId = sessionId,
+            text = JsonPrimitive(text),
+            queued = queued,
         )
+        if (submissionId == null) {
+            return GatewayWire.request(id, GatewayMethods.PROMPT_SUBMIT, params, PromptSubmitParams.serializer())
+        }
+        val stamped = JsonObject(
+            GatewayJson.encodeToJsonElement(PromptSubmitParams.serializer(), params).jsonObject +
+                ("submission_id" to JsonPrimitive(submissionId)),
+        )
+        return GatewayWire.request(id, GatewayMethods.PROMPT_SUBMIT, stamped, JsonObject.serializer())
+    }
 
     /**
      * image.attach_bytes: queue one image for the NEXT turn (PROTOCOL.md v1
@@ -154,6 +166,43 @@ object Gateway {
     }
 
     /**
+     * What a `prompt.submit` answer says of the admission (BL-11): the result the contract knows, and the admission's
+     * [word] — `admission` when karga-core puts Hermes' own beside `status`, else `status` itself.
+     */
+    data class PromptAdmission(val result: PromptSubmitResult, val word: String?) {
+        /** The admission started: the turn runs under this submission, or ran. */
+        val started: Boolean get() = word == "started"
+
+        /** The admission is over: the turn ran and ended, or was lost with a restart. There is nothing left to wait for. */
+        val over: Boolean get() = word == "terminal" || word == "unknown"
+    }
+
+    /**
+     * A `prompt.submit` answer, read tolerantly (BL-11). The word of the admission is `admission` when the answer has
+     * it, else `status`, read as it came: a repeat is answered `started`, `queued`, `terminal` or `unknown`, and a
+     * karga-core from before passed Hermes' word through as `status`, where this contract knows only streaming,
+     * queued, steered and redirected. Such a word used to fail the whole decode, and the send ended as interrupted.
+     * The rest of the answer is read as before; an unknown word leaves [PromptSubmitResult.status] unset.
+     */
+    fun decodeAdmission(response: GatewayFrame.Response): PromptAdmission {
+        val result = response.frame.result as? JsonObject ?: return PromptAdmission(decodePromptSubmit(response), null)
+        fun word(key: String): String? = (result[key] as? JsonPrimitive)?.takeIf { it.isString }?.content
+        val status = word("status")
+        val admission = word("admission") ?: status
+        val known = status == null || runCatching { GatewayJson.decodeFromJsonElement(PromptSubmitStatus.serializer(), JsonPrimitive(status)) }.isSuccess
+        if (known) return PromptAdmission(decodePromptSubmit(response), admission)
+        // the rest is read when it holds a field the contract knows; a word alone is the answer (nothing is claimed of a turn)
+        val fields = PromptSubmitResult.serializer().descriptor
+        val names = (0 until fields.elementsCount).map(fields::getElementName).toSet()
+        val rest = if (result.keys.any { it != "status" && it in names }) {
+            decodePromptSubmit(GatewayFrame.Response(response.frame.copy(result = JsonObject(result - "status"))))
+        } else {
+            PromptSubmitResult()
+        }
+        return PromptAdmission(rest, admission)
+    }
+
+    /**
      * `session.events.since` after [lastSeen]. With [replayEpoch] the replay is asked for under the epoch the seq counts
      * in: Hermes 1.0's session authority gives each session one of its own, and answers a replay asked without it as
      * truncated, with no event (BL-09). The generated params have no such field, so the key is added to the JSON here.
@@ -183,6 +232,39 @@ object Gateway {
         GatewayWire.request(id, GatewayMethods.SESSION_RESUME, params, SessionResumeParams.serializer())
 
     /**
+     * An admission Hermes 1.0 lists in a `session.resume` answer's `pending` (BL-11): the message under [inputId],
+     * which is the `submission_id` the phone sent it under, [started] as the turn that runs or waiting in the queue
+     * ([queued]), or of a standing the apps do not know; [text] as it went in, and [steering] when it is on its way
+     * into the running turn. Turns are told apart by it, never by text: two messages can say the same thing.
+     */
+    data class PendingAdmission(val admissionId: String?, val status: String, val inputId: String?, val text: String?, val steering: Boolean = false) {
+        val started: Boolean get() = status == "started"
+        val queued: Boolean get() = status == "queued"
+    }
+
+    /**
+     * What a `session.resume` answer says of the chat's messages by identity (BL-11), as Hermes 1.0's canonical contract
+     * has it and this snapshot does not. [pending] is the admissions not over yet, in order, and [rowIds] the submissions
+     * each row the answer kept was sent under: a user's row one, several when they were joined into it, any other none.
+     * Both null when the answer lists no `pending`: the older wire, where turns are told apart as before.
+     */
+    class ResumeIds(val pending: List<PendingAdmission>?, val rowIds: List<List<String>>?) {
+        /** The answer lists the admissions: the wire of ids. Else the older wire, and nothing here is to be trusted. */
+        val listed: Boolean get() = pending != null
+
+        /** The admission of the turn that runs: the first started one that is not on its way into a turn. */
+        val started: PendingAdmission? get() = pending?.firstOrNull { it.started && !it.steering }
+
+        val queued: List<PendingAdmission> get() = pending.orEmpty().filter { it.queued && !it.steering }
+    }
+
+    /** A `session.resume` answer: the result the contract knows, and what it says by identity beside it. */
+    class ResumeAnswer(val result: SessionResumeResult, val ids: ResumeIds) {
+        operator fun component1(): SessionResumeResult = result
+        operator fun component2(): ResumeIds = ids
+    }
+
+    /**
      * N13 (Step 0): a resume reply is decoded ROW BY ROW — one value the
      * generated models do not know (a strict enum member Hermes added since
      * this build's contract snapshot, an evolved nested shape) must cost at
@@ -201,15 +283,20 @@ object Gateway {
      * payload, and it ran on the caller's (Main) thread at the exact moment the
      * thread is painted. The small envelope (info, counts, inflight, queued, …)
      * is decoded with an empty `messages` array and the rows are attached.
+     *
+     * BL-11: read tolerantly beside the rows, raw as they came, what Hermes 1.0 says of the chat by identity
+     * ([ResumeIds]): `pending`, and each user row's `display_metadata.submission_id` (`submission_ids` when
+     * several were joined into the row). A row the salvage dropped has no entry; the older wire lists nothing.
      */
-    fun decodeSessionResume(response: GatewayFrame.Response): SessionResumeResult {
+    fun decodeSessionResume(response: GatewayFrame.Response): ResumeAnswer {
         response.frame.error?.let { throw RpcException(it.code, it.message, it.data) }
         val raw: JsonElement = checkNotNull(response.frame.result) { "response without result or error" }
         val result = raw as? JsonObject
-            ?: return GatewayJson.decodeFromJsonElement(SessionResumeResult.serializer(), raw)
+            ?: return ResumeAnswer(GatewayJson.decodeFromJsonElement(SessionResumeResult.serializer(), raw), ResumeIds(null, null))
         val messages = result["messages"] as? JsonArray
-            ?: return GatewayJson.decodeFromJsonElement(SessionResumeResult.serializer(), result)
+            ?: return ResumeAnswer(GatewayJson.decodeFromJsonElement(SessionResumeResult.serializer(), result), ResumeIds(pendingOf(result), null))
         val rows = ArrayList<TranscriptMessage>(messages.size)
+        val rowIds = ArrayList<List<String>>(messages.size)
         for (element in messages) {
             val row = runCatching { GatewayJson.decodeFromJsonElement(TranscriptMessage.serializer(), element) }
                 .recoverCatching { failure ->
@@ -220,10 +307,39 @@ object Gateway {
                     GatewayJson.decodeFromJsonElement(TranscriptMessage.serializer(), stripped)
                 }
                 .getOrNull() // undecodable even stripped: the row is dropped, never the reply
-            if (row != null) rows.add(row)
+            if (row != null) {
+                rows.add(row)
+                // BL-11: whose message the row is, when it is a user's and Hermes says so
+                rowIds += if (row.role == "user") (element as? JsonObject)?.let(::submissionIdsOf).orEmpty() else emptyList()
+            }
         }
         val envelope = JsonObject(result.toMutableMap().apply { put("messages", JsonArray(emptyList())) })
-        return GatewayJson.decodeFromJsonElement(SessionResumeResult.serializer(), envelope).copy(messages = rows)
+        val decoded = GatewayJson.decodeFromJsonElement(SessionResumeResult.serializer(), envelope).copy(messages = rows)
+        return ResumeAnswer(decoded, ResumeIds(pendingOf(result), rowIds))
+    }
+
+    /** BL-11: the `pending` of a resume's answer, each admission as it came; null when the answer lists none. */
+    private fun pendingOf(result: JsonObject): List<PendingAdmission>? {
+        val listed = result["pending"] as? JsonArray ?: return null
+        return listed.mapNotNull { element ->
+            val admission = element as? JsonObject ?: return@mapNotNull null
+            fun word(key: String): String? = (admission[key] as? JsonPrimitive)?.takeIf { it.isString }?.content
+            PendingAdmission(
+                admissionId = word("admission_id"),
+                status = word("status") ?: return@mapNotNull null,
+                inputId = word("input_id"),
+                text = word("text"),
+                steering = (admission["steering"] as? JsonPrimitive)?.booleanOrNull == true,
+            )
+        }
+    }
+
+    /** BL-11: the submissions a user's row was sent under: `display_metadata.submission_id`, or `submission_ids` when several were joined into the row. */
+    private fun submissionIdsOf(row: JsonObject): List<String> {
+        val metadata = row["display_metadata"] as? JsonObject ?: return emptyList()
+        val several = metadata["submission_ids"] as? JsonArray
+        if (several != null) return several.mapNotNull { (it as? JsonPrimitive)?.takeIf { it.isString }?.content }
+        return listOfNotNull((metadata["submission_id"] as? JsonPrimitive)?.takeIf { it.isString }?.content)
     }
 
     fun sessionList(id: Long, params: SessionListParams = SessionListParams()): String =

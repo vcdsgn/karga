@@ -2,6 +2,7 @@ package com.karga.android
 
 import android.Manifest
 import android.content.Context
+import com.karga.android.ui.chat.KeptInPreferences
 import com.karga.android.contract.GatewayFrame
 import com.karga.android.contract.generated.SessionListParams
 import com.karga.android.net.AndroidDeviceKey
@@ -122,6 +123,17 @@ class ClientRuntime(
     private val hermesMemoryHttp = com.karga.android.net.HermesMemoryHttp(config = { activeConfig ?: ConnectionConfig() }, key = key)
 
     /**
+     * BL-11: the messages Hermes is not known to have, in one file of this phone. What an older version kept in the
+     * preferences for its chats is part of the file's first load, once, under the server paired at that moment.
+     */
+    private val messageOutbox by lazy {
+        com.karga.android.net.FileMessageOutbox.from(
+            appContext.noBackupFilesDir,
+            legacy = KeptInPreferences(appContext.getSharedPreferences(com.karga.android.ui.karga.chat.KARGA_CHAT_PREFS, Context.MODE_PRIVATE), server = { activeConfig?.host.orEmpty() }),
+        )
+    }
+
+    /**
      * N11.5 (6.x): agent media — the delivery engine over the M1/M2 client
      * (claim + stream through the sidecar, docs/contracts/media.md). The
      * byte cache is keyed (session, path) under cache/agent-media/.
@@ -235,6 +247,8 @@ class ClientRuntime(
     suspend fun unpairThisPhone(server: com.karga.android.net.PairedServer): Boolean {
         if (!devicesHttp.unpairSelf(server.asConfig())) return false
         pairedServers.forget(server)
+        // BL-11: the messages kept for that server go with its pairing
+        messageOutbox.removeServer(server.host)
         val current = configStore.current()
         if (current != null && current.host == server.host && current.port == server.port) {
             val next = pairedServers.servers.first().firstOrNull()
@@ -439,6 +453,9 @@ class ClientRuntime(
                 onDefaultBot = { bots.activeName().let { it == null || it == bots.roster.value?.defaultName } },
                 // karga #29: back in the app, the open chat is asked what the server holds now, socket up or not
                 returns = foregroundReturns,
+                // BL-11: a message is sent once: what waits or went without an answer is kept here and sent again under its id
+                outbox = messageOutbox,
+                server = { activeConfig?.host.orEmpty() },
             ).also { port ->
                 chatPort = port
                 // A5: the chat last open in each bot is where a switch back opens
@@ -1134,7 +1151,7 @@ class ClientRuntime(
                         sessionId = n.storedId,
                         source = "karga",
                     ),
-                ).messages }
+                ).result.messages }
             }.getOrNull()
             // a chat without an assistant reply is skipped; that there is one is all the notice is told
             if (tail?.let { com.karga.android.notify.WakeDigest.replyOf(it) }.isNullOrBlank()) {

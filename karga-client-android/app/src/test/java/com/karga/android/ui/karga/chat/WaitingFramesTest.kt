@@ -59,15 +59,6 @@ class WaitingFramesTest {
         waiting = listOf(WaitingMessage(queued)),
     )
 
-    private fun screen(state: TypedChatState, onEditQueued: (Int) -> Unit = {}) {
-        compose.setContent {
-            KargaChatScreen(
-                state = state, model = "Sonnet 4.5", subtitle = "studio · karga", suggestions = emptyList(),
-                dictationOn = true, onDraftChange = {}, onSend = {}, onNewChat = {}, onMenu = {}, onModel = {},
-                onSuggestion = {}, onAttach = {}, onDictate = {}, onEditQueued = onEditQueued,
-            )
-        }
-    }
 
     private fun save(name: String) {
         compose.waitForIdle()
@@ -213,5 +204,64 @@ class WaitingFramesTest {
         compose.setContent { KargaUserMessage(text = queued, waits = true) }
         compose.onNodeWithText(KargaChatCopy.QUEUED_LINE).assertIsDisplayed()
         compose.onAllNodesWithContentDescription(KargaChatCopy.EDIT_QUEUED_MESSAGE).assertCountEquals(0)
+    }
+
+    /** BL-11 (F44, W8): the message that waits for the connection, with one waiting behind it. */
+    private val unsent = TypedChatState(
+        turns = listOf(
+            TypedChatTurn(
+                question,
+                status = TypedChatTurn.Status.Sending,
+                submission = com.karga.android.ui.chat.Submission("9d2a", admitted = false),
+                unsent = true,
+            ),
+        ),
+        waiting = listOf(WaitingMessage(queued, id = "w1")),
+    )
+
+    private fun screen(state: TypedChatState, onEditQueued: (Int) -> Unit = {}, onEditUnsent: () -> Unit = {}) {
+        compose.setContent {
+            KargaChatScreen(
+                state = state, model = "Sonnet 4.5", subtitle = "studio · karga", suggestions = emptyList(),
+                dictationOn = true, onDraftChange = {}, onSend = {}, onNewChat = {}, onMenu = {}, onModel = {},
+                onSuggestion = {}, onAttach = {}, onDictate = {}, onEditQueued = onEditQueued, onEditUnsent = onEditUnsent,
+            )
+        }
+    }
+
+    @Test
+    fun `BL-11 a message that waits for the connection is the paler bubble with its own line and Edit, no Thinking and no Stop`() {
+        var edited = 0
+        screen(unsent, onEditUnsent = { edited++ })
+        compose.onNodeWithText(question).assertIsDisplayed()
+        compose.onNodeWithText(queued).assertIsDisplayed()
+        // its line, and the same one under every waiting message behind it; never "Queued"
+        compose.onAllNodesWithText(KargaChatCopy.NOT_SENT_LINE)[0].assertIsDisplayed()
+        compose.onAllNodesWithText(KargaChatCopy.NOT_SENT_LINE)[1].assertIsDisplayed()
+        compose.onNodeWithText(KargaChatCopy.QUEUED_LINE).assertDoesNotExist()
+        // nothing runs: no working line under it, no Stop, and no word of an interrupted reply
+        compose.onNodeWithText(KargaAgentCopy.THINKING).assertDoesNotExist()
+        compose.onNodeWithContentDescription("Stop").assertDoesNotExist()
+        compose.onNodeWithText(com.karga.android.ui.chat.KargaChatStateCopy.INTERRUPTED).assertDoesNotExist()
+        // the composer's is the idle one's
+        compose.onNodeWithText(KargaChatCopy.QUEUE_A_MESSAGE).assertDoesNotExist()
+        // Edit on the message itself puts it back in the composer; the waiting one keeps its own Edit
+        compose.onAllNodesWithContentDescription(KargaChatCopy.EDIT_QUEUED_MESSAGE).assertCountEquals(2)
+        // drawn beneath the last turn, the waiting one's Edit comes first in the tree: the message's is the other
+        compose.onAllNodesWithContentDescription(KargaChatCopy.EDIT_QUEUED_MESSAGE)[1].performClick()
+        compose.waitForIdle()
+        assertEquals("the message's Edit, not the waiting one's", 1, edited)
+        save("F44.W8-not-sent")
+    }
+
+    @Test
+    fun `BL-11 once Hermes has the message it is the normal turn again`() {
+        val admitted = unsent.copy(turns = unsent.turns.map { it.copy(unsent = false, submission = it.submission?.copy(admitted = true)) })
+        screen(admitted)
+        compose.onNodeWithText(KargaChatCopy.NOT_SENT_LINE).assertDoesNotExist()
+        compose.onNodeWithText(KargaChatCopy.QUEUED_LINE).assertIsDisplayed()
+        compose.onNodeWithText(KargaAgentCopy.THINKING).assertIsDisplayed()
+        compose.onNodeWithContentDescription("Stop").assertIsDisplayed()
+        compose.onAllNodesWithContentDescription(KargaChatCopy.EDIT_QUEUED_MESSAGE).assertCountEquals(1)
     }
 }

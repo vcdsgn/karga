@@ -559,7 +559,7 @@ class GatewayCronGateway(private val client: GatewayClient) : CronGateway {
     override suspend fun resumeStored(storedSessionId: String, profile: String): CronBind = kotlinx.coroutines.withContext(BotPin.DEFAULT) {
         client.sessionResume(
             SessionResumeParams(sessionId = storedSessionId, source = "karga", profile = profile),
-        ).let { CronBind(it.sessionId, it.storedSessionId ?: storedSessionId, it.messages) }
+        ).result.let { CronBind(it.sessionId, it.storedSessionId ?: storedSessionId, it.messages) }
     }
 
     override suspend fun createTitled(title: String, profile: String): CronBind = kotlinx.coroutines.withContext(BotPin.DEFAULT) {

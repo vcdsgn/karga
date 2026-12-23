@@ -59,7 +59,11 @@ class TypedChatControllerTest {
         controller.send()
         runCurrent()
         assertEquals(1, attempts)
-        assertEquals(TypedChatTurn("Check backup", "Partial", TypedChatTurn.Status.Interrupted), controller.state.value.turns.single())
+        val turn = controller.state.value.turns.single()
+        // the phone's own turn, so made here; only its submission and its id are the port's to say
+        assertEquals(TypedChatTurn("Check backup", "Partial", TypedChatTurn.Status.Interrupted, wire = "Check backup", madeHere = true), turn.copy(submission = null, sentAs = null))
+        // BL-11: the turn keeps its identity, with Hermes not known to have the message, so that Retry goes again under it
+        assertTrue(turn.submission?.admitted == false)
     }
 
     @Test
@@ -92,7 +96,7 @@ class TypedChatControllerTest {
         controller.send()
         runCurrent()
         assertTrue(cancelled)
-        assertEquals(TypedChatTurn("New", "New reply", TypedChatTurn.Status.Complete), controller.state.value.turns.single())
+        assertEquals(TypedChatTurn("New", "New reply", TypedChatTurn.Status.Complete, wire = "New", madeHere = true), controller.state.value.turns.single().copy(sentAs = null))
     }
 
     /**

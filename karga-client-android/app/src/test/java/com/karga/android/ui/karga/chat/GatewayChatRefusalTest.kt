@@ -202,7 +202,8 @@ class GatewayChatRefusalTest {
             assertEquals("stored-1", h.port.openStoredChat.value)
             // the turn on screen is the one bubble, still sending: nothing flickered
             val state = controller.state.value
-            assertEquals(listOf(TypedChatTurn("Hello again", "")), state.turns.drop(1))
+            // BL-11: the message has its identity from the tap, which this leaves out
+            assertEquals(listOf(TypedChatTurn("Hello again", "", wire = "Hello again", madeHere = true)), state.turns.drop(1).map { it.copy(submission = null, sentAs = null) })
             assertTrue(state.busy)
             assertEquals("and nothing is said about the chat", null, state.composerNote)
 
@@ -232,7 +233,7 @@ class GatewayChatRefusalTest {
             h.refuseLatest("session.resume", 4001, "not_found", """{"reason":"not_found"}""")
             settle()
 
-            assertEquals(listOf(TypedChatTurn("Hello again", "")), controller.state.value.turns.drop(1))
+            assertEquals(listOf(TypedChatTurn("Hello again", "", wire = "Hello again", madeHere = true)), controller.state.value.turns.drop(1).map { it.copy(submission = null, sentAs = null) })
             assertEquals("said as the chat is found gone, before another is opened", KargaChatCopy.CHAT_GONE_NEW_CHAT, controller.state.value.composerNote)
             h.answerLatest("session.create", """{"session_id":"rt-9","stored_session_id":"stored-9","message_count":0,"messages":[],"info":{}}""")
             settle()
@@ -269,7 +270,7 @@ class GatewayChatRefusalTest {
 
             // nothing is sent again at once, and nothing is opened or resumed: the same chat waits
             assertEquals(1, h.frames("prompt.submit").size)
-            assertEquals("the turn keeps its working line", listOf(TypedChatTurn("Hello again", "")), controller.state.value.turns.drop(1))
+            assertEquals("the turn keeps its working line", listOf(TypedChatTurn("Hello again", "", wire = "Hello again", madeHere = true)), controller.state.value.turns.drop(1).map { it.copy(submission = null, sentAs = null) })
             assertTrue(controller.state.value.busy)
             advanceTimeBy(2_000L - 1)
             runCurrent()

@@ -1,6 +1,11 @@
 package com.karga.android.ui.chat
 
+import com.karga.android.contract.Gateway
 import com.karga.android.domain.SlashCommands
+import com.karga.android.net.MessageOutbox
+import com.karga.android.net.OutboxLegacy
+import com.karga.android.net.OutboundItem
+import com.karga.android.net.OutboundMessage
 import com.karga.android.net.SentPicture
 import com.karga.android.ui.karga.chat.KargaAttachKind
 import com.karga.android.ui.karga.chat.KargaCommand
@@ -28,15 +33,10 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.add
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.buildJsonArray
-import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonPrimitive
-import kotlinx.serialization.json.put
-import kotlinx.serialization.json.putJsonArray
 import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.Saver
 
@@ -62,34 +62,36 @@ internal data class AttachedRef(val ref: String?, val path: String? = null)
 internal data class HeldAttachment(val mime: String, val bytes: ByteArray)
 
 /**
+ * BL-11: a message's identity from the tap. [id] is the `submission_id` every send of the message goes out under, so
+ * Hermes 1.0 answers a repeat with the same admission and a send whose answer was lost is made again without the
+ * message running twice. [admitted] is true once Hermes said it has the message.
+ */
+internal data class Submission(val id: String, val admitted: Boolean)
+
+/**
  * karga-dev #24, #21: a message typed while a reply ran or another message waited. It stays on the phone, in order,
  * with what was staged with it, and goes as the next turn when nothing runs. So two typed as two reach the bot as
  * two, and its pictures are attached right before it.
+ *
+ * BL-11: [id] is the message's identity from the tap ([Submission]), which it keeps wherever it goes. [wire] is the
+ * text that went to Hermes the first time, when the message left the phone and its answer is not known (an entry of
+ * the outbox that was Sent): it goes out again as it came, since Hermes answers a repeat under the same id with the
+ * same admission only when the text is the same. Null for a message that never left the phone.
  */
-internal data class WaitingMessage(val text: String, val source: PromptSource = PromptSource.Typed, val staged: List<StagedAttachment> = emptyList())
+internal data class WaitingMessage(
+    val text: String,
+    val source: PromptSource = PromptSource.Typed,
+    val staged: List<StagedAttachment> = emptyList(),
+    val id: String = "",
+    val wire: String? = null,
+)
 
 /**
- * karga-dev #24: what waits, as the chat's preferences keep it: each message's text, and the names of its pictures.
- * The bytes of a picture are not kept: one comes back marked [KargaAttachState.Failed] with [KargaChatCopy.ATTACH_AGAIN].
+ * karga-dev #24: what waits, as the chat's preferences kept it before BL-11: each message's text, and the names of its
+ * pictures. Read once more, for the move into the outbox; nothing is written in this shape any more. The bytes of a
+ * picture were never kept: one comes back marked [KargaAttachState.Failed] with [KargaChatCopy.ATTACH_AGAIN].
  */
-internal object WaitingKeep {
-    fun encode(messages: List<WaitingMessage>): String = buildJsonArray {
-        messages.forEach { message ->
-            add(buildJsonObject {
-                put("text", message.text)
-                putJsonArray("pictures") {
-                    message.staged.forEach { item ->
-                        add(buildJsonArray {
-                            add(item.attachment.name)
-                            add(item.attachment.size)
-                            add(item.attachment.kind.name)
-                        })
-                    }
-                }
-            })
-        }
-    }.toString()
-
+internal object KeptWaiting {
     /** Nothing that cannot be read: an old or damaged entry keeps nothing, and loses nothing that was on screen. */
     fun decode(json: String): List<WaitingMessage> = runCatching {
         (Json.parseToJsonElement(json) as? JsonArray)?.mapNotNull { element ->
@@ -112,16 +114,61 @@ internal object WaitingKeep {
     }.getOrDefault(emptyList())
 }
 
-internal fun waitingKey(chat: String) = "waiting_messages.$chat"
+/** BL-11: the message as the outbox keeps it: its text, what was staged with it (no bytes), and for a file the reference Hermes gave it. */
+internal fun WaitingMessage.toOutbound(chat: String, server: String = "", bot: String = "", created: Long = System.currentTimeMillis()): OutboundMessage = OutboundMessage(
+    id = id,
+    chat = chat,
+    server = server,
+    bot = bot,
+    wire = wire ?: "",
+    shown = text,
+    state = if (wire != null) OutboundMessage.State.Sent else OutboundMessage.State.Waiting,
+    created = created,
+    items = staged.map { OutboundItem(it.attachment.name, it.attachment.size, it.attachment.kind.name, it.ref) },
+)
 
-/** karga-dev #24: kept for [chat]; an empty line removes what was kept. */
-internal fun List<WaitingMessage>.keepWaiting(prefs: android.content.SharedPreferences, chat: String) {
-    prefs.edit().putString(waitingKey(chat), if (isEmpty()) null else WaitingKeep.encode(this)).apply()
+/**
+ * BL-11: what an entry of the outbox says on screen. The text is what the person typed. A file is still Hermes' by
+ * its reference and comes back Ready; a picture's bytes are gone (they never left a file on disk), so it is marked to
+ * be attached again, as the preferences' entries were.
+ */
+internal fun OutboundMessage.message(): WaitingMessage = WaitingMessage(
+    text = shown,
+    staged = items.map { item ->
+        val kind = KargaAttachKind.entries.firstOrNull { it.name == item.kind } ?: KargaAttachKind.File
+        val state = if (kind != KargaAttachKind.Image && item.ref != null) KargaAttachState.Ready else KargaAttachState.Failed(com.karga.android.ui.karga.chat.KargaChatCopy.ATTACH_AGAIN)
+        StagedAttachment(id = 0, attachment = KargaAttachment(item.name, item.size, kind, state), ref = item.ref)
+    },
+    id = id,
+    wire = wire.takeIf { state == OutboundMessage.State.Sent },
+)
+
+/**
+ * BL-11: what an older version kept in the preferences for its chats, for the outbox's first load ([OutboxLegacy]):
+ * each message an entry of its chat, Waiting, with an identity of its own and the paired server's host, so that
+ * unpairing removes them. The keys go with it once the file holds what they kept. Nothing is kept in the preferences
+ * after this.
+ */
+internal class KeptInPreferences(
+    private val prefs: android.content.SharedPreferences,
+    private val server: () -> String,
+    private val moved: String = "waiting_messages.moved",
+    private val now: () -> Long = { System.currentTimeMillis() },
+) : OutboxLegacy {
+    private fun keys() = prefs.all.keys.filter { it.startsWith("waiting_messages.") && it != moved }
+
+    override fun pending(): Boolean = !prefs.getBoolean(moved, false)
+
+    override fun read(): List<OutboundMessage> = keys().flatMap { key ->
+        prefs.getString(key, null)?.let(KeptWaiting::decode).orEmpty().map { message ->
+            message.toOutbound(key.removePrefix("waiting_messages."), server = server(), created = now())
+        }
+    }.map { if (it.id.isEmpty()) it.copy(id = com.karga.android.net.FileMessageOutbox.freshId()) else it }
+
+    override fun done() {
+        prefs.edit().apply { keys().forEach(::remove) }.putBoolean(moved, true).apply()
+    }
 }
-
-/** karga-dev #24: what was kept for [chat], taken out once. Null when nothing was. */
-internal fun android.content.SharedPreferences.takeWaiting(chat: String): List<WaitingMessage>? =
-    getString(waitingKey(chat), null)?.let { WaitingKeep.decode(it) }?.also { edit().remove(waitingKey(chat)).apply() }
 
 /** The reason a refused attachment shows on its tile (F19.06). Copy pending Figma; a decision to confirm. */
 internal const val ATTACH_FAILED_REASON = "Could not attach. Try again."
@@ -135,8 +182,11 @@ internal const val OWN_THREAD_RULE = "The chat's state changes on one thread onl
  * not be opened, and a missing connection as a chat that was empty.
  */
 internal sealed interface ChatOpen {
-    /** The chat is open on the server and is the current one; [turns] is its transcript, which can be empty. */
-    data class Opened(val turns: List<TypedChatTurn>) : ChatOpen
+    /**
+     * The chat is open on the server and is the current one; [turns] is its transcript, which can be empty. BL-11:
+     * [ids] is what the answer said of the chat's messages by identity; null on a wire that lists none.
+     */
+    data class Opened(val turns: List<TypedChatTurn>, val ids: Gateway.ResumeIds? = null) : ChatOpen
 
     /** The server refused the chat, or did not answer: [reason] is its own words, null when it said nothing. Nothing changed. */
     data class Failed(val reason: String?) : ChatOpen
@@ -325,6 +375,14 @@ internal fun interface TypedChatPort {
      */
     fun send(text: String, pictures: List<SentPicture>): Flow<TypedChatUpdate> = send(text)
 
+    /**
+     * Sends the draft under the message's own id ([Submission.id]; BL-11). On Hermes 1.0 the port submits the frame
+     * under that `submission_id` and keeps it through every retry, a dropped socket and a lost answer, waiting for the
+     * connection for as long as the turn is wanted; it says so with [TypedChatUpdate.Unsent] and
+     * [TypedChatUpdate.Admitted]. A port that knows no ids sends as [send] does.
+     */
+    fun send(text: String, pictures: List<SentPicture>, id: String): Flow<TypedChatUpdate> = send(text, pictures)
+
     /** Answers a pending approval. False when the answer could not be delivered, so the card stays pending. */
     fun answer(requestId: String, answer: TurnApprovalAnswer): Boolean = false
 
@@ -495,7 +553,39 @@ internal fun interface TypedChatPort {
 
     /** Forgets the stored chat, so the next send starts a new one. */
     suspend fun forgetSession() {}
+
+    /**
+     * BL-11: [message] waits in the chat on screen (Flow 44). The port keeps it in its outbox, so that it is there
+     * again when the chat is reopened or the app runs again, until it goes, or is taken back ([drop]).
+     */
+    suspend fun keep(message: WaitingMessage) {}
+
+    /** BL-11: nothing goes out for the message [id] again unless the person sends it again (Edit, Stop): its entry leaves the outbox. */
+    suspend fun drop(id: String) {}
+
+    /**
+     * BL-11: what the outbox holds for the chat on screen, oldest first, a message that left the phone without a known
+     * answer ([HeldMessage.sent]) before the ones that never left. Empty without an outbox.
+     */
+    suspend fun held(): List<HeldMessage> = emptyList()
+
+    /**
+     * BL-11: the stored id of the chat on screen as the server knows it: the one opened, the one a launch restored, or
+     * the one this phone's first message started. Null when the chat on screen does not exist on the server (a new chat
+     * nothing was sent into): only then does New chat over it lose what waits there.
+     */
+    fun storedChat(): String? = null
+
+    /**
+     * BL-11: whether a send goes again under an id on the wire the client has (a session authority: Hermes answers a
+     * repeat with the same admission). False on the older wire, where nothing is sent again under an id and Retry is a
+     * new message; null when the app has no client yet, when the id is kept and the port decides once one is up.
+     */
+    fun repeatsUnderId(): Boolean? = true
 }
+
+/** BL-11: a message the outbox holds for the chat on screen: what it says, and whether it left the phone already. */
+internal data class HeldMessage(val message: WaitingMessage, val sent: Boolean)
 
 /**
  * The open chat as the server holds it, read after a reconnect (`session.resume`). [turns] is null when the server
@@ -517,6 +607,16 @@ internal data class ChatResync(
      * nothing about them, and the screen keeps the cards it has.
      */
     val waiting: List<TypedChatUpdate>? = null,
+    /**
+     * BL-11: what the answer said of the chat's messages by identity: the admissions not over yet, and the id each row's
+     * prompt was sent under. Null on a wire that lists none, where the screen is put right by text, as before.
+     */
+    val ids: Gateway.ResumeIds? = null,
+    /**
+     * BL-11: for each of [turns], the submissions its prompt's row was sent under, aligned with the turns (the rows'
+     * messages are not: a turn is two or more of them). Null where [ids] is.
+     */
+    val turnIds: List<List<String>>? = null,
 )
 
 /** What the server did with a message sent during a reply (F14). */
@@ -545,9 +645,10 @@ internal sealed interface TypedChatUpdate {
     data class Waiting(val text: String) : TypedChatUpdate
     /**
      * A turn of the open chat started (M2.0): [own] when this phone submitted it, else another device did and the
-     * port says which turn it is, with the prompt and the reply so far as the server holds them.
+     * port says which turn it is, with the prompt and the reply so far as the server holds them. BL-11: [sentAs] is
+     * the id the prompt went out under, when the port learned it; the rows find the turn by it.
      */
-    data class TurnStarted(val turnId: String, val prompt: String, val replySoFar: String, val own: Boolean) : TypedChatUpdate
+    data class TurnStarted(val turnId: String, val prompt: String, val replySoFar: String, val own: Boolean, val sentAs: String? = null) : TypedChatUpdate
     /** An approval answer Hermes did not take (M2.0, A2): the card is pending again. */
     data class AnswerRefused(val requestId: String) : TypedChatUpdate
     /** A line above the composer for the turn's own account (BL-07: the message went into a new chat), as [TypedChatState.composerNote]s are. */
@@ -570,6 +671,19 @@ internal sealed interface TypedChatUpdate {
     data class ToolStarted(val call: ToolCall) : TypedChatUpdate
     /** A tool call finished: its row settles, and an output makes it open the detail sheet (F10.03). */
     data class ToolFinished(val id: String, val output: String?) : TypedChatUpdate
+    /**
+     * BL-11: the message has not reached Hermes, and the port waits for the connection to send it: the turn is drawn
+     * as a message that waits (F44's look, its own line), with no working line and no Stop. It becomes the normal
+     * turn when Hermes has it ([Admitted]) or the turn starts.
+     */
+    data object Unsent : TypedChatUpdate
+    /** BL-11: Hermes has the message: a repeat of its send will be answered with the same admission. [id] is its submission id. */
+    data class Admitted(val id: String) : TypedChatUpdate
+    /**
+     * BL-11: the message is sent as a new one, under [id], because the chat it was typed in is gone (BL-07): the turn
+     * takes that identity from here.
+     */
+    data class Resent(val id: String) : TypedChatUpdate
 }
 
 /** The user's answer to an approval: once, for the session, always, or deny (F11). */
@@ -653,7 +767,7 @@ internal data class TurnMark(val at: Int, val toolId: String? = null, val steer:
  * A turn that has ended can no longer answer what it asked: an unanswered approval, question or secret leaves with it
  * (seen on the S9: after Stop, the question card stayed with a live Confirm that could only fail). Answered cards stay.
  */
-private fun TypedChatTurn.withoutOpenRequests(): TypedChatTurn = copy(
+internal fun TypedChatTurn.withoutOpenRequests(): TypedChatTurn = copy(
     approval = approval?.takeIf { it.answered != null },
     question = question?.takeIf { it.answer != null },
     secret = null,
@@ -710,6 +824,37 @@ internal data class TypedChatTurn(
      * quiet-stretch "Thinking" line, and is cleared once reply text streams again or the turn ends.
      */
     val waiting: String? = null,
+    /**
+     * BL-11: the message's identity from the tap, on the phone's own turns; null on a turn that came from the server's
+     * rows and on a turn that is not a prompt of this phone's. Retry sends under the same id while the admission is
+     * not known to be settled, and under a new one otherwise.
+     */
+    val submission: Submission? = null,
+    /** BL-11: the message waits for the connection ([TypedChatUpdate.Unsent]): drawn as a message that waits, and nothing runs that Stop could stop. */
+    val unsent: Boolean = false,
+    /**
+     * BL-11: the text that went out under [submission] the first time, when it left the phone; null for a message that
+     * never did and for a turn that is not a prompt of this phone's. Hermes knows the message under its id by that text:
+     * a send again under the id, and a Retry, use it as it came, never composed anew.
+     */
+    val wire: String? = null,
+    /**
+     * BL-11: the id this turn's prompt was sent under, its identity for as long as it is on screen: the phone's own
+     * from the tap, the server's from its row. Not cleared when the turn ends ([submission] keeps its meaning for
+     * Retry): the rows find the turn by it, never by its text. Null for a command's turn, and on a wire without ids.
+     */
+    val sentAs: String? = null,
+    /**
+     * BL-11: what was staged with the message as it left the composer, with the server's references: for when the
+     * message is taken back before Hermes is known to have it (Edit on one that waits for the connection).
+     */
+    val staged: List<StagedAttachment> = emptyList(),
+    /**
+     * BL-11: the turn was made on this phone ([TypedChatState.begin], or the outbox's return), not read from rows. It
+     * stays on screen until a row holds its message, whatever its state ([rowsOntoScreen], rule f). Set where the turn
+     * is made and nowhere else: never inferred from what a turn holds.
+     */
+    val madeHere: Boolean = false,
 ) {
     /** karga-dev #24: the bot waits on the person (an approval, a question or a value), so it cannot take a message steered meanwhile. */
     val waitingOnPerson: Boolean get() = (approval != null && approval.answered == null) ||
@@ -807,6 +952,9 @@ internal data class TypedChatState(
 ) {
     val busy: Boolean get() = turns.lastOrNull()?.status == TypedChatTurn.Status.Sending
 
+    /** BL-11: the last turn is the phone's own message waiting for the connection ([TypedChatTurn.unsent]): the composer is the idle one, and what is sent goes behind it. */
+    val unsent: Boolean get() = busy && turns.last().unsent
+
     fun withStaged(id: Int, change: (StagedAttachment) -> StagedAttachment): TypedChatState =
         copy(staged = staged.map { if (it.id == id) change(it) else it })
     /** A message needs text, and waits while an attachment is still uploading (F19.03). */
@@ -883,13 +1031,26 @@ internal data class TypedChatState(
         copy(steers = steers + text, timeline = timeline + TurnMark(reply.length, steer = steers.size))
     }.copy(draft = "", draftSource = PromptSource.Typed)
 
-    fun begin(): TypedChatState = if (canSend) {
-        copy(draft = "", draftSource = PromptSource.Typed, composerNote = null, openFailed = false, turns = turns + TypedChatTurn(draft, source = draftSource))
+    /**
+     * The draft goes as a turn of its own, under [submission] when it is a message of the outbox (BL-11), with what
+     * was staged with it and [wire], the text it goes out under; a command's turn has no identity.
+     */
+    fun begin(submission: Submission? = null, wire: String? = null, staged: List<StagedAttachment> = emptyList()): TypedChatState = if (canSend) {
+        copy(
+            draft = "",
+            draftSource = PromptSource.Typed,
+            composerNote = null,
+            openFailed = false,
+            turns = turns + TypedChatTurn(draft, source = draftSource, submission = submission, wire = wire, sentAs = submission?.id, staged = staged, madeHere = true),
+        )
     } else this
 
-    /** karga-dev #24, #21: the draft and what is staged with it become the next waiting message; the composer is empty. */
-    fun held(): TypedChatState = copy(
-        waiting = waiting + WaitingMessage(draft.trim(), draftSource, staged),
+    /**
+     * karga-dev #24, #21: the draft and what is staged with it become the next waiting message; the composer is empty.
+     * BL-11: it has its identity from here, [id], and keeps it wherever it goes.
+     */
+    fun held(id: String, wire: String? = null): TypedChatState = copy(
+        waiting = waiting + WaitingMessage(draft.trim(), draftSource, staged, id = id, wire = wire),
         draft = "",
         draftSource = PromptSource.Typed,
         staged = emptyList(),
@@ -900,11 +1061,17 @@ internal data class TypedChatState(
      * The first waiting messages are back in the composer (karga-dev #24, #21): a message taken back, one whose picture
      * could not be attached, or every one of them after a Stop. Their text comes before what is typed now.
      */
-    fun givenBack(vararg messages: WaitingMessage, note: String? = null): TypedChatState = copy(
-        waiting = waiting.drop(messages.size),
-        draft = (messages.map { it.text } + draft.takeIf { it.isNotBlank() }).filterNotNull().joinToString("\n\n"),
-        draftSource = messages.firstOrNull()?.source ?: draftSource,
-        staged = messages.flatMap { it.staged } + staged,
+    fun givenBack(vararg messages: WaitingMessage, note: String? = null): TypedChatState = givenBack(messages.toList(), waiting.drop(messages.size), note)
+
+    /** The waiting message at [index] is back in the composer (Edit, F44.06) and the others wait as they did: one taken out of the line leaves that one alone. */
+    fun takenBack(index: Int): TypedChatState =
+        waiting.getOrNull(index)?.let { givenBack(listOf(it), waiting.filterIndexed { i, _ -> i != index }, null) } ?: this
+
+    private fun givenBack(back: List<WaitingMessage>, still: List<WaitingMessage>, note: String?): TypedChatState = copy(
+        waiting = still,
+        draft = (back.map { it.text } + draft.takeIf { it.isNotBlank() }).filterNotNull().joinToString("\n\n"),
+        draftSource = back.firstOrNull()?.source ?: draftSource,
+        staged = back.flatMap { it.staged } + staged,
         composerNote = note,
     )
 
@@ -947,6 +1114,14 @@ internal data class TypedChatState(
             }
         }
         if (update is TypedChatUpdate.ComposerNote) return copy(composerNote = update.text)
+        // BL-11: the port's word on the message's admission goes to the turn it was sent for, else to the running one
+        if (update is TypedChatUpdate.Unsent) return updateRunning { copy(unsent = true) }
+        if (update is TypedChatUpdate.Resent) return updateRunning { copy(submission = Submission(update.id, admitted = false)) }
+        if (update is TypedChatUpdate.Admitted) {
+            if (!busy) return this
+            val mine = turns.indexOfLast { it.submission?.id == update.id }.let { if (it >= 0) it else turns.indexOfLast { it.turnId != null && it.turnId == runningTurnId }.let { if (it >= 0) it else turns.lastIndex } }
+            return onTurn(mine) { copy(submission = Submission(update.id, admitted = true), unsent = false) }
+        }
         val next = updateRunning {
             when (update) {
                 is TypedChatUpdate.Delta -> when (update.offset) {
@@ -958,10 +1133,11 @@ internal data class TypedChatState(
                 }
                 // karga #29: the server's final text, when nothing streamed onto this turn; a reply on screen is left whole
                 is TypedChatUpdate.Reply -> if (reply.isEmpty()) copy(reply = update.text, waiting = null) else this
+                // BL-11: a turn that ended is Hermes's: nothing is owed for it, and Retry makes it a new message
                 TypedChatUpdate.Complete ->
-                    copy(status = TypedChatTurn.Status.Complete, tools = tools.map { it.endedWithTurn() }, waiting = null).withoutOpenRequests()
+                    copy(status = TypedChatTurn.Status.Complete, tools = tools.map { it.endedWithTurn() }, waiting = null, submission = null).withoutOpenRequests()
                 is TypedChatUpdate.Failed ->
-                    copy(status = TypedChatTurn.Status.Failed, failure = update.reason, tools = tools.map { it.endedWithTurn() }, waiting = null).withoutOpenRequests()
+                    copy(status = TypedChatTurn.Status.Failed, failure = update.reason, tools = tools.map { it.endedWithTurn() }, waiting = null, submission = null).withoutOpenRequests()
                 // Hermes' own line about waiting on its provider, live in place of "Thinking"; empty means the wait is over
                 is TypedChatUpdate.Waiting -> copy(waiting = update.text.ifBlank { null })
                 // what Hermes asks for came after the text that introduced it: that text is closed here, so the screen
@@ -970,7 +1146,7 @@ internal data class TypedChatState(
                 is TypedChatUpdate.QuestionAsked -> textClosed().copy(question = update.question)
                 is TypedChatUpdate.SecretAsked -> textClosed().copy(secret = update.secret)
                 is TypedChatUpdate.ReviewNotice, is TypedChatUpdate.Withdrawn, is TypedChatUpdate.TurnStarted, is TypedChatUpdate.AnswerRefused,
-                is TypedChatUpdate.ComposerNote -> this
+                is TypedChatUpdate.ComposerNote, TypedChatUpdate.Unsent, is TypedChatUpdate.Admitted, is TypedChatUpdate.Resent -> this
                 is TypedChatUpdate.ReasoningDelta ->
                     copy(reasoning = TurnReasoning(TurnReasoningCopy.THINKING, reasoning?.detail.orEmpty() + update.text))
                 is TypedChatUpdate.ReasoningFinished ->
@@ -991,34 +1167,40 @@ internal data class TypedChatState(
      * device's: it is shown from what the server holds, after the turns on screen; when the phone's own prompt waits in
      * the queue behind it, the other device's turn goes before that prompt, which is the server's order too. A turn the
      * server's rows already showed as running (a join) is only completed with what was not known yet.
+     *
+     * BL-11: the turn is known by the id it runs under, or by the id its prompt went out under ([TypedChatUpdate.TurnStarted.sentAs])
+     * when both have one. Known by the latter, it takes the id it runs under now and keeps what it holds (its card, its
+     * tools, its reply); the phone's own start is the turn sent under that id, else the last. No start puts a second copy
+     * of a message on screen: the join after a lost connection used to show the phone's own turn twice, the card on the
+     * copy that was not the running one, so that its answer went nowhere.
      */
     fun turnStarted(update: TypedChatUpdate.TurnStarted): TypedChatState {
+        val sent = update.sentAs?.let { id -> turns.indexOfFirst { it.sentAs == id } } ?: -1
         if (update.own) {
-            if (!busy) return this
-            val last = turns.last()
+            // BL-11: the message was admitted behind a turn the rows showed running with its prompt, which is over now, and
+            // nothing of the phone's own is on screen: the turn is shown from this start, as another device's would be
+            if (!busy) return if (update.prompt.isBlank()) this else turnStarted(update.copy(own = false))
+            val at = if (sent >= 0) sent else turns.lastIndex
+            val last = turns[at]
             return copy(
                 runningTurnId = update.turnId,
-                turns = turns.dropLast(1) + last.copy(
+                // BL-11: a turn that started is past waiting for the connection
+                turns = turns.subList(0, at) + last.copy(
                     turnId = update.turnId,
+                    sentAs = update.sentAs ?: last.sentAs,
+                    unsent = false,
                     reply = if (last.reply.isEmpty()) update.replySoFar else last.reply,
-                ),
+                ) + turns.subList(at + 1, turns.size),
             )
         }
-        val known = turns.indexOfFirst { it.turnId == update.turnId }
+        val known = if (sent >= 0) sent else turns.indexOfFirst { it.turnId == update.turnId }
         if (known >= 0) {
             return copy(
                 runningTurnId = update.turnId,
-                turns = turns.mapIndexed { index, turn ->
-                    if (index != known) {
-                        turn
-                    } else {
-                        val withPrompt = if (turn.prompt.isBlank()) turn.copy(prompt = update.prompt) else turn
-                        if (withPrompt.reply.isEmpty()) withPrompt.copy(reply = update.replySoFar) else withPrompt
-                    }
-                },
+                turns = turns.mapIndexed { index, turn -> if (index == known) turn.started(update) else turn },
             )
         }
-        val foreign = TypedChatTurn(prompt = update.prompt, reply = update.replySoFar, status = TypedChatTurn.Status.Sending, turnId = update.turnId)
+        val foreign = TypedChatTurn(prompt = update.prompt, reply = update.replySoFar, status = TypedChatTurn.Status.Sending, turnId = update.turnId, sentAs = update.sentAs)
         val waitingOwn = turns.lastOrNull()?.takeIf { it.status == TypedChatTurn.Status.Sending && it.turnId == null && runningTurnId == null }
         return if (waitingOwn != null) {
             copy(runningTurnId = update.turnId, turns = turns.dropLast(1) + foreign + waitingOwn)
@@ -1073,6 +1255,13 @@ internal data class TypedChatState(
 
     private fun onTurn(index: Int, update: TypedChatTurn.() -> TypedChatTurn): TypedChatState =
         if (index < 0 || index >= turns.size) this else copy(turns = turns.subList(0, index) + turns[index].update() + turns.subList(index + 1, turns.size))
+
+    /** [TypedChatUpdate.TurnStarted] on the turn it names (BL-11): the id it runs under now, and the prompt and the reply so far where it holds none; what it holds it keeps. */
+    private fun TypedChatTurn.started(update: TypedChatUpdate.TurnStarted): TypedChatTurn {
+        val named = copy(turnId = update.turnId, sentAs = update.sentAs ?: sentAs)
+        val withPrompt = if (named.prompt.isBlank()) named.copy(prompt = update.prompt) else named
+        return if (withPrompt.reply.isEmpty()) withPrompt.copy(reply = update.replySoFar) else withPrompt
+    }
 }
 
 /**
@@ -1141,8 +1330,10 @@ internal open class TypedChatController(
                     // moved yet) or runs ahead of the rows the open is about to bring, as no resync is ([resyncTurns]).
                     // The composer's line is the port's word on what was sent meanwhile, and is taken
                     if (mutableState.value.loadingChat && update !is TypedChatUpdate.ComposerNote) return@collect
+                    if (update is TypedChatUpdate.Admitted) admittedAt[update.id] = System.nanoTime()
                     val was = mutableState.value
                     mutableState.write { it.apply(update) }
+                    endedByServer(was, update)
                     ended(was)
                 }
             } catch (cancelled: CancellationException) {
@@ -1150,6 +1341,23 @@ internal open class TypedChatController(
             } catch (_: IOException) {
             }
         }
+    }
+
+    /** BL-11: when Hermes said it has each message on screen, by id; for a snapshot read before that word to know what it could not say. */
+    private val admittedAt = HashMap<String, Long>()
+
+    /**
+     * BL-11: a turn the server ended is Hermes's, as one it answered: its message leaves the outbox, whenever the answer
+     * that says it was queued comes (a turn can end before it: the answer was slow, or the flow that waited for it ended).
+     */
+    private fun endedByServer(before: TypedChatState, update: TypedChatUpdate) {
+        if (update == TypedChatUpdate.Complete || update is TypedChatUpdate.Failed) before.runningTurn()?.submission?.let { withdraw(it.id) }
+    }
+
+    /** BL-11: the turn the stream's end lands on, as [TypedChatState.updateRunning] finds it: the one the port named, else the last. */
+    private fun TypedChatState.runningTurn(): TypedChatTurn? {
+        val named = runningTurnId?.let { id -> turns.indexOfLast { it.turnId == id } } ?: -1
+        return turns.getOrNull(if (named >= 0) named else turns.lastIndex)
     }
 
     /**
@@ -1164,6 +1372,7 @@ internal open class TypedChatController(
     internal fun resync(update: ChatResync) {
         val was = mutableState.value
         resyncTurns(update)
+        admittedAt.keys.retainAll(mutableState.value.turns.mapNotNull { it.sentAs }.toSet())
         // what the server still waits for goes on the running turn, whichever way the rows went (karga #22)
         update.waiting?.let { waiting -> mutableState.write { it.awaiting(waiting) } }
         // a reply the rows ended lets the message that waited behind it go, whether or not the answer says what waits (BL-03)
@@ -1173,6 +1382,19 @@ internal open class TypedChatController(
     private fun resyncTurns(update: ChatResync) {
         val current = mutableState.value
         if (current.loadingChat) return
+        if (update.ids != null) {
+            // BL-11: on the wire of ids the rows and the screen are put together by identity ([rowsOntoScreen]), never by
+            // text or by which was asked first
+            val after = rowsOntoScreen(current.turns, update) { id -> (admittedAt[id] ?: Long.MAX_VALUE) <= update.askedAt }
+            if (after == current.turns) return
+            mutableState.write { current.copy(turns = after, runningTurnId = runningId(after)) }
+            // a turn of the phone's that the rows ended, or found lost: its stream stops, and nothing goes out for the
+            // message again on its own (Hermes has it, or its id stays on the turn for Retry)
+            current.turns.filter { it.status == TypedChatTurn.Status.Sending && it.submission != null }.forEach { own ->
+                if (after.none { it.sentAs == own.sentAs && it.status == TypedChatTurn.Status.Sending }) stopOwn(own.sentAs ?: return@forEach)
+            }
+            return
+        }
         val server = update.turns
         // the turn the server says is running, as the port marked it in its rows (M2.0)
         val serverRunning = server?.lastOrNull { it.turnId != null && it.status == TypedChatTurn.Status.Sending }
@@ -1183,9 +1405,14 @@ internal open class TypedChatController(
                 // the server's rows are the truth, the running turn among them; a prompt this phone sent whose submit
                 // is not answered yet is not among them, so it stays where it is
                 val waiting = current.turns.lastOrNull()?.takeIf { it.status == TypedChatTurn.Status.Sending && it.turnId == null && !server.endsWith(it.prompt) }
+                // BL-11: the phone's own message, taken as the turn the screen shows running (a message of the outbox that
+                // came back to a row running with its prompt), stays that turn's when the rows name the same turn again
+                val own = current.turns.lastOrNull()?.submission?.takeIf { current.runningTurnId == serverRunning.turnId }
                 mutableState.write {
                     current.copy(
-                        turns = if (waiting != null) server + waiting else server,
+                        turns = (if (waiting != null) server + waiting else server).map { turn ->
+                            if (own != null && turn.turnId == serverRunning.turnId) turn.copy(submission = own) else turn
+                        },
                         runningTurnId = serverRunning.turnId,
                     )
                 }
@@ -1199,6 +1426,17 @@ internal open class TypedChatController(
                 // the server still holds the phone's prompt in its queue behind another device's turn: it keeps waiting
                 queued != null && runningHere != null && runningHere !== last ->
                     mutableState.write { current.copy(turns = server, runningTurnId = null) }
+                // BL-11: a message Hermes is not known to have yet, of which nothing was heard, is the port's still (waiting
+                // for the connection, or for an answer it sends again for under its id): the rows never end it, by its text
+                // or by a later row ("yes" follows "yes" in a chat), for the port's repeat decides what it was. Once
+                // Hermes said it has the message nothing is sent again for it, and the rules below hold again (karga #29)
+                last.submission?.admitted == false && last.heardNothing() -> {
+                    val before = server
+                        ?: current.turns.dropLast(1).map { ended ->
+                            if (ended.turnId == null) ended else ended.copy(status = TypedChatTurn.Status.Interrupted, tools = ended.tools.map { it.endedWithTurn() })
+                        }
+                    mutableState.write { current.copy(turns = before + last, runningTurnId = null) }
+                }
                 // the prompt ran and ended while this phone was not listening: the server's rows replace the screen's
                 server != null && server.endsWith(last.prompt) -> endOwn(current.copy(turns = server, runningTurnId = null))
                 // the same, and another turn followed it on the server: its row is behind the turns the screen shows before
@@ -1243,22 +1481,109 @@ internal open class TypedChatController(
      */
     private fun TypedChatState.rowsCame(): TypedChatState = if (openFailed && failedOpen == null) copy(openFailed = false) else this
 
+    /** BL-11: the send under way, by the id its message goes out under; null for a command's turn and when nothing is sent. */
+    private var sending: String? = null
+
+    /** BL-11: a turn of the phone's that the rows ended: its stream is stopped, and its message leaves the outbox. */
+    private fun stopOwn(id: String) {
+        if (sending == id) {
+            generation++
+            active?.cancel()
+            sending = null
+        }
+        withdraw(id)
+    }
+
+    /**
+     * BL-11: the rows of a chat that opened, with what was sent while it loaded. On the wire of ids the two are put
+     * together by identity ([rowsOntoScreen]): a message of this phone's that the server holds already is the row it is
+     * in, once, and one it does not hold stays after the rows, waiting. Else the rows come first and the sent after, as before.
+     */
+    private fun opened(result: ChatOpen.Opened, live: TypedChatState): TypedChatState {
+        val ids = result.ids
+        if (ids == null) return live.copy(turns = result.turns + live.turns, runningTurnId = runningId(result.turns) ?: live.runningTurnId)
+        val rows = ChatResync(turns = result.turns, running = runningId(result.turns) != null, askedAt = Long.MAX_VALUE, ids = ids, turnIds = ids.turnIds(result.turns))
+        val turns = rowsOntoScreen(live.turns, rows) { false }
+        return live.copy(turns = turns, runningTurnId = runningId(turns) ?: live.runningTurnId)
+    }
+
     /** The phone's own turn is over: its stream is stopped, and a late update of it is ignored. */
     private fun endOwn(state: TypedChatState) {
         generation++
         active?.cancel()
+        // BL-11: nothing goes out for the message again on its own: the rows ended it (Hermes has it), or it ended as
+        // interrupted, where its id stays on the turn for Retry
+        (mutableState.value.turns.lastOrNull()?.submission ?: state.turns.lastOrNull()?.submission)?.let { withdraw(it.id) }
         mutableState.write { state }
+    }
+
+    /**
+     * BL-11: what the outbox holds for the chat that came on screen, [rows] its server's rows, oldest first, and the
+     * ones that left the phone before the ones that never did. What was sent while the chat loaded is the state's
+     * already, and is not doubled. A message that never left returns as the preferences brought it back (karga-dev #24):
+     * to the line, or to the composer with its pictures marked. Of those that left without a known answer, the first
+     * goes again under its own id at once: Hermes' answer decides what it was (a repeat of a message it has is
+     * answered with the turn, and the rows replace the bubble), never the text of the rows, for "yes" follows "yes"
+     * in a chat. Only a row that runs with that prompt is taken as its turn at once, with one bubble. The others wait
+     * behind, as waiting messages do, and go under their ids, with the text that went out the first time. While a send
+    * of this phone's runs (a message typed while the outbox was read), none of those that left starts at once, for
+    * that would cancel it: all go to the line, before the ones that never left, and go when that turn ends.
+     */
+    private suspend fun bringBack(rows: List<TypedChatTurn>, ids: Gateway.ResumeIds? = null) {
+        val opensAtStart = opens
+        val read = port.held()
+        // another chat came on screen while the outbox was read: what was read is not that chat's
+        if (opens != opensAtStart) return
+        // what the screen holds already is known after the read: a message sent meanwhile is the screen's, and the outbox's
+        val live = mutableState.value
+        val known = live.waiting.map { it.id }.toSet() + listOfNotNull(live.turns.lastOrNull()?.submission?.id)
+        val held = read.filterNot { it.message.id in known }
+        if (held.isEmpty()) return
+        val (sent, waiting) = held.partition { it.sent }
+        // BL-11: one that left the phone is the server's already when the answer says so, by the id it went out under (a
+        // row of it, or an admission not over): its turn is shown from the rows, its entry leaves, and nothing goes out
+        // for it again
+        val (servers, left) = if (ids == null) emptyList<HeldMessage>() to sent else sent.partition { entry ->
+            ids.pending.orEmpty().any { it.inputId == entry.message.id } || ids.rowIds.orEmpty().any { entry.message.id in it }
+        }
+        servers.forEach { withdraw(it.message.id) }
+        val (plain, withPictures) = waiting.map { it.message }.partition { it.staged.isEmpty() }
+        val back = withPictures.map { message -> message.copy(staged = message.staged.map { it.copy(id = ++attachmentSeq) }) }
+        // BL-11: a send of this phone's runs (a message typed while the outbox was read): none starts at once over it, for
+        // that would cancel it; all that left go to the line, before the ones that never left, and go when that turn ends
+        val liveTurn = live.turns.lastOrNull()
+        val overSend = liveTurn?.status == TypedChatTurn.Status.Sending && liveTurn.submission != null
+        val first = left.firstOrNull()?.takeIf { !overSend }?.message
+        val rest = if (overSend) left.map { it.message } else left.drop(1).map { it.message }
+        val submission = first?.let { Submission(it.id, admitted = false) }
+        // the rows show it as the turn that runs: it is the phone's own, and the send goes on to it. By text only
+        // where the wire names no ids: there a row of another's that asks the same thing is not told apart
+        val row = first?.takeIf { ids == null }?.let { message -> rows.lastOrNull()?.takeIf { it.status == TypedChatTurn.Status.Sending && it.asks(message.text) } }
+        mutableState.write { state ->
+            state.copy(
+                turns = when {
+                    first == null -> state.turns
+                    row != null -> state.turns.dropLast(1) + state.turns.last().copy(submission = submission, wire = first.wire, sentAs = first.id, staged = first.staged, madeHere = true)
+                    else -> state.turns + TypedChatTurn(first.text, source = PromptSource.Typed, attachments = first.staged.map { it.attachment }, submission = submission, wire = first.wire, sentAs = first.id, staged = first.staged, madeHere = true)
+                },
+                // what the outbox held was typed before what waited on screen; of it, what left the phone first
+                waiting = rest + plain + state.waiting,
+                draft = (back.map { it.text } + listOfNotNull(state.draft.takeIf { it.isNotBlank() })).joinToString("\n\n"),
+                staged = back.flatMap { it.staged } + state.staged,
+            )
+        }
+        // BL-11: one that is back in the composer is a new message when it is sent again
+        back.forEach(::withdraw)
+        if (first != null) stream(first.wire ?: first.text, ++generation, emptyList(), first.id)
+        scope.launch { release() }
     }
 
     /** Whether the last of these turns is the prompt [prompt] (the server's copy may carry attachment refs after it). */
     private fun List<TypedChatTurn>.endsWith(prompt: String): Boolean = lastOrNull()?.asks(prompt) == true
 
-    /** Whether this turn is the prompt [prompt] (the server's copy may carry attachment refs after it). */
-    private fun TypedChatTurn.asks(prompt: String): Boolean {
-        val text = prompt.trim()
-        val mine = this.prompt.trim()
-        return text.isNotEmpty() && (mine == text || mine.startsWith(text))
-    }
+    /** BL-11: whether nothing of the server's answer to this turn came yet: no start, no piece, no tool, no line. */
+    private fun TypedChatTurn.heardNothing(): Boolean =
+        turnId == null && reply.isEmpty() && reasoning == null && tools.isEmpty() && waiting == null && notices.isEmpty()
 
     /** A turn that is over: complete, interrupted or failed, never the one the rows show as running or a prompt in the queue. */
     private val TypedChatTurn.ended: Boolean get() = status != TypedChatTurn.Status.Sending
@@ -1326,7 +1651,16 @@ internal open class TypedChatController(
                     noteShown()
                     continue
                 }
-                sendNow(live.copy(draft = head.text, draftSource = head.source, staged = attached, waiting = live.waiting.drop(1)), composer = live)
+                val line = mutableState.value.openFailed
+                sendNow(
+                    live.copy(draft = head.text, draftSource = head.source, staged = attached, waiting = live.waiting.drop(1)),
+                    composer = live,
+                    submission = head.id.ifEmpty { newSubmission() },
+                    wire = head.wire,
+                )
+                // BL-11: a message that waited goes by itself, not by the person's send: the line of a chat that could not
+                // be opened stays, with its Retry
+                if (line) mutableState.write { it.copy(openFailed = true) }
                 return
             }
         } finally {
@@ -1358,33 +1692,62 @@ internal open class TypedChatController(
         }
     }
 
-    /** karga-dev #24, #21: Edit on a waiting message (F44.06): it goes back to the composer, its text before what is typed now. */
+    /** karga-dev #24, #21: Edit on a waiting message (F44.06): it goes back to the composer, its text before what is typed now. BL-11: it leaves the outbox; sent again, it is a new message with a new id. */
     fun takeBack(index: Int) {
         val current = mutableState.value
         val message = current.waiting.getOrNull(index) ?: return
-        val rest = current.copy(waiting = current.waiting.filterIndexed { i, _ -> i != index })
-        mutableState.write { rest.givenBack(message) }
+        mutableState.write { current.takenBack(index) }
+        withdraw(message)
     }
 
     /**
-     * karga-dev #24: what waited in this chat when it was last shown comes back. A message without pictures returns to
-     * the line, and goes when nothing runs; one with pictures goes back to the composer, its pictures marked, since
-     * their bytes are gone.
+     * BL-11 (F44, W8): Edit on the message that waits for the connection. It is the composer's again, nothing goes out
+     * for it, and its entry leaves: sent again, it is a new message.
      */
-    fun restore(messages: List<WaitingMessage>) {
-        if (messages.isEmpty()) return
+    fun takeBackUnsent() {
         val current = mutableState.value
-        val (plain, withPictures) = messages.partition { it.staged.isEmpty() }
-        val back = withPictures.map { message -> message.copy(staged = message.staged.map { it.copy(id = ++attachmentSeq) }) }
-        mutableState.write {
-            current.copy(
-                waiting = current.waiting + plain,
-                draft = (back.map { it.text } + listOfNotNull(current.draft.takeIf { it.isNotBlank() })).joinToString("\n\n"),
-                staged = back.flatMap { it.staged } + current.staged,
+        if (!current.unsent) return
+        val last = current.turns.last()
+        generation++
+        active?.cancel()
+        last.submission?.let { withdraw(it.id) }
+        // BL-11: what was staged with it comes back as [bringBack] gives it back: a file by its reference, Ready; a picture
+        // marked to attach again, and taken off the server and out of the port's staged pictures, so that it does not go
+        // with the next message
+        val back = last.staged.map { item ->
+            val state = if (item.attachment.kind != KargaAttachKind.Image && item.ref != null) KargaAttachState.Ready else KargaAttachState.Failed(com.karga.android.ui.karga.chat.KargaChatCopy.ATTACH_AGAIN)
+            item.copy(id = ++attachmentSeq, held = null, attachment = item.attachment.copy(state = state))
+        }
+        val pictures = last.staged.filter { it.attachment.kind == KargaAttachKind.Image }
+        if (pictures.isNotEmpty()) scope.launch { takeOff(pictures) }
+        mutableState.write { state ->
+            state.copy(
+                turns = state.turns.dropLast(1),
+                // its text before what is typed now, as a waiting message taken back gives its text back
+                draft = listOfNotNull(last.prompt, state.draft.takeIf { it.isNotBlank() }).joinToString("\n\n"),
+                draftSource = last.source,
+                staged = back + state.staged,
+                composerNote = null,
             )
         }
+        // BL-11: what waited behind it goes, as when a turn ends
         scope.launch { release() }
     }
+
+    /** BL-11: [message] no longer waits (Edit, Stop, a picture to attach again): its entry leaves the outbox. */
+    private fun withdraw(message: WaitingMessage) {
+        if (message.id.isEmpty()) return
+        withdraw(message.id)
+    }
+
+    /** BL-11: nothing goes out for the message [id] again unless it is sent again: its entry leaves the outbox. */
+    private fun withdraw(id: String) {
+        scope.launch { port.drop(id) }
+    }
+
+    /** BL-11: a message's identity from the tap. */
+    private fun newSubmission(): String = java.util.UUID.randomUUID().toString()
+
 
     /** karga-dev #24, #21: Stop stops everything: what waited goes back to the composer, and nothing is sent. */
     private fun giveBackWaiting() {
@@ -1392,6 +1755,7 @@ internal open class TypedChatController(
         if (current.waiting.isEmpty()) return
         val messages = current.waiting.toTypedArray()
         mutableState.write { current.copy(waiting = emptyList()).givenBack(*messages) }
+        messages.forEach(::withdraw)
     }
 
     /**
@@ -1460,7 +1824,13 @@ internal open class TypedChatController(
         }
     }
 
-    open fun send() {
+    open fun send() = sendUnder(again = null)
+
+    /**
+     * [send], under the id [again] when a turn is sent again and its admission is not known (BL-11: the same id is
+     * safe, for Hermes answers a repeat with the same admission); a new message has a new id.
+     */
+    private fun sendUnder(again: String?, wire: String? = null) {
         val before = mutableState.value
         // BL-10: a stored chat is on its way. The port is not on it yet (without a connection its record is still the
         // chat before's, and with one the chat is not resumed until the rows are read), so nothing goes now: the message
@@ -1472,7 +1842,11 @@ internal open class TypedChatController(
                 return
             }
             if (before.draft.isBlank()) return
-            mutableState.write { before.held() }
+            val id = again ?: newSubmission()
+            val message = WaitingMessage(before.draft.trim(), before.draftSource, before.staged, id = id, wire = wire)
+            mutableState.write { before.held(id, wire) }
+            // BL-11: kept at once, under the chat being opened: the app may stop before it opens
+            scope.launch { port.keep(message) }
             return
         }
         // karga-dev #24: a message typed while the bot waits on a question or a value is that card's answer, and
@@ -1493,11 +1867,15 @@ internal open class TypedChatController(
             // with what is staged with it, and goes when nothing runs (release). It used to be steered into the reply:
             // Hermes delivers a steer only once the current tool batch ends, and joins those typed meanwhile into one row.
             if (before.draft.isBlank()) return
-            mutableState.write { before.held() }
+            val id = again ?: newSubmission()
+            val message = WaitingMessage(before.draft.trim(), before.draftSource, before.staged, id = id, wire = wire)
+            mutableState.write { before.held(id, wire) }
+            // BL-11: what waits is the outbox's, so that it is there again when the chat is reopened or the app runs again
+            scope.launch { port.keep(message) }
             return
         }
         if (!before.canSend) return
-        sendNow(mutableState.value)
+        sendNow(mutableState.value, submission = again ?: newSubmission(), wire = wire)
     }
 
     /**
@@ -1505,7 +1883,7 @@ internal open class TypedChatController(
      * [composer] is the composer as the person has it when a message that waited goes from the line: what is typed
      * there, and what is staged with it, stays.
      */
-    private fun sendNow(before: TypedChatState, composer: TypedChatState? = null) {
+    private fun sendNow(before: TypedChatState, composer: TypedChatState? = null, submission: String, wire: String? = null) {
         // karga-dev #21: a picture that stayed on the phone goes to the server first, for this message alone
         val held = before.staged.filter { it.held != null }
         if (held.isNotEmpty()) {
@@ -1523,14 +1901,17 @@ internal open class TypedChatController(
                         takeOff(attached)
                         mutableState.write { live }
                     }
-                    else -> sendNow(up)
+                    else -> sendNow(up, submission = submission, wire = wire)
                 }
             }
             return
         }
         val request = ++generation
-        val begun = before.begin()
         val ready = before.staged.filter { it.attachment.state == KargaAttachState.Ready }
+        // BL-11: the text that goes out is worked out once: the turn keeps it, so that a send again under its id, and a
+        // Retry, use it as it came, with its references (Hermes knows the message under the id by that text)
+        val text = wire ?: composedPrompt(before)
+        val begun = before.begin(Submission(submission, admitted = false), text, ready)
         // the pictures go with the text; their thumbnails are kept with the row the server gives the message (F19.05)
         val pictures = ready.mapNotNull { staged ->
             val attachment = staged.attachment
@@ -1545,22 +1926,35 @@ internal open class TypedChatController(
                 sent.copy(draft = it.draft, draftSource = it.draftSource, staged = it.staged, composerNote = it.composerNote)
             } ?: sent
         }
-        // a new message ends the listening for the previous turn, so its late review summary is not shown here
-        stream(composedPrompt(before), request, pictures)
+        // a new message ends the listening for the previous turn, so its late review summary is not shown here.
+        // BL-11: [wire] is the text that went out the first time, when the message is sent again under its id; it is
+        // the kept message's too, so that only a message that left before is kept as Sent. The message is the outbox's
+        // from here, before its frame goes out
+        stream(text, request, pictures, submission, kept = WaitingMessage(before.draft, before.draftSource, ready, id = submission, wire = wire))
     }
 
-    /** Follows the reply to [text], the turn just begun in the state. [request] is that turn's, so an older reply never lands on it. */
-    private fun stream(text: String, request: Long, pictures: List<SentPicture> = emptyList()) {
+    /**
+     * Follows the reply to [text], the turn just begun in the state. [request] is that turn's, so an older reply never
+     * lands on it. [submission] is the message's identity (BL-11); null for a command's turn, which is no message of
+     * the outbox and goes as the port sends any prompt.
+     */
+    private fun stream(text: String, request: Long, pictures: List<SentPicture> = emptyList(), submission: String? = null, kept: WaitingMessage? = null) {
         turnBegunAt = System.nanoTime()
+        sending = submission
         active?.cancel()
         active = scope.launch {
             try {
-                port.send(text, pictures).takeWhile { update ->
+                // BL-11: kept before the frame goes out, on this the one scope: the port then finds the entry and marks it Sent
+                kept?.let { port.keep(it) }
+                val flow = if (submission == null) port.send(text, pictures) else port.send(text, pictures, submission)
+                flow.takeWhile { update ->
                     if (request != generation) return@takeWhile false
+                    if (update is TypedChatUpdate.Admitted) admittedAt[update.id] = System.nanoTime()
                     val was = mutableState.value
                     mutableState.write { it.apply(update) }
                     // a line the port puts above the composer goes as the controller's own do (Flow 44, W6)
                     if (update is TypedChatUpdate.ComposerNote) noteShown()
+                    endedByServer(was, update)
                     ended(was)
                     // keep listening after Complete: Hermes sends its background review summary afterwards
                     true
@@ -1571,8 +1965,12 @@ internal open class TypedChatController(
             if (request == generation) {
                 val was = mutableState.value
                 mutableState.write { it.streamEnded() }
+                // BL-11: the turn ended before Hermes was heard to have the message: nothing more goes out for it, and
+                // it keeps its id, so that Retry is safe
+                mutableState.value.turns.lastOrNull()?.submission?.let { withdraw(it.id) }
                 ended(was)
             }
+            if (sending == submission) sending = null
         }
     }
 
@@ -1655,6 +2053,8 @@ internal open class TypedChatController(
             generation++
             active?.cancel()
             mutableState.write { current.streamEnded() }
+            // BL-11: the turn is no longer wanted: its message leaves the outbox, and keeps its id on the turn for Retry
+            current.turns.lastOrNull()?.submission?.let { withdraw(it.id) }
         }
         giveBackWaiting()
         scope.launch { port.interrupt() }
@@ -1683,7 +2083,7 @@ internal open class TypedChatController(
      */
     private fun leaveForNewChat() {
         port.leaveChat()
-        scope.launch { port.forgetSession() }
+        scope.launch { port.forgetSession(); bringBack(emptyList()) }
     }
 
     /** The turn the port marked as running in a transcript it read: none when the server has nothing in flight. */
@@ -1706,8 +2106,7 @@ internal open class TypedChatController(
             when {
                 result is ChatOpen.Opened && had -> live.copy(loadingChat = false, openFailed = false)
                 // a turn the server has running as the chat is read is shown in flight, and followed (M2.0)
-                result is ChatOpen.Opened ->
-                    live.copy(turns = result.turns + live.turns, runningTurnId = runningId(result.turns) ?: live.runningTurnId, loadingChat = false, openFailed = false)
+                result is ChatOpen.Opened -> opened(result, live).copy(loadingChat = false, openFailed = false)
                 result == ChatOpen.None -> live.copy(loadingChat = false, openFailed = false)
                 // refused, or not answered: a launch has no chat before, so the greeting stays, with the line
                 else -> live.copy(loadingChat = false, openFailed = true)
@@ -1717,12 +2116,15 @@ internal open class TypedChatController(
 
     /**
      * Replaces the chat on screen with a stored one (F17). Ignored while a reply is running, a turn waiting on an
-     * approval or a question included: it returns false, and the caller keeps the current chat as the open one.
-     * Returns true when the chat is being loaded.
+     * approval or a question included: it returns false, and the caller keeps the current chat as the open one. A
+     * message that waits for the connection (BL-11) runs nothing: the chat opens over it, its send is given up, and
+     * the message stays its own chat's in the outbox. Returns true when the chat is being loaded.
      */
     fun openChat(id: String): Boolean {
-        if (mutableState.value.busy && !opensWhileBusy) return false
+        val current = mutableState.value
+        if (current.busy && !current.unsent && !opensWhileBusy) return false
         generation++
+        if (current.unsent) active?.cancel()
         shown.write { it + 1 }
         val mine = ++opens
         val before = mutableState.value
@@ -1730,15 +2132,23 @@ internal open class TypedChatController(
         // chat on screen from now on (its id marks it in the drawer). The draft stays and can be edited: what is typed
         // and staged from here on is the chat's when it opens
         mutableState.write { TypedChatState(draft = before.draft, draftSource = before.draftSource, loadingChat = true, openId = id) }
-        open(mine, retry = id, read = { port.openChat(id) }) { result, live ->
+        // BL-11: the message that waited for the connection is not put back as it was: its send was given up with the
+        // open, so the outbox brings it back, and sends it again under its id, with the chat's waiting ones behind it
+        val unsent = current.unsent
+        open(
+            mine,
+            retry = id,
+            read = { port.openChat(id) },
+            failed = { if (unsent) scope.launch { bringBack(before.turns.dropLast(1)) } },
+        ) { result, live ->
             if (result is ChatOpen.Opened) {
                 // a turn the server has running as the chat is read is shown in flight, and followed (M2.0)
-                live.copy(turns = result.turns + live.turns, runningTurnId = runningId(result.turns) ?: live.runningTurnId, loadingChat = false)
+                opened(result, live).copy(loadingChat = false)
             } else {
                 // the chat before comes back as it was, with what was typed and staged meanwhile (what was sent is back in
                 // the composer, and the chat's own waiting alone stays): the port never moved
                 live.copy(
-                    turns = before.turns + live.turns,
+                    turns = (if (unsent) before.turns.dropLast(1) else before.turns) + live.turns,
                     runningTurnId = before.runningTurnId ?: live.runningTurnId,
                     staged = before.staged + live.staged,
                     waiting = before.waiting + live.waiting,
@@ -1763,6 +2173,8 @@ internal open class TypedChatController(
         active?.cancel()
         opening?.cancel()
         if (id == null) {
+            // BL-11: what waits in the chat left, and what has not left the phone, stays the outbox's under its key, and
+            // comes back in that bot's next new chat
             opens++
             leaveForNewChat()
             mutableState.write { TypedChatState(draft = draft) }
@@ -1778,7 +2190,7 @@ internal open class TypedChatController(
             failed = { leaveForNewChat() },
         ) { result, live ->
             if (result is ChatOpen.Opened) {
-                live.copy(turns = result.turns + live.turns, runningTurnId = runningId(result.turns) ?: live.runningTurnId, loadingChat = false)
+                opened(result, live).copy(loadingChat = false)
             } else {
                 live.copy(loadingChat = false, openFailed = true, openId = null)
             }
@@ -1825,10 +2237,21 @@ internal open class TypedChatController(
                 failedOpen = null
                 mutableState.write { show(result, it) }
                 opened(result.turns)
-                // what was sent while the chat loaded goes now, as its next turn
-                scope.launch { release() }
+                // BL-11: what the outbox holds for the chat comes back first, oldest first; then what was sent while the
+                // chat loaded goes, as its next turn
+                scope.launch { bringBack(result.turns, result.ids); release() }
             } else {
                 failedOpen = retry
+                if (result == ChatOpen.None) {
+                    // BL-11: a chat without a record is a new one: what was sent while it loaded is its, and goes; what was
+                    // typed into it before is its too
+                    mutableState.write { live -> show(result, live) }
+                    scope.launch { bringBack(emptyList()); release() }
+                    return@launch
+                }
+                // BL-11: the chat did not open: what was sent for it is back in the composer in a moment, and nothing goes
+                // out for it on its own: its entries leave
+                if (held) mutableState.value.waiting.forEach { withdraw(it.id) }
                 mutableState.write { live -> show(result, if (held) live.unsent() else live) }
                 failed()
             }
@@ -1893,7 +2316,12 @@ internal open class TypedChatController(
         if (current.busy || last.prompt.isBlank()) return
         val typed = current.draft
         mutableState.write { current.copy(draft = last.prompt) }
-        send()
+        // BL-11: a turn whose admission is not known goes again under its own id, which is safe, with the text that went
+        // out under it (Hermes knows the message by that text; another is refused), where the wire repeats under an id;
+        // an admitted one is a new message, and so is every Retry on the older wire, where nothing is admitted and
+        // nothing goes again under an id: as before BL-11. A new message keeps no text as gone out: it never did
+        val again = last.submission?.takeIf { !it.admitted }?.id?.takeIf { port.repeatsUnderId() != false }
+        sendUnder(again, wire = again?.let { last.wire })
         mutableState.write { it.copy(draft = typed) }
     }
 
@@ -2065,7 +2493,16 @@ internal open class TypedChatController(
         }
     }
 
+    /**
+     * F06.01 New chat. BL-11: over a new chat that does not exist on the server ([TypedChatPort.storedChat] is null:
+     * nothing reached the port from it) and has messages not sent yet (waiting for the connection, or waiting behind
+     * one that does), New chat is that same chat and nothing changes: nothing could open the one on screen again, so
+     * its messages would be lost. Over a stored chat, or one this phone's message started (it has a stored id), a new
+     * chat opens, and its messages stay in the outbox for it.
+     */
     open fun newChat() {
+        val current = mutableState.value
+        if ((current.unsent || current.waiting.isNotEmpty()) && port.storedChat() == null) return
         generation++
         opens++
         shown.write { it + 1 }

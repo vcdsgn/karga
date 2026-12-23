@@ -1057,8 +1057,10 @@ class GatewayClient(
      * [compute]: the router counts there what reached it before the answer, whose text the rows hold. The open
      * requests are read there too, small as they are: a withdrawal the socket delivers during the decode is handled
      * first, and a list read after it would put the withdrawn request back as open, a card that cannot be answered.
+     * BL-11: the answer comes back with what it says of the chat's messages by identity beside the result
+     * ([Gateway.ResumeAnswer]).
      */
-    suspend fun sessionResume(params: SessionResumeParams, onAnswer: () -> Unit = {}): SessionResumeResult {
+    suspend fun sessionResume(params: SessionResumeParams, onAnswer: () -> Unit = {}): Gateway.ResumeAnswer {
         val id = nextRpcId()
         // BL-03: the requests known as open when the ask goes out. The answer's list is complete for the chat on
         // Hermes 1.0 (karga-core sees to it): one of this chat that it no longer has is over, and is withdrawn. A
@@ -1208,6 +1210,19 @@ class GatewayClient(
         val id = nextRpcId()
         val wire = Gateway.promptSubmit(id, sessionId, text, queued)
         return Gateway.decodePromptSubmit(rpc(id, wire, queueIfOffline = true))
+    }
+
+    /**
+     * BL-11: a prompt under the phone's own [submissionId], so that Hermes 1.0 answers a repeat with the same
+     * admission. Never parked: a frame that could not go out, or whose answer was lost, ends here as it would without
+     * a queue ([NotConnectedException], [ConnectionLostException], [RpcTimeoutException], [ClientStoppedException]), and
+     * the caller sends the same frame again under the same id on a connection that is up. The answer is read as a
+     * word beside the result ([Gateway.decodeAdmission]).
+     */
+    suspend fun submitPrompt(sessionId: String, text: String, submissionId: String, queued: Boolean? = null): Gateway.PromptAdmission {
+        val id = nextRpcId()
+        val wire = Gateway.promptSubmit(id, sessionId, text, queued, submissionId = submissionId)
+        return Gateway.decodeAdmission(rpc(id, wire, queueIfOffline = false))
     }
 
     /**

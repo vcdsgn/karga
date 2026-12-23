@@ -35,8 +35,6 @@ import com.karga.android.domain.MediaDelivery
 import com.karga.android.domain.SlashCommands
 import com.karga.android.ui.karga.demo.DemoChat
 import com.karga.android.ui.chat.ATTACH_FAILED_REASON
-import com.karga.android.ui.chat.keepWaiting
-import com.karga.android.ui.chat.takeWaiting
 import com.karga.android.ui.chat.ConnectionNote
 import com.karga.android.ui.chat.ContextCompressed
 import com.karga.android.ui.chat.ContextUsage
@@ -391,20 +389,6 @@ internal fun KargaChatStage(
     LaunchedEffect(openId, chatsShown, connection) {
         if (connection == ConnectionNote.Online) runner.hydrate()
     }
-    // karga-dev #24: what waits is kept for the chat it was typed in, so that it is there again when the chat is reopened
-    // or the app runs again: without pictures it returns to the line, with them to the composer, the pictures marked.
-    LaunchedEffect(openId, state.waiting) {
-        val id = openId ?: return@LaunchedEffect
-        // BL-10: a chat on its way is not kept: what waits in it then is not its own to keep, and keeping an empty line
-        // would remove what was kept for it before the effect below reads it back
-        if (state.loadingChat) return@LaunchedEffect
-        state.waiting.keepWaiting(prefs, id)
-    }
-    LaunchedEffect(openId, state.loadingChat) {
-        val id = openId ?: return@LaunchedEffect
-        if (state.loadingChat) return@LaunchedEffect
-        prefs.takeWaiting(id)?.let { karga.chat.restore(it) }
-    }
     // Flow 36: a picture tapped in a reply opens in the viewer, a dialog over everything; Back returns to this chat
     // where it was
     val viewer = com.karga.android.ui.karga.chat.rememberKargaViewer()
@@ -442,6 +426,7 @@ internal fun KargaChatStage(
         // karga-dev #21, #24: why a message came back to the composer is the state's own line (composerNote), shown there too
         localNotice = commandNotice,
         onEditQueued = karga.chat::takeBack,
+        onEditUnsent = karga.chat::takeBackUnsent,
         onNewChat = {
             karga.chat.newChat()
             chatModel = null

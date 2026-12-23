@@ -262,7 +262,7 @@ class TypedChatResyncTest {
         assertTrue("the turn runs until its end says otherwise", controller.state.value.busy)
         updates.emit(TypedChatUpdate.Complete)
         runCurrent()
-        assertEquals(TypedChatTurn("Status?", "All good.", TypedChatTurn.Status.Complete, turnId = "t5"), controller.state.value.turns.last())
+        assertEquals(TypedChatTurn("Status?", "All good.", TypedChatTurn.Status.Complete, turnId = "t5", wire = "Status?", madeHere = true), controller.state.value.turns.last().copy(sentAs = null))
     }
 
     /** A reply that streamed is whole already (the complete's text is the last part alone when commentary came first). */

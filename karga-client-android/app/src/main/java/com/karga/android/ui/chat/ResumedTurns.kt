@@ -1,5 +1,6 @@
 package com.karga.android.ui.chat
 
+import com.karga.android.contract.Gateway
 import com.karga.android.contract.generated.InflightTurn
 import com.karga.android.contract.generated.SessionResumeResult
 import com.karga.android.contract.generated.TranscriptMessage
@@ -27,7 +28,7 @@ internal fun resumedTurns(
     turnId: String,
     calling: Boolean? = null,
     pictures: (rowId: Long?, refs: List<PictureRef>) -> List<KargaAttachment> = { _, _ -> emptyList() },
-): List<TypedChatTurn> = resumedRows(resumed, turnId, calling, pictures).turns
+): List<TypedChatTurn> = resumedRows(resumed, turnId, calling, pictures = pictures).turns
 
 /**
  * The rows as turns ([resumedTurns]), and whether the turn that runs is the one before a turn the bot started on its
@@ -35,44 +36,84 @@ internal fun resumedTurns(
  */
 internal class ResumedRows(val turns: List<TypedChatTurn>, val overTurnBefore: Boolean)
 
+/**
+ * BL-11: [ids] is what the answer says of the chat's messages by identity ([Gateway.ResumeIds]). Where it lists the
+ * admissions, the running turn is the row whose id is `started`, or the admission itself until its row is filed, and
+ * the queue is its other admissions; a wire that lists none is read from `inflight` and `queued` as before, by text.
+ */
 internal fun resumedRows(
     resumed: SessionResumeResult,
     turnId: String,
     calling: Boolean? = null,
+    ids: Gateway.ResumeIds? = null,
     pictures: (rowId: Long?, refs: List<PictureRef>) -> List<KargaAttachment> = { _, _ -> emptyList() },
 ): ResumedRows {
-    val turns = transcriptTurns(resumed.messages, pictures).toMutableList()
-    if (resumed.running != true) return ResumedRows(turns, false)
+    val turns = transcriptTurns(resumed.messages, sentAs = ids?.rowIds, pictures = pictures).toMutableList()
     val inflight = resumed.inflight
-    val prompt = inflight?.let { promptOf(it.user) }
     val notice = inflight?.let(::isNoticeTurn) == true
-    val queued = resumed.queued?.user?.takeIf { it.isNotBlank() }?.let(::promptOf)
-    // the queued prompt's row, when the server filed it already, goes behind the running turn; it was listed after it
+    // BL-11: the answer names the turn that runs by the id its prompt was sent under, and every row by the ids of its prompt
+    val started = ids?.started
+    val rowIds = ids?.rowIds.orEmpty()
+    // the turn whose prompt a row lists among [ids]: the row's own turn, by the id the rows gave it
+    fun turnOf(ids: List<String>): Int = turns.indexOfFirst { it.sentAs != null && it.sentAs in ids }
+    fun rowOf(id: String): Int = rowIds.firstOrNull { id in it }?.let(::turnOf) ?: -1
+    val runningRow = started?.inputId?.let(::rowOf) ?: -1
+    if (resumed.running != true && started == null) return ResumedRows(turns, false)
+    // the older wire: the queued prompt's row, when the server filed it already, goes behind the running turn; it was listed after it
+    val queued = if (ids?.pending == null) resumed.queued?.user?.takeIf { it.isNotBlank() }?.let(::promptOf) else null
     val waiting = queued?.let { text -> turns.lastOrNull()?.takeIf { it.prompt == text } }
     if (waiting != null) turns.removeAt(turns.lastIndex)
     val last = turns.lastOrNull()
     var overTurnBefore = false
-    turns += when {
+    when {
         // the bot's own turn over the last one: that turn writes again, with the reply the rows hold of it; the text the
         // server has of the new part streams onto it from the rows' end (GatewayChatPort.sendRows)
         notice && last != null -> {
             turns.removeAt(turns.lastIndex)
             overTurnBefore = true
-            last.copy(status = TypedChatTurn.Status.Sending, turnId = turnId)
+            turns += last.copy(status = TypedChatTurn.Status.Sending, turnId = turnId, sentAs = started?.inputId)
         }
+        // BL-11: a row whose id is `started` runs, also when its reply is filed already: the end is not sent until the turn is done
+        runningRow >= 0 -> {
+            val row = turns[runningRow]
+            turns[runningRow] = row.copy(status = TypedChatTurn.Status.Sending, turnId = turnId, reply = row.reply.ifEmpty { inflight?.assistant.orEmpty() })
+        }
+        // BL-11: admitted and started, its row not filed yet: the turn is the admission's, by its text
+        started != null -> turns += TypedChatTurn(
+            prompt = started.text?.takeIf { it.isNotBlank() }?.let(::promptOf) ?: "",
+            reply = inflight?.assistant.orEmpty(),
+            status = TypedChatTurn.Status.Sending,
+            turnId = turnId,
+            sentAs = started.inputId,
+        )
+        // BL-11: a turn runs that no admission names: of unknown prompt, as a chat that runs with no `inflight` was shown
+        ids?.pending != null -> turns += TypedChatTurn(prompt = "", reply = inflight?.assistant.orEmpty(), status = TypedChatTurn.Status.Sending, turnId = turnId)
         // the running turn's own row, filed as the turn started; a finished turn that happens to ask the same thing
         // again is not it. Its text so far is the server's word where it gives one (the older wire), else the
         // commentary the rows hold
-        prompt != null && last != null && last.prompt == prompt && !endsInReply(resumed.messages, calling) -> {
-            turns.removeAt(turns.lastIndex)
-            last.copy(
+        inflight?.let { promptOf(it.user) }?.let { prompt -> last != null && last.prompt == prompt && !endsInReply(resumed.messages, calling) } == true -> {
+            val row = turns.removeAt(turns.lastIndex)
+            turns += row.copy(
                 status = TypedChatTurn.Status.Sending,
-                reply = inflight?.assistant?.takeIf { it.isNotEmpty() } ?: last.reply,
+                reply = inflight?.assistant?.takeIf { it.isNotEmpty() } ?: row.reply,
                 turnId = turnId,
             )
         }
         // a turn with no row yet; one of unknown prompt, or a notice turn with no turn before it, has no prompt bubble
-        else -> TypedChatTurn(prompt = if (notice) "" else prompt.orEmpty(), reply = inflight?.assistant.orEmpty(), status = TypedChatTurn.Status.Sending, turnId = turnId)
+        else -> turns += TypedChatTurn(prompt = if (notice) "" else inflight?.let { promptOf(it.user) }.orEmpty(), reply = inflight?.assistant.orEmpty(), status = TypedChatTurn.Status.Sending, turnId = turnId)
+    }
+    if (ids?.pending != null) {
+        // BL-11: every admission in the queue waits behind the running turn: in its row when the server filed one, else as a turn of its own
+        ids.queued.forEach { admission ->
+            val id = admission.inputId ?: return@forEach
+            val row = rowOf(id)
+            if (row >= 0) {
+                turns[row] = turns[row].copy(status = TypedChatTurn.Status.Sending, turnId = null)
+            } else {
+                turns += TypedChatTurn(prompt = admission.text?.takeIf { it.isNotBlank() }?.let(::promptOf) ?: "", sentAs = id)
+            }
+        }
+        return ResumedRows(turns, overTurnBefore)
     }
     // a prompt in the queue has not started: it waits, whatever its row says. Its row is the transcript's last when the
     // server filed it already (waiting); otherwise it is a turn of its own, whatever earlier turns asked ("yes", "go on")

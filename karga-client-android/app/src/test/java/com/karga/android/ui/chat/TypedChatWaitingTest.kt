@@ -56,6 +56,10 @@ class TypedChatWaitingTest {
             detached += path
             return true
         }
+
+        /** What the outbox holds for the chat on screen, when the test says so. */
+        var held: List<HeldMessage> = emptyList()
+        override suspend fun held(): List<HeldMessage> = held
     }
 
     private fun kotlinx.coroutines.test.TestScope.controller(port: Port) =
@@ -222,8 +226,10 @@ class TypedChatWaitingTest {
     fun `what waited in a chat comes back to the line, and goes when nothing runs`() = runTest {
         val port = Port()
         val controller = TypedChatController(port, backgroundScope, previewDispatcher = Dispatchers.Unconfined)
+        // as a chat comes on screen and reads its outbox
+        port.held = listOf(HeldMessage(WaitingMessage("second", id = "a"), sent = false), HeldMessage(WaitingMessage("third", id = "b"), sent = false))
 
-        controller.restore(listOf(WaitingMessage("second"), WaitingMessage("third")))
+        controller.switchBot(null, "")
         runCurrent()
 
         assertEquals("the first goes now", listOf("second"), port.sent)
@@ -234,10 +240,12 @@ class TypedChatWaitingTest {
     fun `a message that waited with a picture comes back to the composer, the picture marked`() = runTest {
         val port = Port()
         val controller = TypedChatController(port, backgroundScope, previewDispatcher = Dispatchers.Unconfined)
-        val kept = listOf(WaitingMessage("see this", staged = listOf(StagedAttachment(7, KargaAttachment("shot.png", "1 KB", KargaAttachKind.Image, KargaAttachState.Ready), ref = null))))
-        val marked = WaitingKeep.decode(WaitingKeep.encode(kept)).single()
+        val kept = WaitingMessage("see this", staged = listOf(StagedAttachment(7, KargaAttachment("shot.png", "1 KB", KargaAttachKind.Image, KargaAttachState.Ready), ref = null)))
+        val marked = keptThroughOutbox(kept)
+        // as a chat comes on screen and reads its outbox
+        port.held = listOf(HeldMessage(marked, sent = false), HeldMessage(WaitingMessage("and this", id = "x"), sent = false))
 
-        controller.restore(listOf(marked, WaitingMessage("and this")))
+        controller.switchBot(null, "")
         runCurrent()
 
         assertEquals(listOf("and this"), port.sent)

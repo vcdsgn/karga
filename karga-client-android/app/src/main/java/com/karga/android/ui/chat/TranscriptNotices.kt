@@ -117,12 +117,14 @@ private val TEXT_PARTS = setOf("text", "input_text", "output_text")
 
 internal fun transcriptTurns(
     messages: List<TranscriptMessage>,
+    /** BL-11: per row, the ids the prompt was sent under, as the answer's `display_metadata` says; null on a wire without them. */
+    sentAs: List<List<String>>? = null,
     pictures: (rowId: Long?, refs: List<PictureRef>) -> List<KargaAttachment> = { _, _ -> emptyList() },
 ): List<TypedChatTurn> {
     val turns = mutableListOf<TypedChatTurn>()
     val early = mutableListOf<String>()
-    for (message in messages) {
-        val text = rowText(message)?.takeIf { it.isNotBlank() } ?: continue
+    messages.forEachIndexed { index, message ->
+        val text = rowText(message)?.takeIf { it.isNotBlank() } ?: return@forEachIndexed
         when (message.role) {
             "user" -> {
                 val notice = noticeText(text, message.displayKind)
@@ -131,6 +133,7 @@ internal fun transcriptTurns(
                     turns += TypedChatTurn(
                         prompt = row.text, status = TypedChatTurn.Status.Complete, notices = early.toList(),
                         attachments = if (row.pictures.isEmpty()) emptyList() else pictures(message.rowId, row.pictures),
+                        sentAs = sentAs?.getOrNull(index)?.firstOrNull(),
                     )
                     early.clear()
                 } else {
@@ -139,7 +142,7 @@ internal fun transcriptTurns(
                 }
             }
             "assistant" -> {
-                val last = turns.lastOrNull() ?: continue
+                val last = turns.lastOrNull() ?: return@forEachIndexed
                 turns[turns.lastIndex] = if (message.displayKind == "failed_turn") {
                     // Hermes' boundary row: the turn ended without a reply; its reason rides display_metadata
                     last.copy(status = TypedChatTurn.Status.Failed, failure = failedTurnReason(message) ?: text)

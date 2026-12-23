@@ -220,7 +220,7 @@ class TypedChatForeignTurnTest {
     }
 
     @Test
-    fun `a resync that says nothing runs keeps a queued prompt the server still holds and ends one it lost`() = runTest {
+    fun `a resync that says nothing runs keeps a queued prompt the server still holds, and one it does not hold is the port's still`() = runTest {
         val controller = open()
         resyncs.emit(ChatResync(listOf(done("Hi", "Hello")), running = false, askedAt = System.nanoTime()))
         runCurrent()
@@ -228,6 +228,7 @@ class TypedChatForeignTurnTest {
         controller.send()
         runCurrent()
         val asked = System.nanoTime()
+        val submission = controller.state.value.turns.last().submission
 
         resyncs.emit(ChatResync(listOf(done("Hi", "Hello"), TypedChatTurn("Phone prompt", "", TypedChatTurn.Status.Sending)), running = false, askedAt = asked, queuedPrompt = "Phone prompt"))
         runCurrent()
@@ -235,8 +236,11 @@ class TypedChatForeignTurnTest {
 
         resyncs.emit(ChatResync(listOf(done("Hi", "Hello")), running = false, askedAt = asked))
         runCurrent()
-        assertEquals("Hermes lost it: interrupted, the text kept for Retry", TypedChatTurn.Status.Interrupted, controller.state.value.turns.last().status)
+        // BL-11: nothing of an answer came, so the message is the port's still: it goes again under its id (the port's
+        // tests), and rows that do not hold it do not end it
+        assertEquals("the port's still, sent again under its id", TypedChatTurn.Status.Sending, controller.state.value.turns.last().status)
         assertEquals("Phone prompt", controller.state.value.turns.last().prompt)
+        assertEquals(submission, controller.state.value.turns.last().submission)
     }
 
     @Test

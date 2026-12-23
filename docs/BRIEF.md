@@ -136,7 +136,7 @@ The guided local install of karga-whisper is committed scope (K51). It is always
 - **Notifications:** the remaining wizard and phone questions of 2026-11-24 (17 of 23 still open).
 - **Deployment:** scope of an optional runtime installer.
 - **Server:** how the inline action that authorizes a sample test is presented.
-- **Chat contract:** `session.create` idempotency replay. The duplicate-send risk has an answer since Hermes 1.0: `prompt.submit` takes a `submission_id` (BL-11, not built).
+- **Chat contract:** `session.create` idempotency replay. The duplicate-send risk has an answer since Hermes 1.0: `prompt.submit` takes a `submission_id`, and the app sends each message under one (DESIGN.md §6, Sends).
 - **Android:** chat full-text search capability; memory review via `/memory`; multiple servers in v1.
 - **Bots (karga-dev #9):** V decided D1 (every profile on the machine is listed), D3 (the bot's name on an unlocked phone, never content; the lock screen stays generic) and D6 (the bots of the server the app is on) on 2026-12-10, and chose the rail at the drawer's edge for Android, on every server, with one bot or several. V confirmed D2 ("Bot"), D4 (the mute switch in the bot's menu and in Settings › Bots) and D5 (the active bot, read state, pins, hidden bots and mutes belong to the device) the same day. V approved the frames F37–F43 and the assumptions A1–A12 (DESIGN.md §3) on 2026-12-10: they are the Android specification of the bots flows, not built yet. The macOS flows are not drawn yet.
 - **Design backlog:** a bot avatar creator, so a bot can have a picture of its own (V, 2026-12-10). Until then a bot shows its initial.
@@ -155,7 +155,7 @@ Written 2026-12-22 from a read of the whole repository at `a2ff4516`, the open i
 | Lane | Files | Order |
 | --- | --- | --- |
 | Server push | `C/observer.rs` | BL-05 |
-| Chat core | `A/ui/karga/chat/GatewayChatPort.kt`, `A/ui/chat/TypedChat.kt` | BL-11, BL-12, BL-54, BL-56, BL-40, BL-31, BL-32 |
+| Chat core | `A/ui/karga/chat/GatewayChatPort.kt`, `A/ui/chat/TypedChat.kt` | BL-12, BL-54, BL-57, BL-56, BL-40, BL-31, BL-32 |
 | Notices | `A/notify/`, `A/ClientRuntime.kt`, `A/MainActivity.kt` | BL-14, BL-15, BL-35, BL-33 |
 | Screens | `A/ui/chat/KargaChatScreen.kt`, `KargaChatStage.kt`, `KargaChatsHost.kt` | BL-20 to BL-27, then BL-36, BL-37, BL-46 |
 | Mac | `karga-client-macos/` | BL-50, BL-51, BL-52 |
@@ -172,24 +172,8 @@ The wake watcher rings at once, and once per prompt, for the events and the requ
 
 **Done.** On a device in Instant mode, with the app closed: a command that needs approval brings a notice, and the tap opens the card (BL-14).
 
-#### BL-11 A message is sent once, whatever the connection does
-Lane: chat core · Size L · Priority 1 · Answers an open question of §5 · *Read* · The server half is built
-
-**Why.** A send whose answer is lost ends as "Reply interrupted" and leaves the user to guess whether the bot has it. Offline, a new chat cannot send at all, and a parked send dies with its client (`Outbox` is in memory; `GatewayClient.stop` fails it). Hermes 1.0 takes a `submission_id` on `prompt.submit` and answers a repeat with the same admission, so a retry is safe.
-
-**Change**
-1. App: each message gets a submission id when Send is tapped and keeps it through every retry. karga-core passes it on, removes it on the legacy dialect, and says in `admission` what Hermes calls the admission a repeat is answered with (DESIGN.md, Sends).
-2. An outbox on disk per chat: id, text, attachment references, state (waiting, sent, confirmed, failed). The waiting messages of Flow 44 move into it, in place of the preferences.
-3. On a reconnect, send the unconfirmed ones again in order under their own ids. Confirmed is an admission, a `user_row_id` or the row in the transcript.
-4. Offline, the message is a waiting bubble (F44's look) with a line that says it goes when the connection is back. New copy: V approves it.
-5. `/health` says `submission_ids: true` when karga-core knows them; with an older one the app falls back to today's behaviour.
-
-**Tests.** The answer lost after the admission: one row on the server. The process killed with one message waiting: it goes after the restart, once. Two messages keep their order.
-
-**Done.** On a device: flight mode, send two messages, kill the app, connect: both arrive once, in order.
-
 #### BL-12 A picture belongs to its message
-Lane: chat core · Size M · Priority 1 · Closes #21 (points 3 and 4) · Needs BL-11 · *Read*; the failures are *Reported*
+Lane: chat core · Size M · Priority 1 · Closes #21 (points 3 and 4) · *Read*; the failures are *Reported*
 
 **Why.** The phone stages a picture on the server's session and hopes that the next prompt takes it. After a change of socket the session behind the same id has lost it, or gets it three times, and a picture on an idle chat cannot be taken off. `prompt.submit` on Hermes 1.0 takes `attachments: [{path, mime}]` (at most 10), and naming them clears whatever was staged (`H/gateway/session_ingress_media.py`, `admit_attachments`).
 
@@ -500,7 +484,7 @@ Lane: any · Size L · Priority 1 · New
 #### BL-43 A red check means a defect
 Lane: any · Size M · Priority 2 · *Measured*: of the last 35 runs 6 failed and 2 were cancelled
 
-**Why.** At least three of the six failures were in the Mac job. A check that fails by chance is ignored when it is right.
+**Why.** At least three of the six failures were in the Mac job. On Android, `DemoChatTest` failed once in seven full runs with "Dispatchers.Main is used concurrently with setting it": a coroutine of an earlier test is still alive when the next one sets the dispatcher. A check that fails by chance is ignored when it is right.
 
 **Change.** Go through the six logs, name each cause, and fix the timing in the test or the code under it; no retries that hide it. Keep the failing tests' names in the job summary for the Mac and Rust too, as Android does.
 
@@ -558,11 +542,11 @@ Lane: any · Size S · Priority 2 · K67 · *Proven*
 #### BL-54 Two reads of one chat keep their order
 Lane: chat core · Size S · Priority 2 · New · *Read*
 
-**Why.** Everything in `GatewayChatPort` runs on one thread, but two of its reads can be under way at once. (1) `refreshRows`, after another device's turn, and `beginTurn`'s ask for the turn that follows: whichever answers last puts its rows on screen, so older rows can replace newer text. (2) `settleOnReturn` and `reattach` call `endTurn()` after their answer, which clears `runningTurnId` of a turn whose `beginTurn` is still asking: its rows then name the turn `joined`, and `TurnStarted` appends a second, empty one. Both windows are short, and neither was seen on a device.
+**Why.** Everything in `GatewayChatPort` runs on one thread, but two of its reads can be under way at once. Since a turn is matched by its `submission_id` (DESIGN.md §6, Sends), an older answer no longer doubles a turn, shortens a reply or undoes an end on Hermes 1.0. What is left: (1) `positionStream` takes its place from whichever answer came last, so an older one can make the next piece look like a hole, and it is dropped until the turn ends; (2) the cards of an older answer (`waitingCards`) can take down one that is open; (3) `nameRunning` takes the answer's `started` id even while the router follows another turn; (4) on the older wire, without ids, both faults of before remain.
 
-**Change.** A read says at its start which one it is; an answer that is not of the latest read changes nothing. `endTurn()` ends the turn the answer was asked about, not one that began meanwhile.
+**Change.** A read says at its start which one it is; an answer that is not of the latest read moves neither the stream nor the cards, nor names the turn. `endTurn()` ends the turn the answer was asked about.
 
-**Tests.** With the scripted transport, both pairs answered in reverse order: one turn, with the newer text.
+**Tests.** In `GatewayChatOrderTest`, two reads answered in reverse order around a piece and around a question; one pair on the older wire.
 
 **Done.** The tests pass.
 
@@ -576,6 +560,17 @@ Lane: chat core · Size S · Priority 2 · New · Seen on a device
 **Tests.** `GatewayClientTest`: a reconnect with ten old watermarks asks for the chats in use only, and a truncated one is asked once.
 
 **Done.** On a device, a reconnect asks for no more than three chats.
+
+#### BL-57 A turn the phone lost sight of comes back whole
+Lane: chat core · Size S · Priority 3 · New · *Read*
+
+**Why.** After a lost connection whose replay was cut, the phone's own running turn keeps the tool rows it had: those that ran meanwhile are in the server's rows and are not shown (`merged` in `ScreenRows.kt` keeps the screen's list). The rebuild of an own turn at a join (`joinOpenChat`) is reached by no test. A whole replay after an earlier read of the rows could append text that is on screen, since a piece of an own turn is appended and not placed.
+
+**Change.** Take the tools of the running turn from the rows by their call id, adding what the screen lacks; place the pieces of an own turn as those of any other.
+
+**Tests.** In `GatewayChatOrderTest`: a tool that runs while the socket is down, with a cut replay and with a whole one; a stopped message and a command on screen in the drawn orders.
+
+**Done.** The tests pass, and `question-offline` with a second tool shows every row once.
 
 #### BL-55 Comments and tests say what the code does, not who asked for it
 Lane: any · Size S · Priority 3 · Hard rule 10 · *Read*

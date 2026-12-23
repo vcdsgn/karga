@@ -215,6 +215,8 @@ internal fun KargaChatScreen(
     onAttachmentRemove: (Int) -> Unit = {},
     /** karga-dev #24, #21 (F44.06): Edit on a waiting message puts it back in the composer, its pictures to the strip. */
     onEditQueued: (Int) -> Unit = {},
+    /** BL-11 (F44, W8): Edit on the message that waits for the connection puts it back in the composer; nothing goes out for it then. */
+    onEditUnsent: () -> Unit = {},
     /** The connection as the chat shows it (todo #134): a notice above the composer while it is not online. */
     connection: ConnectionNote = ConnectionNote.Online,
     /** The context banner text when the chat is near its limit (F21, DG6 section 28); null hides it. */
@@ -317,19 +319,29 @@ internal fun KargaChatScreen(
                     if (localNotice != null || state.composerNote != null) {
                         item(key = "local-notice") { KargaUnderLastTurn(localNotice, localNoticeDetail, state.composerNote, Modifier.fillMaxWidth()) }
                     }
-                    // karga-dev #24, #21: messages typed while a reply ran wait here, newest at the bottom, and go as the next turn
+                    // karga-dev #24, #21: messages typed while a reply ran wait here, newest at the bottom, and go as the next turn.
+                    // BL-11: behind a message that waits for the connection they say that, not "Queued"
                     state.waiting.asReversed().forEachIndexed { position, message ->
                         val index = state.waiting.lastIndex - position
                         item(key = "waiting-${state.turns.size}-$index") {
                             Column(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
                                 // what was staged with it sits on the user's side, above the text, as for a sent message (F19.05)
                                 message.staged.filter { it.attachment.state == KargaAttachState.Ready }.forEach { KargaSentAttachment(it.attachment) }
-                                KargaUserMessage(message.text, waits = true, onEdit = { onEditQueued(index) })
+                                KargaUserMessage(message.text, waits = true, line = if (state.unsent) KargaChatCopy.NOT_SENT_LINE else KargaChatCopy.QUEUED_LINE, onEdit = { onEditQueued(index) })
                             }
                         }
                     }
                     itemsIndexed(state.turns.asReversed()) { position, turn ->
                         val index = state.turns.lastIndex - position
+                        // BL-11 (F44, W8): the message that waits for the connection is the waiting bubble, with its own line and
+                        // Edit: no Thinking under it, no working line, nothing else of a turn
+                        if (index == state.turns.lastIndex && turn.unsent) {
+                            Column(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                                turn.attachments.forEach { KargaSentAttachment(it) }
+                                if (turn.prompt.isNotBlank()) KargaUserMessage(turn.prompt, waits = true, line = KargaChatCopy.NOT_SENT_LINE, onEdit = onEditUnsent)
+                            }
+                            return@itemsIndexed
+                        }
                         Column(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
                             // F19.05: the files sent with this message sit on the user's side, above the text
                             turn.attachments.forEach { KargaSentAttachment(it) }
@@ -581,7 +593,8 @@ internal fun KargaChatScreen(
                             attachSheet = true
                             onAttach()
                         },
-                        busy = state.busy,
+                        // BL-11: nothing runs that Stop could stop while the message waits for the connection
+                        busy = state.busy && !state.unsent,
                         onStop = onStop,
                         onLineCount = { draftLines = it },
                     )

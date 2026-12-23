@@ -82,6 +82,11 @@ internal object KargaChatCopy {
     const val EDIT_QUEUED = "Edit"
     /** TalkBack's name for that button. */
     const val EDIT_QUEUED_MESSAGE = "Edit queued message"
+    /**
+     * BL-11 (F44, W8): under the message that waits for the connection, and under every waiting message behind it, in
+     * place of [QUEUED_LINE]. A draft, till the frame's copy comes.
+     */
+    const val NOT_SENT_LINE = "Not sent yet · goes when you're connected"
     /** karga-dev #24 (Flow 44, W2): the busy composer's hint. Only a queued message can be typed during a reply. */
     const val QUEUE_A_MESSAGE = "Queue a message"
     /** karga-dev #21: above the composer, when a file is still going up as Send is pressed. */
@@ -466,8 +471,9 @@ fun KargaComposer(
  * A user turn: right-aligned bubble, at most 300 dp wide (Figma `Message / User`). A dictated turn
  * shows its [provenance] under the bubble, e.g. "Dictated · refined", so cleanup is never invisible.
  * A message that [waits] for its turn (karga-dev #24, #21; Flow 44, W1) is drawn at 45 % of its fill, with one line
- * under it, flush right as the bubble is: the clock and "Queued · sends after this reply", then the Edit button,
- * which moves the message back to the composer ([onEdit]; where nothing can be edited, there is no button).
+ * under it, flush right as the bubble is: the clock and [line] ("Queued · sends after this reply", or BL-11's "Not sent
+ * yet" under a message that waits for the connection), then the Edit button, which moves the message back to the
+ * composer ([onEdit]; where nothing can be edited, there is no button).
  */
 @Composable
 fun KargaUserMessage(
@@ -475,6 +481,7 @@ fun KargaUserMessage(
     modifier: Modifier = Modifier,
     provenance: String? = null,
     waits: Boolean = false,
+    line: String = KargaChatCopy.QUEUED_LINE,
     onEdit: (() -> Unit)? = null,
 ) {
     Column(modifier.fillMaxWidth(), horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -498,7 +505,7 @@ fun KargaUserMessage(
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     Image(painterResource(R.drawable.karga_chat_clock), null, Modifier.size(14.dp), colorFilter = ColorFilter.tint(KargaTokenColors.iconSecondary))
-                    BasicText(KargaChatCopy.QUEUED_LINE, style = KargaTokenType.caption.copy(color = KargaTokenColors.textSecondary))
+                    BasicText(line, style = KargaTokenType.caption.copy(color = KargaTokenColors.textSecondary))
                 }
                 onEdit?.let { edit ->
                     // the target is 48 high and reaches 8 dp past the glyph on its left, and nowhere else

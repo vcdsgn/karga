@@ -168,7 +168,7 @@ class X1BParallelStartTest {
             ready(transport, this)
 
             val resume = async {
-                client.sessionResume(SessionResumeParams(sessionId = "st-1", source = "karga", deferHistory = true))
+                client.sessionResume(SessionResumeParams(sessionId = "st-1", source = "karga", deferHistory = true)).result
             }
             runCurrent()
             val frames = sentSince(transport, "session.resume")

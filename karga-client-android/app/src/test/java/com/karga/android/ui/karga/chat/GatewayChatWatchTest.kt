@@ -46,6 +46,8 @@ import com.karga.android.ui.chat.TurnApproval
 import com.karga.android.ui.chat.TurnApprovalAnswer
 import com.karga.android.ui.chat.TurnMark
 import com.karga.android.ui.chat.TurnQuestion
+import com.karga.android.ui.chat.TurnReasoning
+import com.karga.android.ui.chat.TurnReasoningCopy
 import java.io.IOException
 import kotlinx.serialization.json.jsonPrimitive
 
@@ -2624,6 +2626,39 @@ class GatewayChatWatchTest {
         assertEquals("Let me check.The backups are fine.! All right", controller.state.value.turns.last().reply)
     }
 
+    /** A reasoning piece as Hermes 1.0 stamps it live: the epoch beside the seq, the turn in the payload. */
+    private fun thinking(session: String, seq: Long, epoch: String, text: String) =
+        """{"jsonrpc":"2.0","method":"event","params":{"type":"reasoning.delta","session_id":"$session","seq":$seq,"replay_epoch":"$epoch",""" +
+            """"payload":{"text":"$text","turn_id":"t9"}}}"""
+
+    /**
+     * BL-04: a piece held while the catch-up's answer was on its way, and in that answer too, is in the rebuilt turn
+     * already: it is not routed a second time with the rest of what was held. A held reply piece was dropped by its
+     * stamp all the same, so the fault showed on what no stamp places: a reasoning piece arrived twice, and the
+     * reasoning row read doubled.
+     */
+    @Test
+    fun `a reasoning piece held meanwhile and in the catch-up's answer is shown once`() = wired(authority = true) { h ->
+        h.sessions.save(SessionStore.OwnSession(storedSessionId = "stored-1", runtimeSessionId = "rt-1"))
+        val controller = TypedChatController(h.port, backgroundScope)
+        controller.loadHistory()
+        settle()
+        answerRequest(h, 3, stamped(resumedRows(running = true, runningRows, ""","inflight":{"user":"From the Mac","assistant":"","streaming":true}"""), epoch = "p1", last = 98))
+        runCurrent()
+        // the bot thinks while the join's ask waits: held, and numbered behind the rows
+        h.transport.frame(thinking("rt-1", 99, "p1", "The backups"))
+        settle()
+        answerRequest(h, 2, stamped(deferred(running = true, inflightUser = "From the Mac"), epoch = "p1", last = 99))
+        runCurrent()
+        // the ring's answer holds the turn's events and that piece too
+        val events = turnEvents(upTo = 98).dropLast(1) + "," + params(thinking("rt-1", 99, "p1", "The backups")) + "]"
+        h.answerLatest("session.events.since", TestFrames.eventsSinceResult("p1", latestSeq = 99, truncated = false, eventsJson = events))
+        settle()
+        val turn = controller.state.value.turns.last()
+        assertEquals("the reasoning the ring holds, once", TurnReasoning(TurnReasoningCopy.THINKING, "The backups"), turn.reasoning)
+        assertEquals("the reply from its first word, as before", "Let me check.The backups are fine", turn.reply)
+    }
+
     /** BL-04: a catch-up the server had to cut says nothing about the turn's start: the rows are shown as before, the first live piece continues from their end, and a hole is left to the rows. */
     @Test
     fun `a cut catch-up leaves the turn to the rows and the next piece`() = wired(authority = true) { h ->
@@ -2860,6 +2895,8 @@ class GatewayChatWatchTest {
             settle()
             joined = controller.state.value.turns.last()
         }
-        assertEquals("the same turn as followed live, tool and mark in place", live?.copy(turnId = null), joined?.copy(turnId = null))
+        // BL-11: the turn followed live is the phone's own message, with its identity, the text that went out and the mark
+        // of a turn made here; the one joined came from the rows. Only those differ
+        assertEquals("the same turn as followed live, tool and mark in place", live?.copy(turnId = null, submission = null, wire = null, sentAs = null, madeHere = false), joined?.copy(turnId = null))
     }
 }
