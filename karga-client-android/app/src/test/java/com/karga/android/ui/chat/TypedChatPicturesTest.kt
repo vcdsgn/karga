@@ -10,6 +10,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
@@ -48,6 +49,15 @@ class TypedChatPicturesTest {
         /** A failure the turn ends with once [finish] is completed. */
         var fail: String? = null
 
+        /** The server would not take a picture as the send put it up (BL-12): the send on watch when [refuse] is completed ends so, before its answer, and [refusedName] is said once. */
+        val refuse = CompletableDeferred<Unit>()
+        var refusedName: String? = "shot.png"
+
+        /** What the port answers a picture or a file put up before its message: the server's place for a picture, a reference for a file, unless the test says otherwise. */
+        var answer: (name: String, mime: String) -> AttachOutcome = { name, mime ->
+            if (mime.startsWith("image/")) AttachOutcome.Up(null, path = "/home/user/cache/images/$name", mime = mime) else AttachOutcome.Up("[file:$name]")
+        }
+
         /** Whether that failure says the message's pictures are gone (BL-12, `TypedChatUpdate.Failed`). */
         var picturesGone = false
 
@@ -59,7 +69,14 @@ class TypedChatPicturesTest {
 
         private fun running(): Flow<TypedChatUpdate> = flow {
             if (unsent) emit(TypedChatUpdate.Unsent) else if (admit) emit(TypedChatUpdate.Admitted("id-1"))
-            finish.await()
+            val refused = select {
+                refuse.onAwait { refusedName.also { refusedName = null } }
+                finish.onAwait { null }
+            }
+            if (refused != null) {
+                emit(TypedChatUpdate.PicturesRefused(refused))
+                return@flow
+            }
             fail?.let { emit(TypedChatUpdate.Failed(it, picturesGone)); return@flow }
             emit(TypedChatUpdate.Complete)
         }
@@ -74,9 +91,9 @@ class TypedChatPicturesTest {
             return running()
         }
 
-        override suspend fun attach(name: String, mime: String, bytes: ByteArray): AttachedRef {
+        override suspend fun attach(name: String, mime: String, bytes: ByteArray): AttachOutcome {
             attached += name
-            return if (mime.startsWith("image/")) AttachedRef(null, path = "/home/user/cache/images/$name", mime = mime) else AttachedRef("[file:$name]")
+            return answer(name, mime)
         }
 
         override suspend fun detach(path: String): Boolean {
@@ -147,7 +164,7 @@ class TypedChatPicturesTest {
     }
 
     @Test
-    fun `on the wire of ids a picture that waited keeps its bytes once it is up, and goes up once`() = runTest {
+    fun `on the wire of ids a picture that waited goes to the port inside its own message's send, with its bytes`() = runTest {
         val port = Port()
         val controller = controller(port, running = true)
         picture(controller)
@@ -158,10 +175,13 @@ class TypedChatPicturesTest {
 
         port.finish.complete(Unit)
         runCurrent()
-        assertEquals("put up right before its own message, once", listOf("shot.png"), port.attached)
+        assertEquals("nothing goes up before its turn: the port puts it up right before the submit that names it", emptyList<String>(), port.attached)
         val staged = port.handed.last().single()
-        assertEquals("/home/user/cache/images/shot.png", staged.path)
-        assertNotNull(staged.held)
+        assertEquals("shot.png", staged.attachment.name)
+        assertEquals(KargaAttachState.Ready, staged.attachment.state)
+        assertNull("not up when the port gets it", staged.path)
+        assertNotNull("with its bytes", staged.held)
+        assertEquals(listOf("look at the server", "see this"), port.sent.map { it.first })
         controller.newChat()
     }
 
@@ -417,6 +437,109 @@ class TypedChatPicturesTest {
         picture(controller)
         assertNull("as before: the server holds the picture, the phone keeps nothing", controller.state.value.staged.single().held)
         assertEquals("/home/user/cache/images/shot.png", controller.state.value.staged.single().path)
+        controller.newChat()
+    }
+
+    @Test
+    fun `a picture whose upload is lost with the connection stays Ready with its bytes, and one the server refuses is the failed tile`() = runTest {
+        val port = Port().apply { answer = { _, _ -> AttachOutcome.Lost } }
+        val controller = controller(port)
+        picture(controller)
+        val tile = controller.state.value.staged.single()
+        assertEquals("not red, and not up: the picture is the phone's still, and goes up inside its message", KargaAttachState.Ready, tile.attachment.state)
+        assertNotNull("with its bytes", tile.held)
+        assertNull("nothing is up", tile.path)
+        assertNull("and no line is shown", controller.state.value.composerNote)
+
+        port.answer = { _, _ -> AttachOutcome.Refused }
+        picture(controller, "big.png")
+        val refused = controller.state.value.staged.last()
+        assertEquals("big.png", refused.attachment.name)
+        assertEquals(KargaAttachState.Failed(ATTACH_FAILED_REASON), refused.attachment.state)
+        assertNull("its bytes are not kept for another try by themselves: the server said no", refused.held)
+        controller.newChat()
+    }
+
+    @Test
+    fun `a file whose upload is lost with the connection is the failed tile, as one the server refuses`() = runTest {
+        val port = Port().apply { answer = { _, _ -> AttachOutcome.Lost } }
+        val controller = controller(port)
+        file(controller)
+        val tile = controller.state.value.staged.single()
+        assertEquals("nothing is kept for a file: the reference its prompt carries comes of the upload, so it cannot travel with its message", KargaAttachState.Failed(ATTACH_FAILED_REASON), tile.attachment.state)
+        assertNull(tile.ref)
+        controller.newChat()
+    }
+
+    @Test
+    fun `Send with a tile that failed never sends the text without it, and the cross is how a person sends without it`() = runTest {
+        val port = Port().apply { answer = { _, _ -> AttachOutcome.Refused } }
+        val controller = controller(port)
+        picture(controller)
+        controller.edit("see this")
+        controller.send()
+        runCurrent()
+
+        assertEquals("nothing goes out", emptyList<Pair<String, String>>(), port.sent)
+        assertEquals("the message stays in the composer", "see this", controller.state.value.draft)
+        assertEquals("shot.png", controller.state.value.staged.single().attachment.name)
+        assertEquals("with the line that says why", KargaChatCopy.ATTACH_FAILED_NOTE, controller.state.value.composerNote)
+
+        controller.removeAttachment(controller.state.value.staged.single().id)
+        controller.send()
+        runCurrent()
+        assertEquals("the cross is how a person sends without it", listOf("see this"), port.sent.map { it.first })
+        assertEquals(emptyList<StagedAttachment>(), controller.state.value.staged)
+        controller.newChat()
+    }
+
+    @Test
+    fun `a picture that failed with its bytes still on the phone is tried again with the send`() = runTest {
+        val port = Port()
+        // as a run before left it in the outbox: the tile marked, its file kept all the same
+        val marked = StagedAttachment(7, KargaAttachment("shot.png", "1 KB", KargaAttachKind.Image, KargaAttachState.Failed(KargaChatCopy.ATTACH_AGAIN)), ref = null, held = HeldAttachment("image/png", byteArrayOf(1, 2)))
+        port.outbox = listOf(HeldMessage(WaitingMessage("see this", staged = listOf(marked), id = "s1", wire = "see this"), sent = false))
+        val controller = controller(port)
+        controller.switchBot(null, "")
+        runCurrent()
+        assertEquals("it comes back to the composer, as a marked picture does", "see this", controller.state.value.draft)
+
+        controller.send()
+        runCurrent()
+        val staged = port.handed.single().single()
+        assertEquals("Ready again, and with its bytes for the port to put up", KargaAttachState.Ready, staged.attachment.state)
+        assertNotNull(staged.held)
+        assertEquals(listOf("shot.png"), controller.state.value.turns.last().attachments.map { it.name })
+        assertEquals(emptyList<StagedAttachment>(), controller.state.value.staged)
+        controller.newChat()
+    }
+
+    @Test
+    fun `a picture the port refuses inside the send gives the message back to the composer, and the line goes on`() = runTest {
+        val port = Port().apply { unsent = true }
+        val controller = controller(port)
+        picture(controller)
+        controller.edit("see this")
+        controller.send()
+        runCurrent()
+        assertEquals(1, controller.state.value.turns.size)
+        // the next message is typed while this one waits, and waits behind it
+        controller.edit("and then")
+        controller.send()
+        runCurrent()
+        assertEquals(listOf("and then"), controller.state.value.waiting.map { it.text })
+
+        port.refuse.complete(Unit)
+        runCurrent()
+
+        assertEquals("its turn does not stay", listOf("and then"), controller.state.value.turns.map { it.prompt })
+        assertEquals("its text before what is typed now, as a waiting message taken back gives its", "see this", controller.state.value.draft)
+        val tile = controller.state.value.staged.single()
+        assertEquals("shot.png", tile.attachment.name)
+        assertEquals(KargaAttachState.Failed(ATTACH_FAILED_REASON), tile.attachment.state)
+        assertNull("nothing goes up for it again by itself", tile.held)
+        assertEquals(KargaChatCopy.ATTACH_FAILED_NOTE, controller.state.value.composerNote)
+        assertEquals("handed to the port once, refused there, and the message behind it not held up", listOf("see this", "and then"), port.sent.map { it.first })
         controller.newChat()
     }
 }

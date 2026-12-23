@@ -41,6 +41,24 @@ class TypedChatWaitingTest {
 
         override fun repeatsUnderId(): Boolean? = ids
 
+        /** What the port was handed with each message as it went (BL-12): its pictures with their bytes, to put up inside the send. */
+        val handed = mutableListOf<List<StagedAttachment>>()
+
+        /** The server would not take the message's picture as the send put it up: that send ends so, and nothing goes out. */
+        var refuses = false
+
+        override fun send(text: String, pictures: List<SentPicture>, id: String, staged: List<StagedAttachment>): Flow<TypedChatUpdate> = flow {
+            sent += text
+            handed += staged
+            if (refuses) {
+                emit(TypedChatUpdate.PicturesRefused(staged.first { it.held != null }.attachment.name))
+                return@flow
+            }
+            emit(TypedChatUpdate.Delta("Working"))
+            finish.await()
+            emit(TypedChatUpdate.Complete)
+        }
+
         private fun running(text: String, pictures: Int): Flow<TypedChatUpdate> = flow {
             sent += text
             emit(TypedChatUpdate.Delta("Working"))
@@ -52,9 +70,9 @@ class TypedChatWaitingTest {
 
         override fun send(text: String, pictures: List<SentPicture>): Flow<TypedChatUpdate> = running(text, pictures.size)
 
-        override suspend fun attach(name: String, mime: String, bytes: ByteArray): AttachedRef? {
+        override suspend fun attach(name: String, mime: String, bytes: ByteArray): AttachOutcome {
             attached += name
-            return if (attachFails) null else AttachedRef(null, path = "/home/user/karga/$name", mime = mime)
+            return if (attachFails) AttachOutcome.Refused else AttachOutcome.Up(null, path = "/home/user/karga/$name", mime = mime)
         }
 
         override suspend fun detach(path: String): Boolean {
@@ -141,7 +159,8 @@ class TypedChatWaitingTest {
         port.finish.complete(Unit)
         runCurrent()
 
-        assertEquals("attached right before its own message, and only then", listOf("shot.png"), port.attached)
+        assertEquals("nothing goes up before its turn: the port is handed the picture inside the send, with its bytes", emptyList<String>(), port.attached)
+        assertNotNull(port.handed.last().single().held)
         assertEquals(listOf("look at the server", "see the top bar"), port.sent)
         assertEquals("it is the sent message's own tile, as for any picture sent with a message", listOf("shot.png"), controller.state.value.turns.last().attachments.map { it.name })
         assertEquals(emptyList<WaitingMessage>(), controller.state.value.waiting)
@@ -208,7 +227,7 @@ class TypedChatWaitingTest {
     }
 
     @Test
-    fun `a picture that cannot be attached as its message goes brings the message back`() = runTest {
+    fun `a picture the server will not take as its message goes brings the message back`() = runTest {
         val port = Port()
         val controller = controller(port)
         controller.addAttachment("shot.png", "1 KB", KargaAttachKind.Image, "image/png", ByteArray(8))
@@ -216,12 +235,14 @@ class TypedChatWaitingTest {
         controller.edit("see this")
         controller.send()
         runCurrent()
-        port.attachFails = true
+        // BL-12: the picture goes up inside its message's send, and the server says no there
+        port.refuses = true
 
         port.finish.complete(Unit)
         runCurrent()
 
-        assertEquals("the message was not sent without its picture", listOf("look at the server"), port.sent)
+        assertEquals("the message was not sent without its picture", listOf("look at the server", "see this"), port.sent)
+        assertEquals("its turn does not stay", listOf("look at the server"), controller.state.value.turns.map { it.prompt })
         assertEquals(emptyList<WaitingMessage>(), controller.state.value.waiting)
         assertEquals("see this", controller.state.value.draft)
         val tile = controller.state.value.staged.single()

@@ -45,7 +45,7 @@ import com.karga.android.ui.chat.WaitingMessage
 import com.karga.android.ui.chat.message
 import com.karga.android.ui.chat.toOutbound
 import com.karga.android.ui.chat.turnIds
-import com.karga.android.ui.chat.AttachedRef
+import com.karga.android.ui.chat.AttachOutcome
 import com.karga.android.ui.chat.ChatResync
 import com.karga.android.ui.chat.AutomationJob
 import com.karga.android.ui.chat.ConnectionNote
@@ -102,6 +102,7 @@ import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.channels.ProducerScope
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
@@ -473,246 +474,104 @@ internal class GatewayChatPort(
      * again under the same id, which Hermes answers with the same admission. [TypedChatUpdate.Unsent] says the message
      * waits for the connection, [TypedChatUpdate.Admitted] that Hermes has it. An admission that says the turn is over
      * ends the send with the rows, read once. Without an id, or on the older wire, a send is as it was: the frame is
-     * parked by the client while offline, and a lost answer ends the turn as interrupted.
+     * parked by the client while offline, and a lost answer ends the turn as interrupted. The send itself is
+     * [SendUnderId], which this flow builds, runs and cleans up after.
      */
     private fun under(text: String, pictures: List<SentPicture>, id: String?, staged: List<StagedAttachment>): Flow<TypedChatUpdate> = channelFlow {
         turnChannel = this
-        var jobs = emptyList<Job>()
-        // BL-11: the id this send is under, for when its flow ends
-        var mine = id
-        // BL-12: the message's pictures that are on the server, named by its submit; a path Hermes no longer has asks for
-        // the bytes once more ([uploadAgain]), and the list is the new one's from then on
-        var up = staged.filter { it.onServer }
-        var reuploaded = false
-        // BL-12: whether the message moved to another chat than the one its pictures went up in
-        var replaced = false
-        // BL-12: whether its pictures are gone from the server with no bytes left to put them up again, so its tiles say to attach them again
-        var picturesGone = false
+        // the send is a class of its own, in small functions: as one flow body, its loop, handlers and end were laid out
+        // again for each of its suspension points, one state machine past what ART compiles (scripts/qa-karga-dex.py)
+        val sending = SendUnderId(text, pictures, id, staged, this)
         try {
-            // BL-11: the id the frame goes out under. The message keeps it through every retry; only one that goes into
-            // a new chat, because the one it was typed in is gone, gets another
-            var submission = id
+            if (sending.run()) awaitClose { }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: IOException) {
+            throw failure
+        } catch (failure: Exception) {
+            throw IOException(failure.message ?: "The prompt failed.", failure)
+        } finally {
+            sending.done()
+        }
+    }
+
+    /**
+     * One send under its message's id ([under]): a class of its own, its state in fields and its steps in small suspend
+     * functions, living as long as the send's flow. Inner, to reach the port's state of the turn as the flow body did.
+     */
+    private inner class SendUnderId(
+        private val text: String,
+        private val pictures: List<SentPicture>,
+        private val id: String?,
+        private val staged: List<StagedAttachment>,
+        private val scope: ProducerScope<TypedChatUpdate>,
+    ) {
+        /** BL-11: the id the frame goes out under. The message keeps it through every retry; only one that goes into a new chat, because the one it was typed in is gone, gets another. */
+        private var submission = id
+
+        /** BL-11: the id this send is under, for when its flow ends. */
+        private var mine = id
+
+        /** BL-11: a submit under an id is sent again when its answer was lost, and is safe to send again for that reason. */
+        private var repeated = false
+
+        /** BL-11: a submit of this run that lost its answer: the socket can say Online for a moment after it failed. */
+        private var failed = false
+
+        /** BL-12: the message's pictures that are on the server, named by its submit; a path Hermes no longer has asks for the bytes once more ([uploadAgain]), and the list is the new one's from then on. */
+        private var up = staged.filter { it.onServer }
+
+        /** BL-12: the message's pictures whose bytes are on the phone and are not up (added with no connection, behind a reply, brought back by a restart): they go up inside this send, on every attempt, right before the submit that names them. */
+        private val held = staged.filter { it.held != null && !it.onServer }
+
+        /** BL-12: what this send put on a session of the older wire, each with its session: the next prompt there would take whatever the session holds, so it comes off first if this message's own prompt did not go out. */
+        private val queued = mutableListOf<Pair<String, String>>()
+
+        /** BL-12: whether the older wire's prompt took everything the session held, this send's pictures among them. */
+        private var submitted = false
+        private var reuploaded = false
+
+        /** BL-12: whether the message moved to another chat than the one its pictures went up in. */
+        private var replaced = false
+
+        /** BL-12: whether its pictures are gone from the server with no bytes left to put them up again, so its tiles say to attach them again. */
+        private var picturesGone = false
+
+        /** What follows the session of the attempt under way: its events, and the requests it brings. */
+        private var jobs = emptyList<Job>()
+
+        /**
+         * The send, from its first attempt to its end. True when the prompt is taken and the turn's events are still to
+         * come to the flow, which then waits for its close; false when the send ended in here.
+         */
+        suspend fun run(): Boolean {
             submissionId = id
             // BL-11: a submit under an id is sent again when its answer was lost, and is safe to send again for that reason
-            var repeated = id != null && outbox?.of(chatKey())?.any { it.id == id && it.state == OutboundMessage.State.Sent } == true
-            // BL-11: a submit of this run that lost its answer: the socket can say Online for a moment after it failed
-            var failed = false
+            repeated = id != null && outbox?.of(chatKey())?.any { it.id == id && it.state == OutboundMessage.State.Sent } == true
             lastSubmitted = text
             turnStarted = android.os.SystemClock.elapsedRealtime()
             firstEventAt = 0L
             firstTokenAt = 0L
-            /** Ends the turn as Failed, in Hermes' own words: the screen reads that, not the Stop of an interrupted reply. */
-            suspend fun endFailed(reason: String) {
-                jobs.forEach { it.cancel() }
-                turnChannel = null
-                submission?.let { dropEntry(it) }
-                send(TypedChatUpdate.Failed(reason, picturesGone))
-                close()
-            }
-            suspend fun endFailed(refused: RpcException) = endFailed(refused.refusalText())
-            /**
-             * Submits the phone's prompt on [sessionId]. Under [submission], on a session authority ([ids]), the frame
-             * goes out under that id and is never parked ([GatewayClient.submitPrompt]): its entry says Sent before it
-             * goes, and leaves when Hermes says it has the message. BL-12: there it names exactly [up], the message's own
-             * pictures, and no key when it has none (Hermes refuses an empty list); on the older wire the server hands
-             * whatever was staged to the next prompt, and pictures staged on another session are attached to this one
-             * first, as before. True when the admission says the turn is over already: the rows are read once, and this
-             * send ends with them.
-             */
-            suspend fun submit(client: GatewayClient, sessionId: String, ids: Boolean): Boolean {
-                submitting = text
-                val key = submission
-                val admitted = try {
-                    // karga-dev #21, the older wire: pictures this phone staged on another session are attached to this one before the prompt goes
-                    if (!ids) restage(client, sessionId)
-                    if (key != null) {
-                        // BL-11: the entry says the frame is about to go out, as Sent: it went out, and no answer is known yet
-                        if (outbox?.sent(key, text) != true) keep(key, text, OutboundMessage.State.Sent)
-                        if (ids) client.submitPrompt(sessionId, text, key, attachments = up.map { Gateway.Attachment(it.path!!, it.mime!!) })
-                        else Gateway.PromptAdmission(client.promptSubmit(sessionId, text), null)
-                    } else {
-                        Gateway.PromptAdmission(client.promptSubmit(sessionId, text), null)
-                    }
-                } catch (failure: Throwable) {
-                    submitting = null
-                    throw failure
-                }
-                // BL-11: what the answer says of the next start is set here, in the same step as the answer and before
-                // anything suspends (the entry's leaving, a read of the rows, the word to the screen): the turn's start
-                // comes in between, and a start that finds none of this, nor the prompt being submitted, is taken for
-                // another device's and asked about in a chat. Not for an admission that is over: its turn is long gone
-                val started = admitted.started || admitted.result.status == PromptSubmitStatus.STREAMING
-                if (!admitted.over) {
-                    // M2.0: what the server did with the prompt says whose the turn that starts next is. Only while no
-                    // start came before the answer: a start that beat the ack was decided by the rows (beginTurn), and the
-                    // flag must not stay for another device's later turn
-                    ownStartsNext = started && runningTurnId == null
-                    ownQueuedPrompt = text.takeIf { admitted.result.status == PromptSubmitStatus.QUEUED || admitted.result.status == PromptSubmitStatus.REDIRECTED }
-                    ownFollowsRunning = admitted.result.status == PromptSubmitStatus.STEERED
-                }
-                submitting = null
-                if (key != null) dropEntry(key)
-                // the prompt took every picture this phone had staged: the older wire's queue is the server's
-                if (!ids) stagedPictures.clear()
-                if (admitted.over) {
-                    // BL-11: the turn is over (it ran and ended, or was lost with a restart): the rows are the truth about it.
-                    // Hermes' word is the screen's first, so that the message is its own from here: the rows may end the turn
-                    // by its text again, and one in no row ends as interrupted, with a Retry that is a new message (the same
-                    // id would be answered unknown for good)
-                    if (ids && key != null) send(TypedChatUpdate.Admitted(key))
-                    return true
-                }
-                if (repeated && started && runningTurnId == null) {
-                    // BL-11: the turn started while this phone was away. The re-attach may have read the rows before it
-                    // did: read once more; a turn they show running is the phone's own from here
-                    when (refreshRows(scope, client)) {
-                        true -> {
-                            if (runningTurnId == null) rowsNamedRunning = true
-                            runningTurnId = runningTurnId ?: JOINED_TURN_ID
-                            // the word was for that turn, and must not stay for a start that comes after it (another device's)
-                            ownStartsNext = false
-                        }
-                        // BL-11: the rows say nothing runs: the turn ran and ended before them (its events are held behind the
-                        // re-attach, or went to a socket that is gone). As for an admission that is over, Hermes' word is
-                        // the screen's first and the rows are the truth about it: this send ends with them
-                        false -> {
-                            if (ids && key != null) send(TypedChatUpdate.Admitted(key))
-                            return true
-                        }
-                        // not read: the turn is left to its start, as a first send's is
-                        null -> Unit
-                    }
-                }
-                // BL-11: the rows said whose turn runs, by the id of its admission; where they named another, this
-                // message's is not the one they named, whatever its text
-                val namedOurs = runningSentAs == null || runningSentAs == key
-                if (repeated && started && !ownRunning && runningTurnId != null && namedOurs) {
-                    // BL-11: the turn runs already, and was shown from the rows as one not started here. It is the
-                    // phone's own: one turn on screen, and its stream goes on to this send
-                    ownRunning = true
-                    runningSentAs = key
-                    noticeRunning = false
-                    runningPrompt = lastSubmitted
-                }
-                // BL-11: the screen is told Hermes has the message, after the rows named the turn it goes on to
-                if (ids && key != null) send(TypedChatUpdate.Admitted(key))
-                // BL-12: an answer that names the row keeps the pictures with it; Hermes 1.0's names none, on a `queued`
-                // admission as on a `started` one (its `AdmissionReceipt` has no such field), so the pictures wait by
-                // the id the message went out under, and the rows that hold the message file them ([filePictures])
-                if (admitted.result.userRowId != null) keepPictures(admitted.result.userRowId, pictures)
-                else if (key != null && pictures.isNotEmpty()) {
-                    while (unfiledPictures.size >= UNFILED_PICTURES) unfiledPictures.remove(unfiledPictures.keys.first())
-                    unfiledPictures[key] = pictures
-                }
-                return false
-            }
-            /** BL-11: a turn that is over is the rows': read once, shown, and this send's flow ends with them. */
-            suspend fun endedBeforeUs(client: GatewayClient) {
-                jobs.forEach { it.cancel() }
-                endTurn()
-                if (refreshRows(scope, client) == true) {
-                    rowsNamedRunning = true
-                    runningTurnId = JOINED_TURN_ID
-                }
-                turnChannel = null
-                close()
-            }
             while (true) {
-                val live = if (id != null) {
-                    // BL-11: a socket that just dropped can say Online for a moment yet: never a spin on a submit
-                    // refused at once
-                    if (failed && onlineNow() != null) delay(REASK_MS)
-                    // BL-11: the connection is waited for as long as the turn is wanted
-                    if (onlineNow() == null) send(TypedChatUpdate.Unsent)
-                    awaitOnlineUnchecked()
-                } else {
-                    clients.value
-                } ?: throw IOException("This phone is not connected to the Karga server yet.")
+                val live = awaitConnection()
                 val ids = submission != null && live.isSessionAuthority
                 if (repeated && !ids) {
                     // BL-11: the older wire cannot tell a repeat from a new message. As before, nothing is sent again on
                     // its own: the entry leaves, and the turn is the person's to Retry, as a message of that wire
                     submission?.let { dropEntry(it) }
                     turnChannel = null
-                    close()
-                    return@channelFlow
+                    scope.close()
+                    return false
                 }
                 try {
-                    val sessionId = sessionFor(live)
-                    sessionReadyAt = android.os.SystemClock.elapsedRealtime()
-                    runningSession = sessionId
-                    jobs = subscribe(live, sessionId)
-                    val over = try {
-                        submitUntilTaken(sessionId) { submit(live, it, ids) }
-                    } catch (refused: RpcException) {
-                        // BL-12: Hermes refuses a submit that names pictures it cannot take as `invalid_params`, a path it no
-                        // longer has and an empty list alike, and says nothing that tells them apart (`admit_attachments`).
-                        // The bytes go up once more and the message goes again under its id with the new paths: a repeat
-                        // with the same bytes is the same admission, whatever the paths. Only then, and once: any other
-                        // refusal, or a second one, is the turn's end as before. A picture with no bytes left (a message
-                        // that came back from the outbox) cannot go up again, and the refusal stands
-                        if (!ids || up.isEmpty() || reuploaded || !refused.refusalIs("invalid_params")) throw refused
-                        reuploaded = true
-                        up = uploadAgain(live, sessionId, up) ?: run { picturesGone = true; throw refused }
-                        submitUntilTaken(sessionId) { submit(live, it, ids) }
-                    }
-                    if (over) {
-                        endedBeforeUs(live)
-                        return@channelFlow
-                    }
-                    break
+                    return !attempt(live, ids)
+                } catch (picture: PictureRefused) {
+                    // BL-12: the server would not take a picture as its message's send put it up: nothing goes out for the message
+                    endRefused(picture.name)
+                    return false
                 } catch (refused: RpcException) {
-                    // a server that cannot answer now, asked as often as it is asked again, and a refusal that stands:
-                    // the turn ends as Failed, in Hermes' own words
-                    if (refused.refusal() == Refusal.TryLater || refused.refusal() == Refusal.Refused) {
-                        endFailed(refused)
-                        return@channelFlow
-                    }
-                    // BL-07: the server does not hold the chat under the id the phone has, or this socket is not attached to
-                    // it. The stored chat is resumed once, and the message goes again under the runtime id the server gives
-                    // it: the same chat, so the bot knows what was said before. Before, any 4001 was read as "the session
-                    // is gone": the chat was forgotten and the message sent into a new one
-                    jobs.forEach { it.cancel() }
-                    var sessionId = try {
-                        recoverStaleSession(live)
-                    } catch (resume: RpcException) {
-                        // only a resume that says the chat itself is gone opens a new one (its record is forgotten with it,
-                        // recoverStaleSession), and the screen says so in a line; any other refusal of the resume ends the turn
-                        if (resume.refusal() != Refusal.Gone) {
-                            endFailed(resume)
-                            return@channelFlow
-                        }
-                        send(TypedChatUpdate.ComposerNote(KargaChatCopy.CHAT_GONE_NEW_CHAT))
-                        replaced = true
-                        // BL-11: a message that goes into a new chat is a new message there: it has a new id, since the
-                        // old one belongs to a chat the server no longer holds
-                        submission?.let { dropEntry(it) }
-                        submission = submission?.let { newSubmissionId() }
-                        submissionId = submission
-                        mine = submission
-                        repeated = false
-                        submission?.let { send(TypedChatUpdate.Resent(it)) }
-                        sessionFor(live)
-                    }
-                    runningSession = sessionId
-                    jobs = subscribe(live, sessionId)
-                    try {
-                        // BL-12: a new chat may be another bot's, whose staging holds nothing of the old one's pictures
-                        // (the folder is the bot's own): they go up there first, for this message
-                        if (replaced && ids && up.isNotEmpty()) {
-                            up = uploadAgain(live, sessionId, up) ?: run { picturesGone = true; throw RpcException(0, PICTURES_NOT_ATTACHED) }
-                        }
-                        val again = submitUntilTaken(sessionId) { submit(live, it, ids) }
-                        if (again) {
-                            endedBeforeUs(live)
-                            return@channelFlow
-                        }
-                    } catch (again: RpcException) {
-                        // sent again, once: whatever the server says now stands
-                        endFailed(again)
-                        return@channelFlow
-                    }
-                    break
+                    if (!recover(live, refused, ids)) return false
+                    return true
                 } catch (lost: Exception) {
                     // BL-11: under an id, a frame that could not go out or whose answer was lost goes again under the same
                     // id once the connection is back; Hermes answers it with the same admission. Without one, as before
@@ -724,30 +583,374 @@ internal class GatewayChatPort(
                     reuploaded = false
                 }
             }
-            awaitClose { }
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (failure: IOException) {
-            throw failure
-        } catch (failure: Exception) {
-            throw IOException(failure.message ?: "The prompt failed.", failure)
-        } finally {
+        }
+
+        /**
+         * BL-11: the client to send on. Under an id the connection is waited for as long as the turn is wanted, and the
+         * screen hears that the message waits for it; without one there is none to wait for, as before.
+         */
+        private suspend fun awaitConnection(): GatewayClient {
+            if (id == null) return clients.value ?: throw IOException("This phone is not connected to the Karga server yet.")
+            // BL-11: a socket that just dropped can say Online for a moment yet: never a spin on a submit refused at once
+            if (failed && onlineNow() != null) delay(REASK_MS)
+            // BL-11: the connection is waited for as long as the turn is wanted
+            if (onlineNow() == null) scope.send(TypedChatUpdate.Unsent)
+            return awaitOnlineUnchecked() ?: throw IOException("This phone is not connected to the Karga server yet.")
+        }
+
+        /**
+         * One attempt on [live], a session authority or the older wire ([ids]): the chat's session is opened and followed,
+         * the message's pictures are put up, and its prompt is submitted, until the server takes it. True when the
+         * admission says the turn is over already: the rows are read once, and this send ends with them. What the attempt
+         * cannot see to itself is thrown for [run]: a picture the server would not take, a refusal, a lost answer.
+         */
+        private suspend fun attempt(live: GatewayClient, ids: Boolean): Boolean {
+            val sessionId = openSession(live)
+            // BL-12: on the older wire, what a send before left on this session without its prompt comes off now
+            if (!ids) takeOffLeft(live, sessionId)
+            picturesFor(live, sessionId, ids, newChat = false)
+            val over = try {
+                submitUntilTaken(sessionId) { submit(live, it, ids) }
+            } catch (refused: RpcException) {
+                // BL-12: Hermes refuses a submit that names pictures it cannot take as `invalid_params`, a path it no
+                // longer has and an empty list alike, and says nothing that tells them apart (`admit_attachments`).
+                // The bytes go up once more and the message goes again under its id with the new paths: a repeat
+                // with the same bytes is the same admission, whatever the paths. Only then, and once: any other
+                // refusal, or a second one, is the turn's end as before. A picture with no bytes left (a message
+                // that came back from the outbox) cannot go up again, and the refusal stands
+                if (!ids || up.isEmpty() || reuploaded || !refused.refusalIs("invalid_params")) throw refused
+                reuploaded = true
+                up = uploadAgain(live, sessionId, up) ?: picturesGoneAs(refused)
+                submitUntilTaken(sessionId) { submit(live, it, ids) }
+            }
+            if (over) endedBeforeUs(live)
+            return over
+        }
+
+        /** Opens the chat's session on [live] and follows it: from here its events, and the requests it brings, are this send's. */
+        private suspend fun openSession(live: GatewayClient): String {
+            val sessionId = sessionFor(live)
+            sessionReadyAt = android.os.SystemClock.elapsedRealtime()
+            runningSession = sessionId
+            jobs = scope.subscribe(live, sessionId)
+            return sessionId
+        }
+
+        /**
+         * BL-12: the pictures the submit of this attempt names, [up]. Into a new chat ([newChat]), which may be another
+         * bot's and holds nothing of the old one's pictures (the folder is the bot's own), the message's pictures that
+         * were on the server go up again there, each from its bytes; the ones whose bytes are on the phone and are not up
+         * go up on every attempt, right before the submit that names them. A picture with no bytes left ends the message
+         * as one nothing can be sent for.
+         */
+        private suspend fun picturesFor(live: GatewayClient, sessionId: String, ids: Boolean, newChat: Boolean) {
+            var onServer = staged.filter { it.onServer }
+            if (newChat && ids && onServer.isNotEmpty()) onServer = uploadAgain(live, sessionId, onServer) ?: picturesGoneAs(RpcException(0, PICTURES_NOT_ATTACHED))
+            // BL-12: the pictures that are not up go up now, right before the submit that names them
+            if (held.isNotEmpty()) up = onServer + putUp(live, sessionId, held, ids, queued) else if (newChat && ids) up = onServer
+        }
+
+        /** BL-12: a picture of the message has no bytes left to go up again: nothing can go up for it, and [refused] stands, with its tiles saying to attach them again. */
+        private fun picturesGoneAs(refused: RpcException): Nothing {
+            picturesGone = true
+            throw refused
+        }
+
+        /**
+         * BL-07: [refused] says the server does not hold the chat under the id the phone has, or this socket is not attached
+         * to it. The stored chat is resumed once, and the message goes again under the runtime id the server gives it: the
+         * same chat, so the bot knows what was said before. Before, any 4001 was read as "the session is gone": the chat
+         * was forgotten and the message sent into a new one. A server that cannot answer now, asked as often as it is
+         * asked again ([submitUntilTaken]), and a refusal that stands end the turn as Failed, in Hermes' own words.
+         * False when this send ended in here, true when the message went from the session recovered to.
+         */
+        private suspend fun recover(live: GatewayClient, refused: RpcException, ids: Boolean): Boolean {
+            // a server that cannot answer now, asked as often as it is asked again, and a refusal that stands:
+            // the turn ends as Failed, in Hermes' own words
+            if (refused.refusal() == Refusal.TryLater || refused.refusal() == Refusal.Refused) {
+                endFailed(refused)
+                return false
+            }
+            jobs.forEach { it.cancel() }
+            val sessionId = try {
+                recoverStaleSession(live)
+            } catch (resume: RpcException) {
+                // only a resume that says the chat itself is gone opens a new one (its record is forgotten with it,
+                // recoverStaleSession), and the screen says so in a line; any other refusal of the resume ends the turn
+                if (resume.refusal() != Refusal.Gone) {
+                    endFailed(resume)
+                    return false
+                }
+                intoNewChat(live)
+            }
+            runningSession = sessionId
+            jobs = scope.subscribe(live, sessionId)
+            try {
+                picturesFor(live, sessionId, ids, newChat = replaced)
+                val again = submitUntilTaken(sessionId) { submit(live, it, ids) }
+                if (again) {
+                    endedBeforeUs(live)
+                    return false
+                }
+            } catch (picture: PictureRefused) {
+                endRefused(picture.name)
+                return false
+            } catch (again: RpcException) {
+                // sent again, once: whatever the server says now stands
+                endFailed(again)
+                return false
+            }
+            return true
+        }
+
+        /**
+         * BL-11: a message that goes into a new chat, because the one it was typed in is gone, is a new message there: it
+         * has a new id, since the old one belongs to a chat the server no longer holds, and the screen says so in a line.
+         * The new chat's session on [live].
+         */
+        private suspend fun intoNewChat(live: GatewayClient): String {
+            scope.send(TypedChatUpdate.ComposerNote(KargaChatCopy.CHAT_GONE_NEW_CHAT))
+            replaced = true
+            submission?.let { dropEntry(it) }
+            submission = submission?.let { newSubmissionId() }
+            submissionId = submission
+            mine = submission
+            repeated = false
+            submission?.let { scope.send(TypedChatUpdate.Resent(it)) }
+            return sessionFor(live)
+        }
+
+        /** Ends the turn as Failed, in Hermes' own words: the screen reads that, not the Stop of an interrupted reply. */
+        private suspend fun endFailed(reason: String) {
+            jobs.forEach { it.cancel() }
+            turnChannel = null
+            submission?.let { dropEntry(it) }
+            scope.send(TypedChatUpdate.Failed(reason, picturesGone))
+            scope.close()
+        }
+
+        private suspend fun endFailed(refused: RpcException) = endFailed(refused.refusalText())
+
+        /** BL-12: the server would not take the picture [name] as this send put it up: the message is the composer's again, and its entry leaves. */
+        private suspend fun endRefused(name: String) {
+            jobs.forEach { it.cancel() }
+            turnChannel = null
+            submission?.let { dropEntry(it) }
+            scope.send(TypedChatUpdate.PicturesRefused(name))
+            scope.close()
+        }
+
+        /**
+         * Submits the phone's prompt on [sessionId]. Under [submission], on a session authority ([ids]), the frame
+         * goes out under that id and is never parked ([GatewayClient.submitPrompt]): its entry says Sent before it
+         * goes, and leaves when Hermes says it has the message. BL-12: there it names exactly [up], the message's own
+         * pictures, and no key when it has none (Hermes refuses an empty list); on the older wire the server hands
+         * whatever was staged to the next prompt, and pictures staged on another session are attached to this one
+         * first, as before. True when the admission says the turn is over already: the rows are read once, and this
+         * send ends with them.
+         */
+        private suspend fun submit(client: GatewayClient, sessionId: String, ids: Boolean): Boolean {
+            submitting = text
+            val key = submission
+            val admitted = try {
+                // karga-dev #21, the older wire: pictures this phone staged on another session are attached to this one before the prompt goes
+                if (!ids) restage(client, sessionId)
+                if (key != null) {
+                    // BL-11: the entry says the frame is about to go out, as Sent: it went out, and no answer is known yet
+                    if (outbox?.sent(key, text) != true) keep(key, text, OutboundMessage.State.Sent)
+                    if (ids) client.submitPrompt(sessionId, text, key, attachments = up.map { Gateway.Attachment(it.path!!, it.mime!!) })
+                    else Gateway.PromptAdmission(client.promptSubmit(sessionId, text), null)
+                } else {
+                    Gateway.PromptAdmission(client.promptSubmit(sessionId, text), null)
+                }
+            } catch (failure: Throwable) {
+                submitting = null
+                throw failure
+            }
+            // BL-12: on the older wire the prompt took everything the session held, this send's pictures among them
+            if (!ids) submitted = true
+            // BL-11: what the answer says of the next start is set here, in the same step as the answer and before
+            // anything suspends (the entry's leaving, a read of the rows, the word to the screen): the turn's start
+            // comes in between, and a start that finds none of this, nor the prompt being submitted, is taken for
+            // another device's and asked about in a chat. Not for an admission that is over: its turn is long gone
+            val started = admitted.started || admitted.result.status == PromptSubmitStatus.STREAMING
+            if (!admitted.over) {
+                // M2.0: what the server did with the prompt says whose the turn that starts next is. Only while no
+                // start came before the answer: a start that beat the ack was decided by the rows (beginTurn), and the
+                // flag must not stay for another device's later turn
+                ownStartsNext = started && runningTurnId == null
+                ownQueuedPrompt = text.takeIf { admitted.result.status == PromptSubmitStatus.QUEUED || admitted.result.status == PromptSubmitStatus.REDIRECTED }
+                ownFollowsRunning = admitted.result.status == PromptSubmitStatus.STEERED
+            }
+            submitting = null
+            if (key != null) dropEntry(key)
+            // the prompt took every picture this phone had staged: the older wire's queue is the server's
+            if (!ids) stagedPictures.clear()
+            if (admitted.over) {
+                // BL-11: the turn is over (it ran and ended, or was lost with a restart): the rows are the truth about it.
+                // Hermes' word is the screen's first, so that the message is its own from here: the rows may end the turn
+                // by its text again, and one in no row ends as interrupted, with a Retry that is a new message (the same
+                // id would be answered unknown for good)
+                if (ids && key != null) scope.send(TypedChatUpdate.Admitted(key))
+                return true
+            }
+            if (repeated && started && runningTurnId == null) {
+                // BL-11: the turn started while this phone was away. The re-attach may have read the rows before it
+                // did: read once more; a turn they show running is the phone's own from here
+                when (refreshRows(scope, client)) {
+                    true -> {
+                        if (runningTurnId == null) rowsNamedRunning = true
+                        runningTurnId = runningTurnId ?: JOINED_TURN_ID
+                        // the word was for that turn, and must not stay for a start that comes after it (another device's)
+                        ownStartsNext = false
+                    }
+                    // BL-11: the rows say nothing runs: the turn ran and ended before them (its events are held behind the
+                    // re-attach, or went to a socket that is gone). As for an admission that is over, Hermes' word is
+                    // the screen's first and the rows are the truth about it: this send ends with them
+                    false -> {
+                        if (ids && key != null) scope.send(TypedChatUpdate.Admitted(key))
+                        return true
+                    }
+                    // not read: the turn is left to its start, as a first send's is
+                    null -> Unit
+                }
+            }
+            // BL-11: the rows said whose turn runs, by the id of its admission; where they named another, this
+            // message's is not the one they named, whatever its text
+            val namedOurs = runningSentAs == null || runningSentAs == key
+            if (repeated && started && !ownRunning && runningTurnId != null && namedOurs) {
+                // BL-11: the turn runs already, and was shown from the rows as one not started here. It is the
+                // phone's own: one turn on screen, and its stream goes on to this send
+                ownRunning = true
+                runningSentAs = key
+                noticeRunning = false
+                runningPrompt = lastSubmitted
+            }
+            // BL-11: the screen is told Hermes has the message, after the rows named the turn it goes on to
+            if (ids && key != null) scope.send(TypedChatUpdate.Admitted(key))
+            // BL-12: an answer that names the row keeps the pictures with it; Hermes 1.0's names none, on a `queued`
+            // admission as on a `started` one (its `AdmissionReceipt` has no such field), so the pictures wait by
+            // the id the message went out under, and the rows that hold the message file them ([filePictures])
+            if (admitted.result.userRowId != null) keepPictures(admitted.result.userRowId, pictures)
+            else if (key != null && pictures.isNotEmpty()) {
+                while (unfiledPictures.size >= UNFILED_PICTURES) unfiledPictures.remove(unfiledPictures.keys.first())
+                unfiledPictures[key] = pictures
+            }
+            return false
+        }
+
+        /** BL-11: a turn that is over is the rows': read once, shown, and this send's flow ends with them. */
+        private suspend fun endedBeforeUs(client: GatewayClient) {
+            jobs.forEach { it.cancel() }
+            endTurn()
+            if (refreshRows(scope, client) == true) {
+                rowsNamedRunning = true
+                runningTurnId = JOINED_TURN_ID
+            }
+            turnChannel = null
+            scope.close()
+        }
+        /**
+         * The flow's end, however it came (the prompt taken, the turn over, the send cancelled, a failure): nothing of
+         * this send stays behind in the port.
+         */
+        fun done() {
             // BL-11: no send of this id is under way any more; a later one under another id is left alone
             if (submissionId == mine) submissionId = null
             // BL-11: a send cancelled before its close (Stop, Edit on the message that waits, another chat opened over
             // it) leaves no channel behind for the next turn's start to speak into, and no flag saying the next start
             // is this send's own
-            if (turnChannel === this) {
+            if (turnChannel === scope) {
                 turnChannel = null
                 ownStartsNext = false
             }
             jobs.forEach { it.cancel() }
+            // BL-12: the pictures this send put on a session of the older wire and never submitted are remembered here
+            leftBehind(submitted, queued)
+        }
+    }
+
+    /**
+     * BL-12: at a send's end, on the older wire, the pictures it put on a session that its prompt never took (stopped,
+     * edited, the chat left, the answer lost before the prompt went out) would go with the next prompt there: they are
+     * remembered to come off before it ([takeOffLeft]), and no prompt stages them on another session again.
+     */
+    private fun leftBehind(submitted: Boolean, queued: List<Pair<String, String>>) {
+        if (submitted || queued.isEmpty()) return
+        queued.forEach { (session, path) ->
+            val on = leftOn.getOrPut(session) { mutableListOf() }
+            if (path !in on) on += path
+            stagedPictures.remove(path)
         }
     }
 
     /** Whether [this] is a call's answer lost with the connection: the frame may or may not have reached Hermes. */
     private fun Exception.lostAnswer(): Boolean =
         this is NotConnectedException || this is ConnectionLostException || this is RpcTimeoutException || this is ClientStoppedException
+
+    /** BL-12: the server would not take a picture as its message's send put it up; [name] is the picture's. */
+    private class PictureRefused(val name: String) : Exception(name)
+
+    /**
+     * BL-12: the message's pictures whose bytes are on the phone go up now, inside its send, right before the submit that
+     * names them. On the wire of ids the server keeps each for the message that names it. On the older wire it queues each
+     * on the session for the next prompt, as [attach] does, and it is [stagedPictures]' from here, for the cross and for
+     * a prompt on another session; each goes to [queued], with its session, for the send's end. A lost connection is
+     * thrown as it came, for the send to do both again.
+     * @throws PictureRefused the server would not take a picture (too large, not a picture, or its file is gone)
+     */
+    private suspend fun putUp(client: GatewayClient, sessionId: String, held: List<StagedAttachment>, ids: Boolean, queued: MutableList<Pair<String, String>>): List<StagedAttachment> = held.map { item ->
+        val bytes = item.held?.bytes() ?: throw PictureRefused(item.attachment.name)
+        val again = try {
+            // BL-12: on the older wire an upload cut before its answer would leave a picture on the session that no path
+            // names, for the next prompt to take: it is waited for instead, to its answer or the connection's end, even
+            // when the send is cancelled, so that it can be taken off. On the wire of ids an unnamed picture is no message's
+            if (ids) client.imageAttachBytes(sessionId, bytes, item.attachment.name)
+            else withContext(NonCancellable) { client.imageAttachBytes(sessionId, bytes, item.attachment.name) }
+        } catch (refused: RpcException) {
+            when (refused.refusal()) {
+                Refusal.Gone, Refusal.AttachFirst -> throw refused
+                else -> throw PictureRefused(item.attachment.name)
+            }
+        }
+        if (!again.attached || again.path == null || (ids && again.mime == null)) throw PictureRefused(item.attachment.name)
+        if (!ids) {
+            stagedPictures[again.path] = StagedPicture(sessionId, item.attachment.name, bytes)
+            queued += sessionId to again.path
+        }
+        // BL-12: a send cancelled while it waited for that answer (Stop, Edit, the chat left) ends here, its picture remembered
+        // above: nothing of it goes out, in particular no prompt that would have taken the picture
+        currentCoroutineContext().ensureActive()
+        item.copy(path = again.path, mime = again.mime)
+    }
+
+    /** BL-12: by session of the older wire, the pictures sends put on it whose prompt never went out: they come off before the next prompt there. */
+    private val leftOn = HashMap<String, MutableList<String>>()
+
+    /**
+     * BL-12: the pictures sends before put on [sessionId] and never submitted come off it now, before this send's prompt
+     * would take them. A word of the server's that says no is logged and stands (a session it dropped lost them anyway);
+     * a connection lost meanwhile keeps them here to come off another time, and ends this send as a lost answer does.
+     */
+    private suspend fun takeOffLeft(client: GatewayClient, sessionId: String) {
+        val left = leftOn.remove(sessionId).orEmpty()
+        left.forEachIndexed { index, path ->
+            try {
+                val response = client.request("image.detach", buildJsonObject {
+                    put("session_id", sessionId)
+                    put("path", path)
+                })
+                response.frame.error?.let { android.util.Log.w(TAG, "detach: a picture left on the session did not come off: ${it.code} ${it.message}") }
+                stagedPictures.remove(path)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (lost: Exception) {
+                if (!lost.lostAnswer()) throw lost
+                leftOn[sessionId] = (left.drop(index) + (leftOn[sessionId].orEmpty())).toMutableList()
+                throw lost
+            }
+        }
+    }
 
     // ── the outbox (BL-11) ───────────────────────────────────────────────
 
@@ -778,7 +981,8 @@ internal class GatewayChatPort(
     }
 
     override suspend fun keep(message: WaitingMessage) {
-        outbox?.put(message.toOutbound(chatKey(), server(), profile()))
+        // BL-12: the bytes a waiting picture still holds are the outbox's too, in a file of its own
+        outbox?.put(message.toOutbound(chatKey(), server(), profile()), message.staged.map { it.held })
     }
 
     override suspend fun drop(id: String) = dropEntry(id)
@@ -786,7 +990,8 @@ internal class GatewayChatPort(
     override suspend fun held(): List<HeldMessage> {
         // BL-12: only the wire of ids sends a message again with the pictures it names; on the older wire they are marked to be attached again
         val namesPictures = repeatsUnderId() != false
-        return outbox?.of(chatKey()).orEmpty().map { HeldMessage(it.message(namesPictures), it.state == OutboundMessage.State.Sent) }
+        // BL-12: a picture's bytes are read from the outbox's folder when they are needed, never by this read
+        return outbox?.of(chatKey()).orEmpty().map { HeldMessage(it.message(namesPictures) { outbox?.bytes(it) }, it.state == OutboundMessage.State.Sent) }
     }
 
     /** The port's own chat as the server knows it, by its stored id; null for a new chat nothing was sent into, and after it is left. */
@@ -2731,14 +2936,21 @@ internal class GatewayChatPort(
      */
     private suspend fun uploadAgain(client: GatewayClient, sessionId: String, up: List<StagedAttachment>): List<StagedAttachment>? = up.map { item ->
         val held = item.held ?: return null
-        val again = client.imageAttachBytes(sessionId, held.bytes, item.attachment.name)
+        // BL-12: bytes the outbox kept are read here, when they go up, on io
+        val bytes = held.bytes() ?: return null
+        val again = client.imageAttachBytes(sessionId, bytes, item.attachment.name)
         if (!again.attached || again.path == null || again.mime == null) return null
         item.copy(path = again.path, mime = again.mime)
     }
 
-    /** Stages a file or photo for the next prompt in this chat (F19). An image has no text reference; a file has one. */
-    override suspend fun attach(name: String, mime: String, bytes: ByteArray): AttachedRef? {
-        val client = awaitOnline() ?: return null
+    /**
+     * Stages a file or photo for the next prompt in this chat (F19). An image has no text reference; a file has one.
+     * BL-12: with no socket up nothing is asked, and the answer is [AttachOutcome.Lost] at once, as it is for an upload the
+     * connection cut: the caller keeps the picture for its message, which puts it up inside its send. What the server
+     * would not take is [AttachOutcome.Refused].
+     */
+    override suspend fun attach(name: String, mime: String, bytes: ByteArray): AttachOutcome {
+        val client = onlineNow() ?: return AttachOutcome.Lost
         return try {
             withSessionRetry(client) { sessionId ->
                 if (mime.startsWith("image/")) {
@@ -2748,18 +2960,20 @@ internal class GatewayChatPort(
                         // off again and the prompt can stage it on another session. BL-12: on the wire of ids the message
                         // holds its own pictures, with their bytes; the port keeps no list of its own there
                         if (!client.isSessionAuthority) result.path?.let { stagedPictures[it] = StagedPicture(sessionId, name, bytes) }
-                        AttachedRef(null, result.path, result.mime)
-                    } else null
+                        AttachOutcome.Up(null, result.path, result.mime)
+                    } else AttachOutcome.Refused
                 } else {
                     val result = client.fileAttach(sessionId, bytes, name, mime)
-                    if (result.attached) AttachedRef(result.refText) else null
+                    if (result.attached) AttachOutcome.Up(result.refText) else AttachOutcome.Refused
                 }
             }
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (failure: Exception) {
-            android.util.Log.w(TAG, "attach: failed: ${failure.javaClass.simpleName}")
-            null
+            // BL-12: an upload lost with the connection is no refusal: nothing went up whole, and the bytes are still the phone's
+            if (failure.lostAnswer()) return AttachOutcome.Lost
+            android.util.Log.w(TAG, "attach: refused: ${failure.javaClass.simpleName}")
+            AttachOutcome.Refused
         }
     }
 

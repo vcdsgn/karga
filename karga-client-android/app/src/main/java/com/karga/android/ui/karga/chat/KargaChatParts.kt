@@ -84,7 +84,7 @@ internal object KargaChatCopy {
     const val EDIT_QUEUED_MESSAGE = "Edit queued message"
     /**
      * BL-11 (F44, W8): under the message that waits for the connection, and under every waiting message behind it, in
-     * place of [QUEUED_LINE]. A draft, till the frame's copy comes.
+     * place of [QUEUED_LINE].
      */
     const val NOT_SENT_LINE = "Not sent yet · goes when you're connected"
     /** karga-dev #24 (Flow 44, W2): the busy composer's hint. Only a queued message can be typed during a reply. */

@@ -103,7 +103,7 @@ class TypedChatSubmissionTest {
         }
 
         override suspend fun attach(name: String, mime: String, bytes: ByteArray) =
-            AttachedRef(ref = if (name.endsWith(".pdf")) "[file:$name]" else null, path = "/home/user/karga/$name")
+            AttachOutcome.Up(ref = if (name.endsWith(".pdf")) "[file:$name]" else null, path = "/home/user/karga/$name")
 
         override suspend fun detach(path: String): Boolean {
             detached += path

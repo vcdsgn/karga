@@ -17,6 +17,7 @@ import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -32,9 +33,17 @@ internal fun keptThroughOutbox(message: WaitingMessage, chat: String = "stored-1
     outbox.of(chat).single().message()
 }
 
+/** BL-12: what the outbox gives back for [message] kept in [chat] with its pictures' bytes, as a chat reads it when it opens again. */
+internal fun keptWithBytes(message: WaitingMessage, chat: String = "stored-1"): WaitingMessage = runBlocking {
+    val outbox = InMemoryMessageOutbox()
+    outbox.put(message.toOutbound(chat, server = "192.0.2.10", bot = "default"), message.staged.map { it.held })
+    outbox.of(chat).single().message(read = outbox::bytes)
+}
+
 /**
  * karga-dev #24, BL-11: what waits, as the outbox keeps it and reads it back — its identity with it, no bytes, a
  * picture marked to be attached again — and what an older version kept in the preferences goes into the outbox once.
+ * BL-12: a picture whose bytes the outbox kept comes back Ready with them.
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], application = Application::class)
@@ -89,6 +98,62 @@ class WaitingKeepTest {
         // and so is one an older version kept: it names no path
         outbox.put(WaitingMessage("see this", staged = listOf(up.copy(path = null, mime = null)), id = "9d2c", wire = "see this").toOutbound("stored-1"))
         assertEquals(KargaAttachState.Failed(KargaChatCopy.ATTACH_AGAIN), outbox.of("stored-1").first { it.id == "9d2c" }.message().staged.single().attachment.state)
+    }
+
+    @Test
+    fun `a picture whose bytes the outbox kept comes back Ready with them, a waiting one and a sent one`() = runBlocking {
+        val outbox = InMemoryMessageOutbox()
+        val bytes = byteArrayOf(1, 2, 3)
+        val tile = KargaAttachment("shot.png", "3 B", KargaAttachKind.Image, KargaAttachState.Ready)
+        val waiting = WaitingMessage("see this", staged = listOf(StagedAttachment(7, tile, ref = null, held = HeldAttachment("image/png", bytes))), id = "w1")
+        outbox.put(waiting.toOutbound("stored-1"), waiting.staged.map { it.held })
+        val sent = WaitingMessage("see this", staged = listOf(StagedAttachment(7, tile, ref = null, path = "/home/user/cache/images/upload-1.png", mime = "image/png", held = HeldAttachment("image/png", bytes))), id = "s1", wire = "see this")
+        outbox.put(sent.toOutbound("stored-1"), sent.staged.map { it.held })
+
+        val line = outbox.of("stored-1").first { it.id == "w1" }.message(read = outbox::bytes)
+        val kept = line.staged.single()
+        assertEquals("it never left the phone, and goes up right before its message", KargaAttachState.Ready, kept.attachment.state)
+        assertNull(kept.path)
+        assertNotNull("its bytes are kept, and read when they are needed", kept.held)
+        assertTrue(bytes.contentEquals(kept.held!!.bytes()))
+
+        val again = outbox.of("stored-1").first { it.id == "s1" }.message(read = outbox::bytes).staged.single()
+        assertEquals(KargaAttachState.Ready, again.attachment.state)
+        assertEquals("it goes again under its id with the same list", "/home/user/cache/images/upload-1.png", again.path)
+        assertEquals("image/png", again.mime)
+        assertNotNull("and has its bytes, for a path the server no longer has", again.held)
+        assertTrue(bytes.contentEquals(again.held!!.bytes()))
+
+        // the older wire: the waiting one is the same (it is uploaded when it goes); a sent one stays as today
+        assertEquals(KargaAttachState.Ready, outbox.of("stored-1").first { it.id == "w1" }.message(namesPictures = false, read = outbox::bytes).staged.single().attachment.state)
+        val marked = outbox.of("stored-1").first { it.id == "s1" }.message(namesPictures = false, read = outbox::bytes).staged.single()
+        assertEquals(KargaAttachState.Failed(KargaChatCopy.ATTACH_AGAIN), marked.attachment.state)
+        assertNull("nothing is read for it", marked.held)
+    }
+
+    @Test
+    fun `a picture a send put up itself, whose entry learned no place, comes back Ready with its bytes, to go up again right before its message`() = runBlocking {
+        val outbox = InMemoryMessageOutbox()
+        val bytes = byteArrayOf(1, 2, 3)
+        val tile = KargaAttachment("shot.png", "3 B", KargaAttachKind.Image, KargaAttachState.Ready)
+        // the entry as a send writes it before anything goes, and says Sent as its frame goes out: the place the server gives
+        // the picture right before that is the port's alone, and the entry never learns it
+        val sent = WaitingMessage("see this", staged = listOf(StagedAttachment(7, tile, ref = null, held = HeldAttachment("image/png", bytes))), id = "s2")
+        outbox.put(sent.toOutbound("stored-1"), sent.staged.map { it.held })
+        assertTrue(outbox.sent("s2", "see this"))
+
+        val back = outbox.of("stored-1").first { it.id == "s2" }.message(read = outbox::bytes)
+        val again = back.staged.single()
+        assertEquals("it goes again under its id, its picture put up right before it, as a waiting one's", KargaAttachState.Ready, again.attachment.state)
+        assertNull("with no place to name", again.path)
+        assertNotNull("and with its bytes, from its file", again.held)
+        assertTrue(bytes.contentEquals(again.held!!.bytes()))
+        assertEquals("see this", back.wire)
+
+        // the older wire: a sent one stays as today
+        val marked = outbox.of("stored-1").first { it.id == "s2" }.message(namesPictures = false, read = outbox::bytes).staged.single()
+        assertEquals(KargaAttachState.Failed(KargaChatCopy.ATTACH_AGAIN), marked.attachment.state)
+        assertNull(marked.held)
     }
 
     @Test

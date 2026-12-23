@@ -4,9 +4,11 @@ import android.app.Application
 import com.karga.android.net.BackoffPolicy
 import com.karga.android.net.BotRouting
 import com.karga.android.net.ConnectionConfig
+import com.karga.android.net.FileMessageOutbox
 import com.karga.android.net.GatewayClient
 import com.karga.android.net.InMemoryMessageOutbox
 import com.karga.android.net.InMemorySessionStore
+import com.karga.android.net.InMemorySentImageStore
 import com.karga.android.net.InMemoryWatermarks
 import com.karga.android.net.MessageOutbox
 import com.karga.android.net.OutboundMessage
@@ -14,12 +16,17 @@ import com.karga.android.net.ScriptedTransport
 import com.karga.android.net.SessionStore
 import com.karga.android.net.TestFrames
 import com.karga.android.net.TransportStatus
+import com.karga.android.ui.chat.ATTACH_FAILED_REASON
+import com.karga.android.ui.chat.HeldAttachment
 import com.karga.android.ui.chat.Submission
 import com.karga.android.ui.chat.TypedChatController
 import com.karga.android.ui.chat.TypedChatTurn
 import com.karga.android.ui.karga.chat.KargaAttachKind
 import com.karga.android.ui.karga.chat.KargaAttachState
 import com.karga.android.ui.karga.chat.KargaChatCopy
+import java.io.File
+import java.nio.file.Files
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.test.TestScope
@@ -38,6 +45,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -81,8 +89,11 @@ private const val INVALID_PARAMS = """{"reason":"invalid_params"}"""
 @Config(sdk = [34], application = Application::class)
 class GatewayChatPicturesTest {
 
-    /** The chat port over a scripted socket, as Hermes 1.0 answers when [sessionAuthority] is set, on another bot's chat. */
-    private class Harness(val scope: TestScope, val outbox: MessageOutbox = InMemoryMessageOutbox()) {
+    /**
+     * The chat port over a scripted socket, as Hermes 1.0 answers when [sessionAuthority] is set, on another bot's chat; with
+     * [pictures], the store the pictures of the phone's own messages are kept in by their row (BL-12).
+     */
+    private class Harness(val scope: TestScope, val outbox: MessageOutbox = InMemoryMessageOutbox(), val pictures: InMemorySentImageStore? = null) {
         val transport = ScriptedTransport()
         val routing = BotRouting(active = { "ops" }, defaultName = { "karga" })
         val client = GatewayClient(
@@ -100,7 +111,7 @@ class GatewayChatPicturesTest {
         private fun ready() =
             TestFrames.gatewayReady("e2").let { if (sessionAuthority) it.replace("\"heartbeat\": true", "\"heartbeat\": true, \"session_authority\": true") else it }
 
-        val port = GatewayChatPort(clients, sessions, scope = scope.backgroundScope, outbox = outbox, server = { "192.0.2.10" }, profile = { "ops" }, onDefaultBot = { false })
+        val port = GatewayChatPort(clients, sessions, scope = scope.backgroundScope, sentPictures = pictures, outbox = outbox, server = { "192.0.2.10" }, profile = { "ops" }, onDefaultBot = { false })
 
         fun start() {
             client.start()
@@ -489,6 +500,58 @@ class GatewayChatPicturesTest {
     }
 
     @Test
+    fun `a message with a picture on the server and one on the phone that goes into a new chat puts both up again there, the first from its bytes`() = wired { h ->
+        val controller = openChat(h)
+        attached(h, controller, "one.png", "/home/user/cache/images/upload-1.png")
+        // the second is added with the socket down: on the phone, with its bytes
+        h.drop()
+        offlinePicture(controller, "two.png")
+        h.back(this, plainRows)
+        settle()
+        controller.edit("see this")
+        controller.send()
+        settle()
+        h.transport.answerLatest("image.attach_bytes", staged("/home/user/cache/images/upload-2.png"))
+        settle()
+        assertEquals(
+            "the first attempt names the one on the server and the one put up now",
+            listOf("image/png /home/user/cache/images/upload-1.png", "image/png /home/user/cache/images/upload-2.png"),
+            h.named(),
+        )
+        val id = h.params("prompt.submit").getValue("submission_id").jsonPrimitive.content
+
+        h.transport.refuseLatest("prompt.submit", 4001, "not_found", """{"reason":"not_found"}""")
+        runCurrent()
+        h.transport.refuseLatest("session.resume", 4001, "not_found", """{"reason":"not_found"}""")
+        runCurrent()
+        val from = h.transport.sent.size
+        h.transport.frame(TestFrames.respondTo(h.transport.sent.last { it.contains("\"session.create\"") }, """{"session_id":"rt-9","stored_session_id":"stored-9","message_count":0,"messages":[],"info":{}}"""))
+        runCurrent()
+        assertEquals("the one that was on the server goes up in the new chat first", listOf("image.attach_bytes"), h.calls(from))
+        h.transport.answerLatest("image.attach_bytes", staged("/home/user/cache/images/upload-9.png"))
+        runCurrent()
+        assertEquals("then the one that was on the phone", listOf("image.attach_bytes", "image.attach_bytes"), h.calls(from))
+        h.transport.answerLatest("image.attach_bytes", staged("/home/user/cache/images/upload-10.png"))
+        runCurrent()
+        assertEquals("each once, and nothing by its old path: then the prompt", listOf("image.attach_bytes", "image.attach_bytes", "prompt.submit"), h.calls(from))
+        val put = h.frames("image.attach_bytes").drop(2)
+        assertEquals(listOf("one.png", "two.png"), put.map { it.getValue("params").jsonObject.getValue("filename").jsonPrimitive.content })
+        assertEquals("both in the new chat", listOf("rt-9", "rt-9"), put.map { it.getValue("params").jsonObject.getValue("session_id").jsonPrimitive.content })
+        val again = h.frames("prompt.submit").last().getValue("params").jsonObject
+        assertEquals("rt-9", again.getValue("session_id").jsonPrimitive.content)
+        assertEquals("a new message there, under a new id", true, again.getValue("submission_id").jsonPrimitive.content != id)
+        assertEquals(listOf("image/png /home/user/cache/images/upload-9.png", "image/png /home/user/cache/images/upload-10.png"), h.named())
+        answered(h)
+        assertEquals(KargaChatCopy.CHAT_GONE_NEW_CHAT, controller.state.value.composerNote)
+        assertEquals(
+            "the turn holds both its pictures still",
+            listOf("one.png", "two.png"),
+            controller.state.value.turns.last().attachments.map { it.name },
+        )
+        assertTrue("Hermes has it: nothing is kept", h.entries().isEmpty())
+    }
+
+    @Test
     fun `a restart with a Sent picture message sends it again under its id with the same list`() = runTest {
         val outbox = InMemoryMessageOutbox()
         val before = Harness(this, outbox)
@@ -640,6 +703,905 @@ class GatewayChatPicturesTest {
         assertEquals(TypedChatTurn.Status.Failed, failed.status)
         assertEquals("its text is kept", "see this", failed.prompt)
         assertEquals("the tile says to attach it again", KargaAttachState.Failed(KargaChatCopy.ATTACH_AGAIN), failed.attachments.single().state)
+    }
+
+    /** The run after opens the stored chat as the drawer does, and the server holds [plainRows], nothing running. */
+    private suspend fun TestScope.openedAgain(again: Harness): TypedChatController {
+        val controller = TypedChatController(again.port, backgroundScope, previewDispatcher = Dispatchers.Unconfined)
+        assertTrue(controller.openChat("stored-1"))
+        runCurrent()
+        repeat(2) {
+            again.transport.answerLatest("session.resume", plainRows)
+            repeat(4) { runCurrent() }
+        }
+        return controller
+    }
+
+    /** The run before, on [before]: the chat is open, a reply runs, and a message with a picture waits behind it, its picture on the phone. */
+    private suspend fun TestScope.waitingBehindReply(before: Harness): Pair<TypedChatController, String> {
+        val first = openChat(before)
+        first.edit("look")
+        first.send()
+        settle()
+        answered(before)
+        before.transport.frame(start("rt-1", 20, "t20"))
+        before.transport.frame(delta("rt-1", 21, "Working"))
+        runCurrent()
+        assertEquals(TypedChatTurn.Status.Sending, first.state.value.turns.last().status)
+        first.addAttachment("one.png", "3 B", KargaAttachKind.Image, "image/png", byteArrayOf(1, 2, 3))
+        runCurrent()
+        assertEquals("the picture stays on the phone while the reply runs", 0, before.frames("image.attach_bytes").size)
+        first.edit("see this")
+        first.send()
+        runCurrent()
+        return first to first.state.value.waiting.single().id
+    }
+
+    private fun keptPictures(dir: File) = File(dir, FileMessageOutbox.PICTURES).listFiles().orEmpty().map { it.name }.toSet()
+
+    @Test
+    fun `a restart with a Sent picture message sends it again under its id, and a path the server no longer has is uploaded again from its file`() = runTest {
+        val dir = Files.createTempDirectory("karga-restored").toFile()
+        try {
+            val outbox = FileMessageOutbox.from(dir, io = Dispatchers.Unconfined)
+            val before = Harness(this, outbox)
+            before.start()
+            val first = openChat(before)
+            first.addAttachment("one.png", "3 B", KargaAttachKind.Image, "image/png", byteArrayOf(1, 2, 3))
+            runCurrent()
+            before.transport.answerLatest("image.attach_bytes", staged("/home/user/cache/images/upload-1.png"))
+            repeat(4) { runCurrent() }
+            first.edit("see this")
+            first.send()
+            runCurrent()
+            val id = first.state.value.turns.last().submission!!.id
+            // the app stops before any answer
+            before.client.stop()
+            runCurrent()
+            val entry = outbox.all().single()
+            assertEquals(OutboundMessage.State.Sent, entry.state)
+            assertEquals("the entry names the file that keeps the picture's bytes, beside its place on the server", "/home/user/cache/images/upload-1.png" to "$id-0", entry.items.single().path to entry.items.single().file)
+            assertArrayEquals(byteArrayOf(1, 2, 3), File(File(dir, FileMessageOutbox.PICTURES), "$id-0").readBytes())
+
+            val again = Harness(this, outbox)
+            again.start()
+            try {
+                val controller = openedAgain(again)
+                assertEquals("the message goes again under its id, with the same list", 1, again.frames("prompt.submit").size)
+                assertEquals(id, again.params("prompt.submit").getValue("submission_id").jsonPrimitive.content)
+                assertEquals(listOf("image/png /home/user/cache/images/upload-1.png"), again.named())
+                assertEquals("nothing goes up while the server has the path", 0, again.frames("image.attach_bytes").size)
+                assertEquals("the socket need not say it names attachments", emptyList<JsonObject>(), again.frames("runtime.describe"))
+                assertEquals("the tile is the picture's", "/home/user/cache/images/upload-1.png", controller.state.value.turns.last().staged.single().path)
+
+                // the server no longer has the path: the bytes are read from the file, and go up once more
+                again.transport.refuseLatest("prompt.submit", 4001, "invalid_params", INVALID_PARAMS)
+                runCurrent()
+                assertEquals(1, again.frames("image.attach_bytes").size)
+                assertEquals("the same bytes as before the restart", before.frames("image.attach_bytes").single().getValue("params").jsonObject.getValue("content_base64"),
+                    again.frames("image.attach_bytes").single().getValue("params").jsonObject.getValue("content_base64"))
+                again.transport.answerLatest("image.attach_bytes", staged("/home/user/cache/images/upload-9.png"))
+                runCurrent()
+                assertEquals("and the message goes again, once", 2, again.frames("prompt.submit").size)
+                assertEquals(id, again.params("prompt.submit").getValue("submission_id").jsonPrimitive.content)
+                assertEquals(listOf("image/png /home/user/cache/images/upload-9.png"), again.named())
+                answered(again)
+                // a repeat's answer reads the rows once: the turn that runs is the phone's own, and Hermes has the message
+                again.transport.answerLatest("session.resume", """{"session_id":"rt-1","stored_session_id":"stored-1","message_count":1,"messages":[{"role":"user","text":"see this"}],"running":true,"info":{},"inflight":{"user":"see this","assistant":"","streaming":true}}""")
+                settle()
+                assertEquals(Submission(id, admitted = true), controller.state.value.turns.last().submission)
+                assertTrue("Hermes has the message: its file went with its entry", outbox.all().isEmpty() && keptPictures(dir).isEmpty())
+            } finally {
+                again.client.stop()
+                runCurrent()
+            }
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `a restart with a waiting picture message sends it once, with its picture put up from its file`() = runTest {
+        val dir = Files.createTempDirectory("karga-restored").toFile()
+        try {
+            val outbox = FileMessageOutbox.from(dir, io = Dispatchers.Unconfined)
+            val before = Harness(this, outbox)
+            before.start()
+            val (_, id) = waitingBehindReply(before)
+            // the app stops before the reply ended
+            before.client.stop()
+            runCurrent()
+            val entry = outbox.all().single { it.id == id }
+            assertEquals(OutboundMessage.State.Waiting, entry.state)
+            assertEquals("the entry names the file that keeps the picture's bytes", "$id-0", entry.items.single().file)
+
+            val again = Harness(this, outbox)
+            again.start()
+            try {
+                val controller = openedAgain(again)
+                assertEquals("put up once, from the file, right before its message", 1, again.frames("image.attach_bytes").size)
+                again.transport.answerLatest("image.attach_bytes", staged("/home/user/cache/images/upload-2.png"))
+                runCurrent()
+                assertEquals(1, again.frames("prompt.submit").size)
+                val params = again.params("prompt.submit")
+                assertEquals("under the id it waited with", id, params.getValue("submission_id").jsonPrimitive.content)
+                assertEquals("see this", params.getValue("text").jsonPrimitive.content)
+                assertEquals(listOf("image/png /home/user/cache/images/upload-2.png"), again.named())
+                assertEquals(listOf("see this"), controller.state.value.turns.map { it.prompt }.dropWhile { it != "see this" })
+                answered(again)
+                assertEquals(Submission(id, admitted = true), controller.state.value.turns.last().submission)
+                assertEquals("sent once", 1, again.frames("prompt.submit").size)
+                assertTrue("Hermes has the message: nothing is kept of it", outbox.all().isEmpty() && keptPictures(dir).isEmpty())
+            } finally {
+                again.client.stop()
+                runCurrent()
+            }
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `on the older wire a restart sends a waiting picture message once, uploaded from its file, and a sent one stays as today`() = runTest {
+        val dir = Files.createTempDirectory("karga-restored").toFile()
+        val runs = mutableListOf<Harness>()
+        fun older(outbox: MessageOutbox): Harness = Harness(this, outbox).also { run ->
+            run.sessionAuthority = false
+            runs += run
+            run.start()
+        }
+        try {
+            val outbox = FileMessageOutbox.from(dir, io = Dispatchers.Unconfined)
+            val before = older(outbox)
+            val (_, id) = waitingBehindReply(before)
+            // the app stops there and then: nothing more of this run (its socket stays up here, so the reply still runs)
+            assertEquals("kept on the older wire too: the picture goes up when its message goes", "$id-0", outbox.all().single().items.single().file)
+
+            val again = older(outbox)
+            openedAgain(again)
+            assertEquals(1, again.frames("image.attach_bytes").size)
+            again.transport.answerLatest("image.attach_bytes", staged("/home/user/cache/images/upload-2.png"))
+            runCurrent()
+            val params = again.params("prompt.submit")
+            assertEquals("see this", params.getValue("text").jsonPrimitive.content)
+            assertFalse("the older wire's frame, as before", params.containsKey("attachments") || params.containsKey("submission_id"))
+            answered(again, userRow = ""","user_row_id":5""")
+            assertTrue("Hermes has it: the entry goes, and the file that kept its picture with it", outbox.all().isEmpty() && keptPictures(dir).isEmpty())
+
+            // a message that left on the older wire before any answer: its picture was up already, and no bytes were kept
+            val sent = older(outbox)
+            val second = openChat(sent)
+            second.addAttachment("two.png", "3 B", KargaAttachKind.Image, "image/png", byteArrayOf(4, 5, 6))
+            runCurrent()
+            sent.transport.answerLatest("image.attach_bytes", staged("/home/user/cache/images/upload-5.png"))
+            settle()
+            second.edit("and this")
+            second.send()
+            runCurrent()
+            assertEquals(1, sent.frames("prompt.submit").size)
+            // the app stops before any answer: nothing more of this run
+            val left = outbox.all().single()
+            assertEquals(OutboundMessage.State.Sent, left.state)
+            assertNull("no bytes are kept for a picture that is up, on that wire", left.items.single().file)
+
+            val later = older(outbox)
+            val controller = openedAgain(later)
+            assertEquals("nothing is sent again on its own there, as before", 0, later.frames("prompt.submit").size)
+            assertEquals("and its tile says to attach it again", KargaAttachState.Failed(KargaChatCopy.ATTACH_AGAIN), controller.state.value.turns.last().attachments.single().state)
+            assertTrue("its entry left, with nothing kept", outbox.all().isEmpty())
+        } finally {
+            runs.forEach { it.client.stop() }
+            runCurrent()
+            dir.deleteRecursively()
+        }
+    }
+
+    /** A picture added with the socket down: on the phone, Ready with its bytes, at once, and nothing asked of the server (BL-12). */
+    private fun TestScope.offlinePicture(controller: TypedChatController, name: String = "one.png") {
+        controller.addAttachment(name, "1 KB", KargaAttachKind.Image, "image/png", byteArrayOf(1, 2, 3))
+        runCurrent()
+        val tile = controller.state.value.staged.last()
+        assertEquals("$name stays on the phone, Ready, at once", KargaAttachState.Ready, tile.attachment.state)
+        assertNotNull("with its bytes", tile.held)
+        assertNull("and nothing is up", tile.path)
+        assertNull("no line is shown", controller.state.value.composerNote)
+    }
+
+    /** The run on [h]: a reply ends over a message with a picture that waits behind it; the message's turn is there, and is still putting its picture up. */
+    private suspend fun TestScope.puttingUp(h: Harness): Pair<TypedChatController, String> {
+        val (controller, id) = waitingBehindReply(h)
+        h.transport.frame(complete("rt-1", 22))
+        settle()
+        assertEquals("the turn is there at once, with its picture", "see this", controller.state.value.turns.last().prompt)
+        assertEquals(listOf("one.png"), controller.state.value.turns.last().attachments.map { it.name })
+        assertEquals("the picture goes up inside its send, and the prompt waits for it", 1, h.frames("image.attach_bytes").size)
+        assertEquals(1, h.frames("prompt.submit").size)
+        return controller to id
+    }
+
+    /** The order of the wire's calls from the first picture put up on: what a send does with a picture that is not up. */
+    private fun Harness.fromThePicture(): List<String> = calls().dropWhile { it != "image.attach_bytes" }
+
+    /** An outbox on disk whose [put] waits for [gate] when it is set: a message's being kept takes as long as the test wants. */
+    private class GatedOutbox(val dir: File, val inner: FileMessageOutbox = FileMessageOutbox.from(dir, io = Dispatchers.Unconfined)) : MessageOutbox by inner {
+        var gate: CompletableDeferred<Unit>? = null
+
+        override suspend fun put(entry: OutboundMessage, held: List<HeldAttachment?>) {
+            gate?.await()
+            inner.put(entry, held)
+        }
+    }
+
+    /** `session.resume`'s answer as the repeat of "see this" reads it: the turn that runs is the phone's own, with its text so far. */
+    private val seeThisRunning = """{"session_id":"rt-1","stored_session_id":"stored-1","message_count":2,"messages":[{"role":"user","text":"Hi"},{"role":"assistant","text":"Hello"}],"running":true,"info":{},"inflight":{"user":"see this","assistant":"","streaming":true}}"""
+
+    @Test
+    fun `a picture added with no network stays on the phone, Ready with its bytes, and nothing is asked`() = wired { h ->
+        val controller = openChat(h)
+        h.drop()
+        val from = h.transport.sent.size
+        offlinePicture(controller)
+        assertEquals("no frame goes out for it", from, h.transport.sent.size)
+    }
+
+    @Test
+    fun `Send takes it with its message, the turn there at once and not sent yet, its entry and file kept before anything goes, and it goes up right before the submit that names it`() = runTest {
+        val dir = Files.createTempDirectory("karga-offline").toFile()
+        val outbox = FileMessageOutbox.from(dir, io = Dispatchers.Unconfined)
+        val h = Harness(this, outbox)
+        h.start()
+        try {
+            val controller = openChat(h)
+            h.drop()
+            offlinePicture(controller)
+            controller.edit("see this")
+            val from = h.transport.sent.size
+            controller.send()
+            settle()
+
+            val turn = controller.state.value.turns.last()
+            assertEquals("the turn is there at once, with its picture", listOf("Hi", "see this"), controller.state.value.turns.map { it.prompt })
+            assertEquals(listOf("one.png"), turn.attachments.map { it.name })
+            assertTrue("and says the message has not left the phone", controller.state.value.unsent)
+            assertEquals("nothing goes out while the socket is down", from, h.transport.sent.size)
+            assertEquals(OutboundMessage.State.Waiting, outbox.of("stored-1").single().state)
+            assertEquals("its picture's file is kept before anything goes", setOf("${turn.submission!!.id}-0"), keptPictures(dir))
+
+            h.back(this, plainRows)
+            settle()
+            assertEquals("put up first, and the prompt waits for it", listOf("image.attach_bytes"), h.fromThePicture())
+            assertEquals("the same bytes", "AQID", h.params("image.attach_bytes").getValue("content_base64").jsonPrimitive.content)
+            h.transport.answerLatest("image.attach_bytes", staged("/home/user/cache/images/upload-1.png"))
+            settle()
+            assertEquals("then named, right after", listOf("image.attach_bytes", "prompt.submit"), h.fromThePicture())
+            assertEquals(turn.submission!!.id, h.params("prompt.submit").getValue("submission_id").jsonPrimitive.content)
+            assertEquals(listOf("image/png /home/user/cache/images/upload-1.png"), h.named())
+            answered(h)
+            assertEquals(Submission(turn.submission!!.id, admitted = true), controller.state.value.turns.last().submission)
+            assertTrue("Hermes has it: the entry and its file leave", outbox.all().isEmpty() && keptPictures(dir).isEmpty())
+        } finally {
+            h.client.stop()
+            runCurrent()
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `a connection lost after the picture went up and before the submit was answered does both again under the same id`() = wired { h ->
+        val controller = openChat(h)
+        h.drop()
+        offlinePicture(controller)
+        controller.edit("see this")
+        controller.send()
+        runCurrent()
+        val id = controller.state.value.turns.last().submission!!.id
+
+        h.back(this, plainRows)
+        settle()
+        h.transport.answerLatest("image.attach_bytes", staged("/home/user/cache/images/upload-1.png"))
+        settle()
+        assertEquals(1, h.frames("prompt.submit").size)
+        // the socket drops before the answer: the picture may or may not be named there
+        h.drop()
+        assertTrue("not ended as interrupted", controller.state.value.busy)
+
+        // the second drop waits out a longer backoff than the first
+        advanceTimeBy(1_000)
+        runCurrent()
+        h.back(this, plainRows)
+        settle()
+        assertEquals("put up again, once the socket is up", 2, h.frames("image.attach_bytes").size)
+        assertEquals("the same bytes again", "AQID", h.params("image.attach_bytes").getValue("content_base64").jsonPrimitive.content)
+        h.transport.answerLatest("image.attach_bytes", staged("/home/user/cache/images/upload-2.png"))
+        settle()
+        val again = h.frames("prompt.submit")
+        assertEquals("and submitted again", 2, again.size)
+        assertEquals("under the same id", id, again.last().getValue("params").jsonObject.getValue("submission_id").jsonPrimitive.content)
+        assertEquals("naming the picture of this attempt", listOf("image/png /home/user/cache/images/upload-2.png"), h.named())
+        assertEquals("one entry still, the same message", id, h.entries().single().id)
+        answered(h)
+        h.transport.answerLatest("session.resume", seeThisRunning)
+        settle()
+        assertEquals(Submission(id, admitted = true), controller.state.value.turns.last().submission)
+        assertTrue(h.entries().isEmpty())
+    }
+
+    @Test
+    fun `a waiting message with a picture is not given back for a lost connection, its turn there and not sent yet, and it goes when the connection is back`() = runTest {
+        val dir = Files.createTempDirectory("karga-lost").toFile()
+        val outbox = GatedOutbox(dir)
+        val h = Harness(this, outbox)
+        h.start()
+        try {
+            val (controller, id) = waitingBehindReply(h)
+            // the reply ends with the socket up, and the message's being kept is held until the socket is down
+            val gate = CompletableDeferred<Unit>().also { outbox.gate = it }
+            h.transport.frame(complete("rt-1", 22))
+            runCurrent()
+            h.drop()
+            gate.complete(Unit)
+            runCurrent()
+
+            val turn = controller.state.value.turns.last()
+            assertEquals("the turn is there, with its picture", "see this", turn.prompt)
+            assertEquals(listOf("one.png"), turn.attachments.map { it.name })
+            assertTrue("and says the message has not left the phone", controller.state.value.unsent)
+            assertEquals(id, turn.submission?.id)
+            assertEquals("not the composer's", "", controller.state.value.draft)
+            assertTrue(controller.state.value.staged.isEmpty())
+            assertNull("and no line about a picture", controller.state.value.composerNote)
+            assertEquals(setOf("$id-0"), keptPictures(dir))
+
+            // the socket dropped with events seen on it: the client asks for what came since, as at any reconnect
+            h.back(this, plainRows)
+            settle()
+            h.transport.answerLatest("session.events.since", TestFrames.eventsSinceResult("e2", latestSeq = 22, truncated = false))
+            settle()
+            assertEquals(1, h.frames("image.attach_bytes").size)
+            h.transport.answerLatest("image.attach_bytes", staged("/home/user/cache/images/upload-1.png"))
+            settle()
+            assertEquals(listOf("image/png /home/user/cache/images/upload-1.png"), h.named())
+            answered(h)
+            assertEquals(Submission(id, admitted = true), controller.state.value.turns.last().submission)
+            assertTrue("nothing is kept once Hermes has it", outbox.all().isEmpty() && keptPictures(dir).isEmpty())
+        } finally {
+            h.client.stop()
+            runCurrent()
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `a picture the server refuses as its message goes sends nothing, the message back in the composer with the line, and its entry leaves`() = wired { h ->
+        val controller = openChat(h)
+        h.drop()
+        offlinePicture(controller)
+        controller.edit("see this")
+        controller.send()
+        runCurrent()
+        assertEquals(1, h.entries().size)
+
+        h.back(this, plainRows)
+        settle()
+        h.transport.refuseLatest("image.attach_bytes", -32602, "invalid params")
+        settle()
+
+        assertEquals("no prompt goes out for it", emptyList<JsonObject>(), h.frames("prompt.submit"))
+        assertEquals("the turn does not stay", listOf("Hi"), controller.state.value.turns.map { it.prompt })
+        assertEquals("the message is back in the composer", "see this", controller.state.value.draft)
+        val tile = controller.state.value.staged.single()
+        assertEquals("one.png", tile.attachment.name)
+        assertEquals("its tile is the failed-upload one", KargaAttachState.Failed(ATTACH_FAILED_REASON), tile.attachment.state)
+        assertNull("nothing goes up for it again by itself", tile.held)
+        assertEquals("with the line that says so", KargaChatCopy.ATTACH_FAILED_NOTE, controller.state.value.composerNote)
+        assertTrue("and its entry leaves", h.entries().isEmpty())
+
+        // the cross is how a person sends without it
+        controller.removeAttachment(tile.id)
+        controller.send()
+        settle()
+        assertEquals(1, h.frames("prompt.submit").size)
+        assertFalse("a message without pictures carries no key", h.params("prompt.submit").containsKey("attachments"))
+        answered(h)
+    }
+
+    @Test
+    fun `a picture the server says it did not keep, as its message goes, sends nothing, as one it refused`() = wired { h ->
+        val (controller, _) = puttingUp(h)
+        h.transport.answerLatest("image.attach_bytes", """{"attached":false}""")
+        settle()
+
+        assertEquals("no prompt goes out for it", 1, h.frames("prompt.submit").size)
+        assertEquals("the turn does not stay", listOf("Hi", "look"), controller.state.value.turns.map { it.prompt })
+        assertEquals("the message is back in the composer", "see this", controller.state.value.draft)
+        assertEquals(KargaAttachState.Failed(ATTACH_FAILED_REASON), controller.state.value.staged.single().attachment.state)
+        assertEquals(KargaChatCopy.ATTACH_FAILED_NOTE, controller.state.value.composerNote)
+        assertTrue(h.entries().isEmpty())
+    }
+
+    @Test
+    fun `Edit on a message not sent yet gives its picture back Ready with its bytes, and its entry and file leave`() = runTest {
+        val dir = Files.createTempDirectory("karga-edit").toFile()
+        val outbox = FileMessageOutbox.from(dir, io = Dispatchers.Unconfined)
+        val h = Harness(this, outbox)
+        h.start()
+        try {
+            val controller = openChat(h)
+            h.drop()
+            offlinePicture(controller)
+            controller.edit("see this")
+            controller.send()
+            settle()
+            assertEquals(setOf("${controller.state.value.turns.last().submission!!.id}-0"), keptPictures(dir))
+
+            controller.takeBackUnsent()
+            runCurrent()
+            val tile = controller.state.value.staged.single()
+            assertEquals(KargaAttachState.Ready, tile.attachment.state)
+            assertNotNull("its bytes, still on the phone", tile.held)
+            assertNull("nothing is up", tile.path)
+            assertEquals("see this", controller.state.value.draft)
+            assertTrue("nothing is kept of it", outbox.all().isEmpty() && keptPictures(dir).isEmpty())
+
+            h.back(this, plainRows)
+            settle()
+            assertEquals("and nothing goes out for it again by itself", emptyList<JsonObject>(), h.frames("image.attach_bytes"))
+            assertEquals(emptyList<JsonObject>(), h.frames("prompt.submit"))
+        } finally {
+            h.client.stop()
+            runCurrent()
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `Stop during the upload sends nothing and keeps nothing, and Retry puts the picture up again under the same id`() = wired { h ->
+        val (controller, id) = puttingUp(h)
+        val from = h.transport.sent.size
+
+        controller.stop()
+        settle()
+        val stopped = controller.state.value.turns.last()
+        assertEquals(TypedChatTurn.Status.Interrupted, stopped.status)
+        assertEquals(Submission(id, admitted = false), stopped.submission)
+        assertEquals("no prompt went out for it", emptyList<String>(), h.calls(from).filter { it == "prompt.submit" })
+        assertTrue("and nothing is kept", h.entries().isEmpty())
+
+        controller.retry()
+        settle()
+        assertEquals(listOf("image.attach_bytes"), h.calls(from))
+        assertEquals("its bytes, again", "AQID", h.params("image.attach_bytes").getValue("content_base64").jsonPrimitive.content)
+        h.transport.answerLatest("image.attach_bytes", staged("/home/user/cache/images/upload-2.png"))
+        settle()
+        assertEquals(listOf("image.attach_bytes", "prompt.submit"), h.calls(from))
+        assertEquals("under the same id", id, h.params("prompt.submit").getValue("submission_id").jsonPrimitive.content)
+        assertEquals(listOf("image/png /home/user/cache/images/upload-2.png"), h.named())
+        // a Retry under the id is a repeat (BL-11): the rows are read once after the admission, and name the turn the phone's own
+        answered(h)
+        h.transport.answerLatest("session.resume", seeThisRunning)
+        settle()
+        assertEquals(Submission(id, admitted = true), controller.state.value.turns.last().submission)
+        assertTrue(h.entries().isEmpty())
+    }
+
+    @Test
+    fun `a bot switch during the upload leaves the message its chat's, with its file, and that chat sends it once when it is opened again`() = runTest {
+        val dir = Files.createTempDirectory("karga-switch").toFile()
+        val outbox = FileMessageOutbox.from(dir, io = Dispatchers.Unconfined)
+        val h = Harness(this, outbox)
+        h.start()
+        try {
+            val (controller, id) = puttingUp(h)
+            assertEquals("kept before anything goes, and still", setOf("$id-0"), keptPictures(dir))
+
+            controller.switchBot(null, "")
+            runCurrent()
+            assertTrue("nothing is on screen of it", controller.state.value.turns.isEmpty() && controller.state.value.waiting.isEmpty() && controller.state.value.staged.isEmpty())
+            assertEquals("the message is still its chat's", OutboundMessage.State.Waiting, outbox.of("stored-1").single().state)
+            assertEquals("with its file", setOf("$id-0"), keptPictures(dir))
+
+            // the chat is opened again, as the drawer does
+            assertTrue(controller.openChat("stored-1"))
+            runCurrent()
+            repeat(2) {
+                h.transport.answerLatest("session.resume", plainRows)
+                repeat(4) { runCurrent() }
+            }
+            assertEquals("sent once, as its chat opens", 2, h.frames("image.attach_bytes").size)
+            assertEquals("the same bytes, from its file", "AQID", h.params("image.attach_bytes").getValue("content_base64").jsonPrimitive.content)
+            h.transport.answerLatest("image.attach_bytes", staged("/home/user/cache/images/upload-2.png"))
+            repeat(4) { runCurrent() }
+            assertEquals(2, h.frames("prompt.submit").size)
+            assertEquals(id, h.params("prompt.submit").getValue("submission_id").jsonPrimitive.content)
+            assertEquals(listOf("image/png /home/user/cache/images/upload-2.png"), h.named())
+            answered(h)
+            assertTrue("Hermes has it: nothing is kept", outbox.all().isEmpty() && keptPictures(dir).isEmpty())
+        } finally {
+            h.client.stop()
+            runCurrent()
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `New chat during the upload leaves the message its chat's, with its file, and the new chat shows nothing of it`() = runTest {
+        val dir = Files.createTempDirectory("karga-new").toFile()
+        val outbox = FileMessageOutbox.from(dir, io = Dispatchers.Unconfined)
+        val h = Harness(this, outbox)
+        h.start()
+        try {
+            val (controller, id) = puttingUp(h)
+
+            controller.newChat()
+            runCurrent()
+            assertTrue("the new chat shows nothing of it", controller.state.value.turns.isEmpty() && controller.state.value.waiting.isEmpty() && controller.state.value.staged.isEmpty())
+            assertEquals(OutboundMessage.State.Waiting, outbox.of("stored-1").single().state)
+            assertEquals(setOf("$id-0"), keptPictures(dir))
+        } finally {
+            h.client.stop()
+            runCurrent()
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `a restart during the upload sends the message once, with its picture from its file`() = runTest {
+        val dir = Files.createTempDirectory("karga-restart").toFile()
+        val outbox = FileMessageOutbox.from(dir, io = Dispatchers.Unconfined)
+        val before = Harness(this, outbox)
+        before.start()
+        val (_, id) = puttingUp(before)
+        // the app stops while the picture is going up
+        before.client.stop()
+        runCurrent()
+        assertEquals(OutboundMessage.State.Waiting, outbox.of("stored-1").single().state)
+        assertEquals(setOf("$id-0"), keptPictures(dir))
+
+        val again = Harness(this, outbox)
+        again.start()
+        try {
+            openedAgain(again)
+            assertEquals("sent once, as the chat opens", 1, again.frames("image.attach_bytes").size)
+            assertEquals("the same bytes, from its file", "AQID", again.params("image.attach_bytes").getValue("content_base64").jsonPrimitive.content)
+            again.transport.answerLatest("image.attach_bytes", staged("/home/user/cache/images/upload-2.png"))
+            repeat(4) { runCurrent() }
+            assertEquals(id, again.params("prompt.submit").getValue("submission_id").jsonPrimitive.content)
+            assertEquals(listOf("image/png /home/user/cache/images/upload-2.png"), again.named())
+            again.transport.answerLatest("prompt.submit", """{"status":"streaming","admission":"started"}""")
+            repeat(4) { runCurrent() }
+            assertTrue("Hermes has it: nothing is kept", again.entries().isEmpty() && keptPictures(dir).isEmpty())
+        } finally {
+            again.client.stop()
+            runCurrent()
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `on the older wire a picture added with no network goes up on the session right before its prompt, and a lost answer ends the turn as today`() = wired(authority = false) { h ->
+        val controller = openChat(h)
+        h.drop()
+        offlinePicture(controller)
+        controller.edit("see this")
+        val from = h.transport.sent.size
+        controller.send()
+        settle()
+        assertTrue(controller.state.value.unsent)
+        assertEquals("nothing goes out while the socket is down", from, h.transport.sent.size)
+
+        h.back(this, plainRows)
+        settle()
+        assertEquals("put up on the session first, and the prompt waits for it", listOf("image.attach_bytes"), h.fromThePicture())
+        h.transport.answerLatest("image.attach_bytes", staged("/home/user/cache/images/upload-1.png"))
+        settle()
+        assertEquals("then the prompt", listOf("image.attach_bytes", "prompt.submit"), h.fromThePicture())
+        assertFalse("the older wire's frame, as before", h.params("prompt.submit").containsKey("attachments") || h.params("prompt.submit").containsKey("submission_id"))
+        // the socket drops before the answer: the turn ends as interrupted, as a lost answer does there
+        h.drop()
+        settle()
+        val turn = controller.state.value.turns.last()
+        assertEquals(TypedChatTurn.Status.Interrupted, turn.status)
+        assertNotNull("its picture is the phone's still, for a Retry", turn.staged.single().held)
+        assertTrue("and nothing is owed for it", h.entries().isEmpty())
+
+        // Retry is a new message there, as before: the picture goes up again with it (the second drop's backoff is the longer)
+        advanceTimeBy(1_000)
+        runCurrent()
+        h.back(this, plainRows)
+        settle()
+        val again = h.transport.sent.size
+        controller.retry()
+        settle()
+        // the lost send left its picture on the session, not knowing whether its prompt took it: that comes off first
+        assertEquals("the picture the lost send left on the session comes off first", listOf("image.detach"), h.calls(again))
+        h.transport.answerLatest("image.detach", """{"detached":true,"count":0}""")
+        settle()
+        assertEquals(listOf("image.detach", "image.attach_bytes"), h.calls(again))
+        h.transport.answerLatest("image.attach_bytes", staged("/home/user/cache/images/upload-2.png"))
+        settle()
+        assertEquals("and the new message's picture goes up, then its prompt", listOf("image.detach", "image.attach_bytes", "prompt.submit"), h.calls(again))
+        assertEquals(2, h.frames("prompt.submit").size)
+        assertFalse(h.params("prompt.submit").containsKey("submission_id"))
+        answered(h, userRow = ""","user_row_id":5""")
+        assertEquals(TypedChatTurn.Status.Sending, controller.state.value.turns.last().status)
+    }
+
+    @Test
+    fun `on the older wire Stop during the upload takes the picture off the session before the next prompt there, and Retry puts it up again`() = wired(authority = false) { h ->
+        val (controller, _) = puttingUp(h)
+        controller.stop()
+        settle()
+        assertEquals(TypedChatTurn.Status.Interrupted, controller.state.value.turns.last().status)
+        // the upload is not cut: its answer is waited for, so the server's place for the picture is known
+        assertEquals("nothing more is asked of the stopped send", 1, h.frames("image.attach_bytes").size)
+        h.transport.answerLatest("image.attach_bytes", staged("/home/user/cache/images/upload-1.png"))
+        settle()
+        assertEquals("and its prompt never goes out", 1, h.frames("prompt.submit").size)
+        val from = h.transport.sent.size
+
+        controller.retry()
+        settle()
+        assertEquals("the picture the stopped send left on the session comes off first", listOf("image.detach"), h.calls(from))
+        h.transport.answerLatest("image.detach", """{"detached":true,"count":0}""")
+        settle()
+        assertEquals(listOf("image.detach", "image.attach_bytes"), h.calls(from))
+        h.transport.answerLatest("image.attach_bytes", staged("/home/user/cache/images/upload-2.png"))
+        settle()
+        assertEquals(listOf("image.detach", "image.attach_bytes", "prompt.submit"), h.calls(from))
+        assertFalse("a new message there, as before", h.params("prompt.submit").containsKey("submission_id"))
+        answered(h, userRow = ""","user_row_id":5""")
+        assertEquals(TypedChatTurn.Status.Sending, controller.state.value.turns.last().status)
+    }
+
+    @Test
+    fun `a restart during the submit, with a picture the send put up itself, sends the message again under its id with the picture from its file`() = runTest {
+        val dir = Files.createTempDirectory("karga-restart-submit").toFile()
+        val outbox = FileMessageOutbox.from(dir, io = Dispatchers.Unconfined)
+        val before = Harness(this, outbox)
+        before.start()
+        val (_, id) = puttingUp(before)
+        before.transport.answerLatest("image.attach_bytes", staged("/home/user/cache/images/upload-1.png"))
+        settle()
+        assertEquals("its prompt is out, and not yet answered", 2, before.frames("prompt.submit").size)
+        // the app stops before any answer
+        before.client.stop()
+        runCurrent()
+        val left = outbox.of("stored-1").single()
+        assertEquals(OutboundMessage.State.Sent, left.state)
+        assertNull("the entry knows no place on the server: the send keeps that to itself", left.items.single().path)
+        assertEquals("and keeps the picture's file", "$id-0", left.items.single().file)
+
+        val again = Harness(this, outbox)
+        again.start()
+        try {
+            val controller = openedAgain(again)
+            assertEquals("the picture goes up again from its file, for the message alone", 1, again.frames("image.attach_bytes").size)
+            assertEquals("the same bytes", "AQID", again.params("image.attach_bytes").getValue("content_base64").jsonPrimitive.content)
+            again.transport.answerLatest("image.attach_bytes", staged("/home/user/cache/images/upload-2.png"))
+            repeat(4) { runCurrent() }
+            assertEquals(listOf("image.attach_bytes", "prompt.submit"), again.calls().dropWhile { it != "image.attach_bytes" })
+            assertEquals("under its id", id, again.params("prompt.submit").getValue("submission_id").jsonPrimitive.content)
+            assertEquals(listOf("image/png /home/user/cache/images/upload-2.png"), again.named())
+            again.transport.answerLatest("prompt.submit", """{"status":"streaming","admission":"started"}""")
+            repeat(4) { runCurrent() }
+            // a repeat's answer reads the rows once, as before
+            again.transport.answerLatest("session.resume", takenAs(id))
+            repeat(4) { runCurrent() }
+            assertEquals(Submission(id, admitted = true), controller.state.value.turns.last().submission)
+            assertTrue("Hermes has it: nothing is kept", again.entries().isEmpty() && keptPictures(dir).isEmpty())
+        } finally {
+            again.client.stop()
+            runCurrent()
+            dir.deleteRecursively()
+        }
+    }
+
+    /**
+     * Where the message with its picture on the phone is when the person acts. [Upload] and [Submit] come with the socket
+     * up from the start; the two after offline come as a message sent with the socket down goes once it is back, which is
+     * where Edit is offered: all the while the message is not taken.
+     */
+    private enum class Moment { NoConnection, Upload, Submit, UploadAfterOffline, SubmitAfterOffline }
+
+    /** What the person does meanwhile: takes the message back to edit it, stops the chat, opens a new chat or another bot's, leaving the message its chat's. */
+    private enum class Act { Edit, Stop, NewChat, AnotherChat }
+
+    /** The message "see this" with its picture on the phone, sent with the socket down: its turn is there and says so. */
+    private suspend fun TestScope.sentOffline(h: Harness): Pair<TypedChatController, String> {
+        val controller = openChat(h)
+        h.drop()
+        offlinePicture(controller)
+        controller.edit("see this")
+        controller.send()
+        settle()
+        assertTrue("the turn is there, and says the message has not left the phone", controller.state.value.unsent)
+        return controller to controller.state.value.turns.last().submission!!.id
+    }
+
+    /** The chat at [moment]: "see this" sent with its picture on the phone and not yet taken by the server. The controller and the message's id. */
+    private suspend fun TestScope.atMoment(h: Harness, moment: Moment): Pair<TypedChatController, String> = when (moment) {
+        Moment.NoConnection -> sentOffline(h)
+        Moment.Upload -> puttingUp(h)
+        Moment.Submit -> {
+            val (controller, id) = puttingUp(h)
+            h.transport.answerLatest("image.attach_bytes", staged("/home/user/cache/images/upload-1.png"))
+            settle()
+            assertEquals("its prompt is out, and not yet answered", 2, h.frames("prompt.submit").size)
+            controller to id
+        }
+        Moment.UploadAfterOffline, Moment.SubmitAfterOffline -> {
+            val (controller, id) = sentOffline(h)
+            h.back(this, plainRows)
+            settle()
+            assertEquals("the socket is back, and its picture is going up", 1, h.frames("image.attach_bytes").size)
+            if (moment == Moment.SubmitAfterOffline) {
+                h.transport.answerLatest("image.attach_bytes", staged("/home/user/cache/images/upload-1.png"))
+                settle()
+                assertEquals("its prompt is out, and not yet answered", 1, h.frames("prompt.submit").size)
+            }
+            controller to id
+        }
+    }
+
+    /** `session.resume`'s answer as the repeat of "see this" reads it: the turn that runs is the phone's own, with its text so far, and its user row says which message it is. */
+    private fun takenAs(id: String) =
+        """{"session_id":"rt-1","stored_session_id":"stored-1","message_count":3,"messages":[{"role":"user","text":"Hi"},{"role":"assistant","text":"Hello"},""" +
+            """{"role":"user","text":"see this","row_id":5,"display_metadata":{"submission_id":"$id"}}],"running":true,"info":{},"inflight":{"user":"see this","assistant":"","streaming":true}}"""
+
+    @Test
+    fun `Edit, Stop, New chat and another chat over a message with its picture not yet taken lose no picture, put none on another message, and leave no file`() = runTest {
+        // the cells of BL-12's point 4 without a wire test of their own: the rest are above, one test each
+        val cells = listOf(
+            Act.Edit to Moment.UploadAfterOffline, Act.Edit to Moment.SubmitAfterOffline,
+            Act.Stop to Moment.NoConnection, Act.Stop to Moment.Submit,
+            Act.NewChat to Moment.NoConnection, Act.NewChat to Moment.Submit,
+            Act.AnotherChat to Moment.NoConnection, Act.AnotherChat to Moment.Submit,
+        )
+        for ((act, moment) in cells) {
+            val cell = "$act during $moment"
+            val dir = Files.createTempDirectory("karga-cell").toFile()
+            val outbox = FileMessageOutbox.from(dir, io = Dispatchers.Unconfined)
+            val h = Harness(this, outbox, InMemorySentImageStore())
+            h.start()
+            try {
+                val (controller, id) = atMoment(h, moment)
+                assertEquals("$cell: its picture's file is kept before anything goes", setOf("$id-0"), keptPictures(dir))
+                val turnsBefore = controller.state.value.turns.map { it.prompt }.filter { it != "see this" }
+                when (act) {
+                    Act.Edit -> {
+                        controller.takeBackUnsent()
+                        runCurrent()
+                    }
+                    Act.Stop -> {
+                        controller.stop()
+                        settle()
+                    }
+                    Act.NewChat -> {
+                        controller.newChat()
+                        runCurrent()
+                    }
+                    Act.AnotherChat -> {
+                        controller.switchBot(null, "")
+                        runCurrent()
+                    }
+                }
+                when (act) {
+                    Act.Edit -> {
+                        assertEquals("$cell: the turn does not stay", turnsBefore, controller.state.value.turns.map { it.prompt })
+                        val tile = controller.state.value.staged.single()
+                        assertEquals("$cell: the picture is the composer's, Ready", KargaAttachState.Ready, tile.attachment.state)
+                        assertNotNull("$cell: with its bytes, still on the phone", tile.held)
+                        assertNull("$cell: and nothing is up that a message would name", tile.path)
+                        assertEquals("$cell: with its text", "see this", controller.state.value.draft)
+                        assertTrue("$cell: nothing is kept of it", outbox.all().isEmpty() && keptPictures(dir).isEmpty())
+                    }
+                    Act.Stop -> {
+                        val stopped = controller.state.value.turns.last()
+                        assertEquals("$cell: the turn is interrupted", TypedChatTurn.Status.Interrupted, stopped.status)
+                        assertEquals(Submission(id, admitted = false), stopped.submission)
+                        assertNotNull("$cell: its picture is the phone's still, for a Retry", stopped.staged.single().held)
+                        assertTrue("$cell: nothing is kept of it", outbox.all().isEmpty() && keptPictures(dir).isEmpty())
+                    }
+                    Act.NewChat, Act.AnotherChat -> {
+                        val state = controller.state.value
+                        assertTrue("$cell: nothing is on screen of it", state.turns.isEmpty() && state.waiting.isEmpty() && state.staged.isEmpty())
+                        assertEquals(
+                            "$cell: the message is still its chat's, Sent once its frame went out and Waiting before",
+                            if (moment == Moment.Submit) OutboundMessage.State.Sent else OutboundMessage.State.Waiting,
+                            outbox.of("stored-1").single().state,
+                        )
+                        assertEquals("$cell: with its file, and no other", setOf("$id-0"), keptPictures(dir))
+                    }
+                }
+                if (moment == Moment.NoConnection) {
+                    h.back(this, plainRows)
+                    settle()
+                }
+
+                // its picture goes up once more, for its message: the entry of one that left while its picture was going up, or
+                // its prompt was out, knows no place on the server (the send keeps that to itself), so it is put up again from its file
+                val uploads = h.frames("image.attach_bytes").size
+                val underItsId = act != Act.Edit
+                when (act) {
+                    Act.Edit -> {
+                        controller.send()
+                        settle()
+                    }
+                    Act.Stop -> {
+                        controller.retry()
+                        settle()
+                    }
+                    Act.NewChat, Act.AnotherChat -> {
+                        // a message where the person went to names none of it
+                        controller.edit("elsewhere")
+                        controller.send()
+                        runCurrent()
+                        h.transport.frame(
+                            TestFrames.respondTo(
+                                h.transport.sent.last { it.contains("\"session.create\"") },
+                                """{"session_id":"rt-7","stored_session_id":"stored-7","message_count":0,"messages":[],"info":{}}""",
+                            ),
+                        )
+                        runCurrent()
+                        assertFalse("$cell: a message in another chat names no picture of it", h.params("prompt.submit").containsKey("attachments"))
+                        assertEquals("rt-7", h.params("prompt.submit").getValue("session_id").jsonPrimitive.content)
+                        h.transport.answerLatest("prompt.submit", """{"status":"streaming","admission":"started"}""")
+                        settle()
+                        h.transport.frame(complete("rt-7", 1))
+                        settle()
+                        assertFalse("$cell: the reply there has ended", controller.state.value.busy)
+                        // and its own chat is opened again, as the drawer does
+                        assertTrue("$cell: its chat opens again", controller.openChat("stored-1"))
+                        runCurrent()
+                        repeat(2) {
+                            h.transport.answerLatest("session.resume", plainRows)
+                            settle()
+                        }
+                    }
+                }
+                assertEquals("$cell: its picture goes up once, for its message", uploads + 1, h.frames("image.attach_bytes").size)
+                h.transport.answerLatest("image.attach_bytes", staged("/home/user/cache/images/upload-2.png"))
+                settle()
+                assertEquals("$cell: and is named by its message, alone", listOf("image/png /home/user/cache/images/upload-2.png"), h.named())
+                val submit = h.params("prompt.submit")
+                assertEquals("$cell: in its chat", "rt-1", submit.getValue("session_id").jsonPrimitive.content)
+                val sentAs = submit.getValue("submission_id").jsonPrimitive.content
+                if (underItsId) assertEquals("$cell: under its id", id, sentAs) else assertTrue("$cell: as the message typed again, under a new id", sentAs != id)
+                // the turn on screen holds its picture as its message goes. What it shows after a repeat's rows are read is the
+                // rows', with the thumbnails the send carried filed under its row: none with these bytes, which decode to no picture
+                assertEquals("$cell: the turn holds its picture", listOf("one.png"), controller.state.value.turns.last().attachments.map { it.name })
+                val admittedAt = h.transport.sent.size
+                h.transport.answerLatest("prompt.submit", """{"status":"streaming","admission":"started"}""")
+                settle()
+                // a repeat under the id reads the rows once after its admission (BL-11): the turn that runs is the phone's own, and
+                // its row says which message it is, so the pictures sent with it are filed under it
+                if (h.transport.sent.drop(admittedAt).any { it.contains("\"session.resume\"") }) {
+                    h.transport.answerLatest("session.resume", takenAs(sentAs))
+                    settle()
+                }
+                val turn = controller.state.value.turns.last()
+                assertEquals("$cell: Hermes has it", Submission(sentAs, admitted = true), turn.submission)
+                assertTrue("$cell: nothing is kept: no entry, no file", outbox.all().isEmpty() && keptPictures(dir).isEmpty())
+            } finally {
+                h.client.stop()
+                runCurrent()
+                dir.deleteRecursively()
+            }
+        }
+    }
+
+    @Test
+    fun `on the older wire a Retry sent while a stopped send still waits for its upload's answer is not held up for it`() = wired(authority = false) { h ->
+        val (controller, _) = puttingUp(h)
+        controller.stop()
+        settle()
+        val from = h.transport.sent.size
+
+        controller.retry()
+        settle()
+        // the stopped send waits for its upload's answer to its end, to know the picture's place on the session; the next send
+        // waits for nothing of it. What no answer has named yet cannot come off before this prompt, which takes it too
+        assertEquals("the next send's upload goes out at once, behind no wait of the stopped one's", listOf("image.attach_bytes"), h.calls(from))
     }
 
     private companion object {

@@ -33,7 +33,7 @@ class TypedChatAttachTest {
                 return emptyFlow()
             }
 
-            override suspend fun attach(name: String, mime: String, bytes: ByteArray): AttachedRef? = AttachedRef("@file:/tmp/notes.txt")
+            override suspend fun attach(name: String, mime: String, bytes: ByteArray): AttachOutcome = AttachOutcome.Up("@file:/tmp/notes.txt")
         }, this, previewDispatcher = Dispatchers.Unconfined)
         controller.addAttachment("notes.txt", "1 KB", KargaAttachKind.File, "text/plain", ByteArray(4))
         runCurrent()
@@ -48,7 +48,7 @@ class TypedChatAttachTest {
     }
 
     @Test
-    fun `an attachment the server refuses shows as failed and is not sent`() = runTest {
+    fun `an attachment the server refuses shows as failed, and its message stays in the composer without going`() = runTest {
         val sent = mutableListOf<String>()
         val controller = TypedChatController(object : TypedChatPort {
             override fun send(text: String): Flow<TypedChatUpdate> {
@@ -56,7 +56,7 @@ class TypedChatAttachTest {
                 return emptyFlow()
             }
 
-            override suspend fun attach(name: String, mime: String, bytes: ByteArray): AttachedRef? = null
+            override suspend fun attach(name: String, mime: String, bytes: ByteArray): AttachOutcome = AttachOutcome.Refused
         }, this, previewDispatcher = Dispatchers.Unconfined)
         controller.addAttachment("big.bin", "12 MB", KargaAttachKind.File, "application/octet-stream", ByteArray(4))
         runCurrent()
@@ -64,7 +64,17 @@ class TypedChatAttachTest {
         controller.edit("hi")
         controller.send()
         runCurrent()
+        // BL-12: the text never goes without the file the person staged with it
+        assertEquals(emptyList<String>(), sent)
+        assertEquals("hi", controller.state.value.draft)
+        assertEquals("big.bin", controller.state.value.staged.single().attachment.name)
+        assertEquals(com.karga.android.ui.karga.chat.KargaChatCopy.ATTACH_FAILED_NOTE, controller.state.value.composerNote)
+        // the cross is how a person sends without it
+        controller.removeAttachment(controller.state.value.staged.single().id)
+        controller.send()
+        runCurrent()
         assertEquals(listOf("hi"), sent)
+        assertTrue(controller.state.value.staged.isEmpty())
         controller.newChat()
     }
 }
@@ -97,7 +107,7 @@ class TypedChatPictureSendTest {
             }
 
             // an image has no text reference (F19.03): the server takes the bytes and nothing goes into the prompt
-            override suspend fun attach(name: String, mime: String, bytes: ByteArray): AttachedRef? = AttachedRef(null)
+            override suspend fun attach(name: String, mime: String, bytes: ByteArray): AttachOutcome = AttachOutcome.Up(null)
         }, this, previewDispatcher = Dispatchers.Unconfined)
         controller.addAttachment("IMG_0004.jpg", "2.4 MB", KargaAttachKind.Image, "image/jpeg", picture(320, 240))
         runCurrent()
@@ -120,7 +130,7 @@ class TypedChatPictureSendTest {
         val controller = TypedChatController(object : TypedChatPort {
             override fun send(text: String): Flow<TypedChatUpdate> = emptyFlow()
             override fun send(text: String, pictures: List<SentPicture>): Flow<TypedChatUpdate> { handed += pictures; return emptyFlow() }
-            override suspend fun attach(name: String, mime: String, bytes: ByteArray): AttachedRef? = AttachedRef("@file:/tmp/notes.txt")
+            override suspend fun attach(name: String, mime: String, bytes: ByteArray): AttachOutcome = AttachOutcome.Up("@file:/tmp/notes.txt")
         }, this, previewDispatcher = Dispatchers.Unconfined)
         controller.addAttachment("notes.txt", "1 KB", KargaAttachKind.File, "text/plain", ByteArray(4))
         runCurrent()

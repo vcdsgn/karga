@@ -8,6 +8,7 @@ import com.karga.android.stt.SttController
 import com.karga.android.stt.SttEngine
 import com.karga.android.stt.SttResult
 import com.karga.android.stt.SttSession
+import com.karga.android.ui.chat.AttachOutcome
 import com.karga.android.ui.chat.ChatBranchResult
 import com.karga.android.ui.chat.ChatExportResult
 import com.karga.android.ui.chat.ChatPinResult
@@ -248,7 +249,7 @@ class DemoChatTest {
         assertEquals(ChatBranchResult.Unsupported, port.branchChat("demo-nas", "key"))
         assertEquals(false, port.deleteChat("demo-nas"))
         assertNull(port.setApprovalMode("manual"))
-        assertNull(port.attach("notes.txt", "text/plain", byteArrayOf(1)))
+        assertEquals(AttachOutcome.Refused, port.attach("notes.txt", "text/plain", byteArrayOf(1)))
         assertNull(port.switchModel("other", "provider", "high"))
         assertNull(port.setDefaultModel("other", "provider"))
         assertEquals(SettingResult.Refused, port.setReasoningEffort("low"))

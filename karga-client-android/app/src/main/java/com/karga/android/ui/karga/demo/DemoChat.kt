@@ -185,7 +185,7 @@ internal class DemoChatPort(private val ask: () -> Unit) : TypedChatPort {
 
     override suspend fun setApprovalMode(mode: String): Boolean? = refused(null)
 
-    override suspend fun attach(name: String, mime: String, bytes: ByteArray): com.karga.android.ui.chat.AttachedRef? = refused(null)
+    override suspend fun attach(name: String, mime: String, bytes: ByteArray): com.karga.android.ui.chat.AttachOutcome = refused(com.karga.android.ui.chat.AttachOutcome.Refused)
 
     override suspend fun switchModel(model: String, providerSlug: String, effort: String?, confirm: Boolean): ModelSwitch? = refused(null)
 

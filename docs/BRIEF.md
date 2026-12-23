@@ -155,7 +155,7 @@ Written 2026-12-22 from a read of the whole repository at `a2ff4516`, the open i
 | Lane | Files | Order |
 | --- | --- | --- |
 | Server push | `C/observer.rs` | BL-05 |
-| Chat core | `A/ui/karga/chat/GatewayChatPort.kt`, `A/ui/chat/TypedChat.kt` | BL-12, BL-54, BL-57, BL-56, BL-40, BL-31, BL-32 |
+| Chat core | `A/ui/karga/chat/GatewayChatPort.kt`, `A/ui/chat/TypedChat.kt` | BL-54, BL-57, BL-56, BL-40, BL-31, BL-32 |
 | Notices | `A/notify/`, `A/ClientRuntime.kt`, `A/MainActivity.kt` | BL-14, BL-15, BL-35, BL-33 |
 | Screens | `A/ui/chat/KargaChatScreen.kt`, `KargaChatStage.kt`, `KargaChatsHost.kt` | BL-20 to BL-27, then BL-36, BL-37, BL-46 |
 | Mac | `karga-client-macos/` | BL-50, BL-51, BL-52 |
@@ -171,17 +171,6 @@ Lane: server push · Size M · Priority 1 · New · Built; the device step is op
 The wake watcher rings at once, and once per prompt, for the events and the requests by which Hermes asks, for a prompt that already waits when it attaches to a chat, and for a chat it does not hold (DESIGN.md, Notifications).
 
 **Done.** On a device in Instant mode, with the app closed: a command that needs approval brings a notice, and the tap opens the card (BL-14).
-
-#### BL-12 A picture belongs to its message
-Lane: chat core · Size S · Priority 1 · Closes #21 (points 3 and 4) · Built, but for the bytes on disk
-
-Each message names its own pictures (DESIGN.md §6, Sends). Their bytes are in memory only, so a waiting message with a picture comes back after a restart with the tile "Attach it again".
-
-**Change.** Keep the bytes in the outbox's folder until Hermes has the message, so that the message survives a restart with its picture (decided; it replaces the tile of W8 wherever the bytes are there).
-
-**Tests.** A waiting message with a picture, a restart: it goes with its picture, once. A file that is gone: the tile.
-
-**Done.** On a device: a picture and a text sent offline, the app ended, the network back: one row with one picture.
 
 #### BL-14 A tapped notice opens what it announced
 Lane: notices · Size S · Priority 1 · #22 requirement 3 · Built; a job result's notice is not proven
@@ -241,7 +230,7 @@ Lane: screens · Size M · Priority 1 · F10.04 · *Read*; Retry *Proven*
 **Change**
 1. Pass the turn an action belongs to. Copy copies that reply. Select text opens it as selectable text. The sheet closes on every action.
 2. Branch from here: `session.mutate` branch at that row (K37), then the new chat opens. If the server route can branch a whole chat only, hide the action on older replies and record the gap; never branch at the wrong place.
-3. Retry sends that turn's prompt with its attachments (BL-12); one whose bytes are gone says so before it is sent.
+3. Retry sends that turn's prompt with its attachments; one whose bytes are gone says so before it is sent.
 4. Remove an action that cannot be offered, rather than leaving a dead row.
 
 **Tests.** One per action, on the last turn and on an older one, and Retry with a file (fails today).
@@ -564,6 +553,17 @@ Lane: chat core · Size S · Priority 3 · New · *Read*
 
 **Done.** The tests pass, and `question-offline` with a second tool shows every row once.
 
+#### BL-59 A file added without a connection waits like a picture
+Lane: chat core · Size S · Priority 3 · New · *Read*
+
+**Why.** A picture added with no connection stays on the phone and goes with its message. A file fails at once ("Could not attach. Try again."): Send then holds the message back, and the file has to be added again. On an older Hermes, a Retry pressed while a stopped send still uploads its picture can carry that picture twice.
+
+**Change.** Keep a file's bytes as a picture's are kept, attach it inside the send, and compose the prompt's reference then. On the older wire, take a stopped send's picture off the session as soon as its place is known.
+
+**Tests.** `GatewayChatPicturesTest`: a file added offline, a restart, the network back: one message with its file.
+
+**Done.** On a device: a text file sent offline arrives with its message.
+
 #### BL-55 Comments and tests say what the code does, not who asked for it
 Lane: any · Size S · Priority 3 · Hard rule 10 · *Read*
 
@@ -604,7 +604,7 @@ V1, V5 and V6 were answered on 2026-12-22: K82, K84 and K83.
 
 | # | Question | Recommended | Items |
 | --- | --- | --- | --- |
-| V2 | Lines for: a chat that is gone, one that could not be opened, a list that could not be read, a message waiting for the connection. | Drafts come with each item | BL-07, BL-10, BL-11, BL-25 |
+| V2 | The line for a list that could not be read. | A draft comes with the item | BL-25 |
 | V3 | Does the 1.4 s splash (K47) stay when the chat is ready sooner? | Keep the identity, end it when the chat is ready | BL-38 |
 | V4 | May a wake that finds nothing new still post "New activity — open Karga"? | No; only when the check itself failed | BL-15 |
 | V7 | The Mac's code cites a decision K81 (approvals go through `approval.respond`) that this file does not have. | Write it down as K81 | none |

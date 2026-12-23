@@ -8,6 +8,7 @@ import com.karga.android.net.InMemorySessionStore
 import com.karga.android.net.InMemoryWatermarks
 import com.karga.android.net.ScriptedTransport
 import com.karga.android.net.TestFrames
+import com.karga.android.ui.chat.AttachOutcome
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
@@ -105,7 +106,7 @@ class GatewayChatAttachTest {
         runCurrent()
         h.answerLatest("image.attach_bytes", """{"attached":true,"path":"$path","count":1}""")
         runCurrent()
-        assertEquals(path, attaching.await()?.path)
+        assertEquals(path, (attaching.await() as AttachOutcome.Up).path)
         return path
     }
 
@@ -209,6 +210,17 @@ class GatewayChatAttachTest {
         assertTrue(detaching.await())
         promptOnANewChat(it, restaged = null)
         assertEquals("attached once, on the first chat", 1, it.frames("image.attach_bytes").size)
+    }
+
+    @Test
+    fun `with no socket up a picture is not asked for, and the answer is that the upload was lost`() = wired {
+        it.transport.close(1001, "idle timeout")
+        runCurrent()
+        assertTrue(it.client.status.value is com.karga.android.net.TransportStatus.WaitingToRetry)
+        val from = it.transport.sent.size
+
+        assertEquals(AttachOutcome.Lost, it.port.attach("shot.png", "image/png", byteArrayOf(1, 2, 3)))
+        assertEquals("nothing went out for it", from, it.transport.sent.size)
     }
 
     private companion object {
