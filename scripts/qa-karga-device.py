@@ -351,7 +351,8 @@ def ask(phone, args):
         phone,
         QUESTION,
     )
-    phone.wait(re.compile("^Tea or coffee"), 120)
+    # the card, not its words: the bot does not always ask in the ones it was given
+    phone.wait(re.compile("^Pick one"), 120)
     phone.shot("asked")
     phone.note("asked.txt", "\n".join(phone.texts()))
 
@@ -399,6 +400,9 @@ def question_offline(phone, args):
     finally:
         phone.offline(False)
     phone.wait(re.compile("^Pick one"), 40)
+    # the card moves down when the line above the composer goes: a tap aimed before that lands on the row above
+    phone.wait_gone(re.compile("^Reconnecting"), 40)
+    time.sleep(1)
     phone.shot("online")
     answer_coffee(phone)
     phone.shot("answered")
@@ -542,6 +546,54 @@ def notices(phone, args):
     settled_shade(phone, "question", f"{who} has a question", "Open Karga to answer it.")
     phone.start()
     phone.tap("Skip", 30)
+
+
+@check
+def send_offline(phone, args):
+    """Two messages sent with no network, the first with the text of the last one, the app ended, the network back: both
+    arrive once, in their order (BL-11)."""
+    on_test_bot(phone, args)
+    send(phone, "Reply with one line: FIRST-42")
+    settled(phone, "^FIRST-42", 60)
+    phone.offline(True)
+    try:
+        time.sleep(6)
+        send(phone, "Reply with one line: FIRST-42")
+        send(phone, "Reply with one line: THIRD-42")
+        time.sleep(2)
+        phone.shot("waiting")
+        phone.note("waiting.txt", "\n".join(phone.texts()))
+        phone.stop()
+        phone.start()
+        time.sleep(8)
+        phone.shot("waiting-again")
+    finally:
+        phone.offline(False)
+    settled(phone, "^THIRD-42", 120)
+    time.sleep(3)
+    phone.shot("arrived")
+    # by where it stands: the chat's list is laid out from the bottom, and is read in that order
+    shown = sorted((box[1], text) for text, box, _ in phone.nodes() if re.search(r"(FIRST|THIRD)-42", text))
+    order = [text for _, text in shown]
+    print("on screen:", order)
+    asked = [text.split(": ")[1] for text in order if ": " in text]
+    said = [text for text in order if ": " not in text]
+    if asked != ["FIRST-42", "FIRST-42", "THIRD-42"] or said != asked:
+        raise Failed("the messages and their replies are not there once each, in order")
+
+
+@check
+def new_chat_twice(phone, args):
+    """Two new chats in one run of the app, the same message in each: the second shows its own turn alone (BL-11)."""
+    phone.stop()  # the first chat of a run and the ones after it are not the same case
+    for turn in ("first", "second", "third"):
+        on_test_bot(phone, args)
+        send(phone, "Reply with one line: SAME-42")
+        settled(phone, "^SAME-42", 60)
+        phone.shot(turn)
+        seen = [text for text in phone.texts() if text.endswith("SAME-42")]
+        if sorted(seen) != ["Reply with one line: SAME-42", "SAME-42"]:
+            raise Failed(f"the {turn} new chat shows {seen}")
 
 
 @check
