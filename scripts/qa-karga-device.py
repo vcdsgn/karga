@@ -56,15 +56,17 @@ class Phone:
 
     def raw(self, *args: str, check: bool = True) -> bytes:
         def call() -> subprocess.CompletedProcess[bytes]:
-            return subprocess.run([*ADB, *args], capture_output=True, timeout=40)
-
-        try:
-            done = call()
-        except subprocess.TimeoutExpired:
             try:
-                done = call()  # a slow link to the phone drops a call now and then: once more, then it fails
+                return subprocess.run([*ADB, *args], capture_output=True, timeout=40)
             except subprocess.TimeoutExpired:
-                raise Failed(f"adb {args[0]}: no answer from the phone") from None
+                return subprocess.CompletedProcess(args, 1, b"", b"no answer from the phone")
+
+        done = call()
+        # a slow link drops a call now and then, and some phones drop it for a while when their screen goes off
+        end = time.time() + 60
+        while check and done.returncode and time.time() < end:
+            time.sleep(3)
+            done = call()
         if check and done.returncode:
             raise Failed(f"adb {args[0]}: {done.stderr.decode(errors='replace').strip()[:200]}")
         return done.stdout
@@ -597,6 +599,125 @@ def new_chat_twice(phone, args):
 
 
 @check
+def notice_opens(phone, args):
+    """A notice's tap opens the chat it announced over the one on screen (BL-14). With --chat, an id of the test bot's:
+    the same intent starts an app that does not run, and that chat opens."""
+    if args.chat:
+        phone.stop()
+        phone.shell(
+            f"am start -n {PACKAGE}/com.karga.android.MainActivity"
+            f" --es com.karga.android.open_bot {shlex.quote(args.bot)}"
+            f" --es com.karga.android.open_wake_session {shlex.quote(args.chat)}"
+        )
+        settled(phone, r"(^|\n)WARM-42\s*$", 60)
+        phone.shot("cold")
+        return
+    if left := phone.notices():
+        raise Failed(f"a notice of an earlier chat is still there ({left[0]['title']!r}): its tap opens that chat")
+    on_test_bot(phone, args)
+    send(phone, "Write a story of about 250 words about a harbour. End with a last line that says only: WARM-42")
+    phone.wait("Stop", 30)
+    time.sleep(3)
+    phone.tap("New chat")
+    phone.wait("Ask anything")
+    phone.home()
+    notice = phone.wait_notice(180)
+    phone.tap_notice(notice["title"])
+    settled(phone, r"(^|\n)WARM-42\s*$", 60)
+    phone.shot("warm")
+
+
+def add_picture(phone, name):
+    """The picture [name], pushed to the phone by the caller of the check, goes into the composer by Photos."""
+    phone.tap("Attach")
+    phone.tap("Photos", 10)
+    phone.tap(re.compile(rf"^{re.escape(name)}\b"), 20)
+    phone.wait("Send", 30)
+    time.sleep(4)  # it goes up
+
+
+@check
+def pictures(phone, args):
+    """Each message has its own pictures (BL-12): one attached before 35 s without a network, one removed, two that wait.
+    Needs karga-red.png and karga-blue.png, one plain colour each, among the phone's pictures."""
+    colour = "Name the colour of the picture in this message in one word. If there is none, reply NONE."
+    on_test_bot(phone, args)
+    add_picture(phone, "karga-red.png")
+    phone.offline(True)
+    try:
+        time.sleep(35)
+    finally:
+        phone.offline(False)
+    phone.wait_gone(re.compile("^(Reconnecting|Connecting)"), 60)
+    send(phone, colour)
+    settled(phone, r"(?i)^red\W*$", 90)
+    phone.shot("after-offline")
+
+    on_test_bot(phone, args)
+    add_picture(phone, "karga-blue.png")
+    phone.tap(re.compile("^Remove"))
+    time.sleep(2)
+    phone.shot("removed")
+    send(phone, colour)
+    settled(phone, r"^NONE\W*$", 90)
+    phone.shot("without")
+
+    on_test_bot(phone, args)
+    send(phone, "Write a story of about 300 words about a mill.")
+    phone.wait("Stop", 30)
+    for name in ("karga-red.png", "karga-blue.png"):
+        add_picture(phone, name)
+        send(phone, colour)
+    phone.shot("both-wait")
+    settled(phone, r"(?i)^blue\W*$", 180)
+    phone.shot("both")
+    said = sorted((box[1], text.strip(" .").lower()) for text, box, _ in phone.nodes() if re.search(r"(?i)^(red|blue|none)\W*$", text))
+    print("replies:", [text for _, text in said])
+    if [text for _, text in said] != ["red", "blue"]:
+        raise Failed("the two messages did not have their own picture each")
+
+
+@check
+def notice_question(phone, args):
+    """The tap on a question's notice opens the chat it is asked in, over another one, and the answer arrives (BL-14)."""
+    on_test_bot(phone, args)
+    # the question comes once the app is away: one that comes before that has no notice
+    send(phone, "First run this with your terminal tool: sleep 25 . When it has ended: " + QUESTION)
+    phone.wait("Stop", 30)
+    phone.tap("New chat")
+    phone.wait("Ask anything")
+    phone.home()
+    notice = phone.wait_notice(120)
+    print(f"notice: {notice['title']!r} / {notice['text']!r}")
+    phone.tap_notice(notice["title"])
+    phone.wait("Confirm and continue", 40)  # the keyboard may cover the lines above
+    time.sleep(2)
+    phone.shot("card")
+    answer_coffee(phone)
+    phone.shot("answered")
+
+
+@check
+def job_after_turn(phone, args):
+    """A background job that ends after the turn makes the bot write again while the app is away: on return both are there, settled (#29)."""
+    on_test_bot(phone, args)
+    send(
+        phone,
+        "With your terminal tool start this in the background and ask to be notified when it ends: sleep 15; echo JOB-42 ."
+        " Then reply with one line: STARTED-42. When you are told that it ended, reply with one line: ENDED-42",
+    )
+    phone.wait("Stop", 30)
+    phone.home()
+    time.sleep(60)
+    notice = phone.wait_notice(120)
+    print(f"notice: {notice['title']!r} / {notice['text']!r}")
+    phone.tap_notice(notice["title"])
+    settled(phone, r"(^|\n)ENDED-42\W*$", 90)
+    phone.shot("settled")
+    phone.note("settled.txt", "\n".join(phone.texts()))
+
+
+@check
 def late_connection(phone, args):
     """The app is opened with no network: the chat of last time is waited for, never the greeting, and appears by itself (BL-08)."""
     on_test_bot(phone, args)
@@ -650,6 +771,7 @@ def main():
     parser.add_argument("--several", action="store_true", help="notices: the server offers several bots, so a notice names its bot")
     parser.add_argument("--between", help="same-chat-after-restart: the program, with its arguments, run between the two messages (no shell)")
     parser.add_argument("--wait", type=int, default=0, help="same-chat-after-restart: seconds between it and the second message")
+    parser.add_argument("--chat", help="notice-opens: the stored id of the chat a cold start opens")
     parser.add_argument("--link", help="pair: the link `karga pair` prints")
     args = parser.parse_args()
     if args.list or not args.check:
