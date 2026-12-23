@@ -119,6 +119,9 @@ class GatewayChatOrderTest {
             scope.runCurrent()
         }
 
+        /** The chat a `session.resume` request asks about. */
+        fun sessionOf(request: String): String? = Json.parseToJsonElement(request).jsonObject["params"]!!.jsonObject["session_id"]?.jsonPrimitive?.content
+
         /** The `last_seen` a `session.events.since` request asks from. */
         fun lastSeen(request: String): Long = Json.parseToJsonElement(request).jsonObject.getValue("params").jsonObject.getValue("last_seen").jsonPrimitive.content.toLong()
 
@@ -169,6 +172,12 @@ class GatewayChatOrderTest {
 
         /** The same answer asked without the rows (`omit_messages`); the rows are left out. */
         fun resume(omit: Boolean): String = resume()
+
+        /** Another chat of the bot's ([OTHER_CHAT]), opened in between while the scenario's turn runs in its own: nothing runs there; [omit] as [resume]'s. */
+        fun otherResume(omit: Boolean): String {
+            val rows = if (omit) "[]" else OTHER_ROWS.joinToString(",") { (role, text) -> "{\"role\":\"$role\",\"text\":\"$text\"}" }
+            return """{"session_id":"$OTHER_RUNTIME","stored_session_id":"$OTHER_CHAT","message_count":${OTHER_ROWS.size},"messages":[$rows],"running":false,"pending":[],"info":{}}"""
+        }
 
         /** `session.create`'s answer: the new chat a message starts; the chat itself, where the server's scenarios open a stored one. */
         fun created(): String = """{"session_id":"rt-1","stored_session_id":"stored-1","message_count":0,"messages":[],"info":{}}"""
@@ -599,6 +608,24 @@ class GatewayChatOrderTest {
 
         /** r: the answers to the questions about the chat that wait. */
         class Rows : Step { override val letter = "r" }
+
+        /** N, n, X: the screen leaves the chat while its turn runs on the server, by [way]; the chat that replaces it on screen is read and joined. */
+        class Leave(val way: Left) : Step { override val letter = way.letter }
+
+        /** O, o, x: the chat is on screen again, by [way]: its rows are read, its follower joins, and whatever is asked meanwhile is answered. */
+        class OpenedAgain(val way: Left) : Step { override val letter = way.back }
+    }
+
+    /** How the screen left the chat, and comes back to it; [other] is what the screen shows meanwhile, when it is not a new chat. */
+    private enum class Left(val letter: String, val back: String, val word: String, val other: List<Pair<String, String>>) {
+        /** New chat; the chat is opened again over what runs elsewhere, as a tapped notice opens it. */
+        NEW_CHAT("N", "O", "New chat", emptyList()),
+
+        /** Another chat opened in between, over the reply (a tapped notice of that chat); and back the same way. */
+        OTHER_CHAT("n", "o", "another chat opened in between", OTHER_SCREEN),
+
+        /** A switch of bot, which opens that bot's chat; and a switch back. */
+        BOT("X", "x", "a switch of bot", OTHER_SCREEN),
     }
 
     /** One order of one scenario; its name is in every failure. */
@@ -649,9 +676,10 @@ class GatewayChatOrderTest {
             while (true) {
                 val pending = h.pending("session.resume", withHeld = all)
                 if (pending.isEmpty()) break
-                // BL-11 r7: an ask without the rows (`omit_messages`) is answered without them
+                // BL-11 r7: an ask without the rows (`omit_messages`) is answered without them; another chat's as that chat is
                 val ask = pending.first()
-                h.answer(ask, server.resume(omit = ask.contains("\"omit_messages\":true")))
+                val omit = ask.contains("\"omit_messages\":true")
+                h.answer(ask, if (h.sessionOf(ask) == OTHER_CHAT) server.otherResume(omit) else server.resume(omit = omit))
                 if (all) h.held = null
                 settle(h, server)
             }
@@ -669,7 +697,12 @@ class GatewayChatOrderTest {
                     handOver(h, server)
                     h.pending("prompt.submit").firstOrNull()?.let { h.answer(it, server.admission(it)) }
                 }
-                is Step.Start -> server.start().forEach(h.transport::frame)
+                // the server has every submit that left the phone before a turn can start (in the new chat a message starts,
+                // the submit leaves as the chat is created)
+                is Step.Start -> {
+                    handOver(h, server)
+                    server.start().forEach(h.transport::frame)
+                }
                 is Step.Piece -> server.delta(step.index, "").forEach(h.transport::frame)
                 is Step.FileUser -> server.fileUser()
                 is Step.FileReply -> server.fileReply()
@@ -692,6 +725,26 @@ class GatewayChatOrderTest {
                     h.returns.emit(Unit)
                 }
                 is Step.Watch -> h.screen = TypedChatController(h.port, h.scope.backgroundScope).also { it.loadHistory() }
+                is Step.Leave -> {
+                    val chat = h.screen!!
+                    when (step.way) {
+                        Left.NEW_CHAT -> chat.newChat()
+                        // a tapped notice of another chat opens it over the reply that runs here
+                        Left.OTHER_CHAT -> assertTrue("$order at ${step.letter}: the other chat opens over the reply", chat.openChat(OTHER_CHAT, overReply = true))
+                        Left.BOT -> chat.switchBot(OTHER_CHAT, "")
+                    }
+                    settle(h, server)
+                    // the chat that replaced it on screen is read, and joined
+                    if (step.way != Left.NEW_CHAT) answerRows(all = true)
+                }
+                is Step.OpenedAgain -> {
+                    val chat = h.screen!!
+                    // a tapped notice opens the chat over what runs elsewhere; a switch back opens it as a switch does
+                    if (step.way == Left.BOT) chat.switchBot(THE_CHAT, "") else assertTrue("$order at ${step.letter}: the chat opens again", chat.openChat(THE_CHAT, overReply = true))
+                    settle(h, server)
+                    // the open's answer, its follower's join, and whatever that asks next
+                    answerRows(all = true)
+                }
             }
             settle(h, server)
             val chat = h.screen!!
@@ -969,6 +1022,89 @@ class GatewayChatOrderTest {
     /** The answers to the submits of [messages] messages, the re-attach's and the rows': the free steps of a drawn order. */
     private fun answers(messages: Int): List<Step> = List(messages) { Step.Answer() } + listOf(Step.Reattach(), Step.Rows())
 
+    // ── left and back: the chat left while its turn ran, and on screen again ──
+
+    /** The chat opened as [openChat] does and joined: the follower's question about it is answered too, so the chat is followed whole before the scenario. */
+    private suspend fun TestScope.openJoined(h: Harness, server: ChatServer): TypedChatController {
+        val controller = openChat(h, server)
+        h.pending("session.resume", withHeld = true).forEach { h.answer(it, server.resume(omit = it.contains("\"omit_messages\":true"))) }
+        h.held = null
+        repeat(4) { settle(h, server) }
+        return controller
+    }
+
+    /**
+     * The chat is left while the turn of its message runs, and is on screen again later: by New chat, by another chat
+     * opened over the reply, or by a switch of bot; and back by a tapped notice, or by the switch. The leave comes at
+     * any point after the submit (before its answer too), the return at any later point, and the turn's events and the
+     * answers in every order around both; half the runs have the bot's question, answered after the return. In a
+     * stored chat, and in the chat the message starts. At the end: the turn once with its whole reply, nothing Sending,
+     * one submit; with a question, one card answered once, the answer once on the wire; and from the leave to the return
+     * nothing of the chat on the screen that replaced it.
+     *
+     * Before, New chat cancelled the send's flow, whose end cleared the channel but left the port naming the turn the
+     * phone's own: on the way back the join found the router following that turn already and joined nothing, and from
+     * then on every piece and the end went to a channel that was gone, and no rows were read at the end.
+     */
+    @Test
+    fun `left and back, in orders drawn from every order Hermes allows`() = runTest {
+        val one = turn()
+        val ask = Step.Ask()
+        val give = Step.Give()
+        val failed = ArrayList<String>()
+        var count = 0
+        for (fresh in listOf(false, true)) for (way in Left.values()) for (asked in listOf(false, true)) {
+            val name = "left and back, ${if (fresh) "the chat the message started" else "a stored chat"}, by ${way.word}${if (asked) ", a question answered after the return" else ""}"
+            val leave = Step.Leave(way)
+            val back = Step.OpenedAgain(way)
+            val steps = one.all + listOf(Step.Answer(), Step.Rows(), leave, back) + if (asked) listOf(ask, give) else emptyList()
+            val keeps = one.keeps + listOfNotNull(
+                // the return after the leave
+                leave to back,
+                // the question is asked in the running turn, and answered once the chat is on screen again, before the turn ends
+                one.start to ask, ask to one.complete, back to give, ask to give, give to one.complete,
+            )
+            val drawn = randomOrders(name, 6_1201L + way.ordinal * 2 + (if (asked) 1 else 0) + (if (fresh) 10 else 0), 300, steps, keeps)
+            // the person answers a card that is up: the turn is named once the server answered the question its start asked,
+            // and a step that answers comes between the start and the answer
+            val orders = if (!asked) drawn else drawn.filter { order ->
+                val started = order.steps.indexOf(one.start)
+                order.steps.subList(started, order.steps.indexOf(give)).any { it is Step.Rows || it is Step.OpenedAgain }
+            }
+            count += orders.size
+            failed += runOrders(orders, { Hermes(listOf(firstReply), if (fresh) null else "Hi" to "Hello") }, if (fresh) listOf("Hi" to "Hi there") else twoTurns, ids = true, wire = oneSubmit,
+                extra = { h, turns ->
+                    if (!asked) null else listOfNotNull(
+                        "cards ${turns.count { it.question != null }}".takeIf { turns.count { it.question != null } != 1 },
+                        "the card's answer ${turns.last().question?.answer}".takeIf { turns.last().question?.answer != "Blue" },
+                        "answers on the wire ${h.answersOf("srq-91").size}".takeIf { h.answersOf("srq-91").size != 1 },
+                    ).joinToString("; ").takeIf { it.isNotEmpty() }
+                },
+                give = { it.answerQuestion("Blue") },
+                afterStep = { chat, step, order ->
+                    val at = order.steps.indexOf(step)
+                    val left = order.steps.indexOfFirst { it is Step.Leave }
+                    val back = order.steps.indexOfFirst { it is Step.OpenedAgain }
+                    val onTheChat = at < left || at >= back
+                    when (step) {
+                        // the card comes with the turn's naming: a question asked while the start is still asked about waits behind it
+                        is Step.Ask -> if (onTheChat && chat.state.value.runningTurnId != null) assertTrue("$order at Q: the card is up", chat.state.value.turns.lastOrNull()?.question?.question == "Which colour?")
+                        is Step.Give -> assertTrue("$order at L: the answer is delivered: the card shows it", chat.state.value.turns.lastOrNull()?.question?.answer == "Blue")
+                        // on the chat, the turn running, the question asked and not yet answered: the card is up
+                        else -> if (asked && onTheChat && at > order.steps.indexOf(ask) && at < order.steps.indexOf(give) && chat.state.value.runningTurnId != null) {
+                            assertTrue("$order at ${step.letter}: the card is up", chat.state.value.turns.lastOrNull()?.question?.question == "Which colour?")
+                        }
+                    }
+                    // from the leave to the return, the screen is another chat's: nothing of the one left may land on it
+                    if (at >= left && at < back) assertTrue("$order at ${step.letter}: something of the chat left is on the screen that replaced it: ${chat.state.value.turns.map { it.prompt to it.reply }}", chat.state.value.turns.map { it.prompt to it.reply } == way.other)
+                },
+                setup = { h, server ->
+                    if (fresh) TypedChatController(h.port, h.scope.backgroundScope).also { it.loadHistory(); send(it, "Hi") } else openJoined(h, server).also { send(it, "Hi") }
+                })
+        }
+        assertTrue("$count orders, ${failed.size} failed:\n" + failed.joinToString("\n"), failed.isEmpty())
+    }
+
     // ── BL-11 r7: a question that waited through a lost connection ───────
 
     /** How the catch-up's replay answers as the socket is back again. */
@@ -1102,6 +1238,15 @@ private fun ScriptedTransport.answerLatest(method: String, result: String) {
     val wire = sent.last { it.contains("\"$method\"") }
     frame(TestFrames.respondTo(wire, result))
 }
+
+/** The scenario's chat, as the server names it: the stored chat the screen opened, or the one its message starts. */
+private const val THE_CHAT = "stored-1"
+
+/** Another chat of the bot's, opened in between ([GatewayChatOrderTest.Step.Leave]): its stored id, its runtime id, its one turn's rows, and that turn as the screen shows it. */
+private const val OTHER_CHAT = "stored-2"
+private const val OTHER_RUNTIME = "rt-2"
+private val OTHER_ROWS = listOf("user" to "Other", "assistant" to "Over")
+private val OTHER_SCREEN = listOf("Other" to "Over")
 
 /** The id of the message a submit [frame] carries, on a wire of ids; null on the older wire. */
 private fun submissionOf(frame: String): String? =

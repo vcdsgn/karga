@@ -245,7 +245,8 @@ internal class GatewayChatPort(
         // the controller asks again as soon as the connection is up, and that resume attaches the chat. A re-attach
         // here read the transcript a second time on a cold start
         if (openingChat == wanted || awaitingOpen == wanted) return
-        val own = sessions.own() ?: return
+        // as a return settles it: nothing of the chat before is re-attached while the screen is a new one's ([leaveChat])
+        val own = sessions.own()?.takeUnless { leftForNew.value } ?: return
         val stored = own.storedSessionId ?: return
         val client = clients.value ?: return
         // asked now: a return to the app right after this asks nothing more for [REATTACH_ONCE_MS]
@@ -296,6 +297,8 @@ internal class GatewayChatPort(
                     replayed = deferred && kept
                     resumed
                 }
+                // the chat is on screen again, as after a return: a turn that runs there is followed, unless a send's flow takes it still
+                followWhatRuns()
                 // the reply's end may have been sent while no socket was attached: the transcript has it either way
                 val running = resumed.result.running == true
                 if (running) {
@@ -356,6 +359,8 @@ internal class GatewayChatPort(
                 val routerRuns = runningTurnId != null || ownRunning
                 val first = client.sessionResume(SessionResumeParams(sessionId = stored, source = "karga", deferHistory = true, omitMessages = true))
                 rememberRuntime(first)
+                // as a re-attach: a turn that runs in the chat on screen is followed, unless a send's flow takes it still
+                followWhatRuns()
                 val serverRuns = first.result.running == true
                 // nothing runs anywhere, and the screen holds the chat's rows: there is nothing to settle. Without
                 // them (BL-08: an open still waiting, or one that was refused) the transcript is read for what it holds
@@ -840,8 +845,8 @@ internal class GatewayChatPort(
 
     /**
      * The stored id of the chat the follower follows ([followChat]): the one an open or a re-attach settled on. It is
-     * not the chat on screen: after New chat it still names the chat before, and a chat a message creates is not set
-     * on it. Questions about the chat on screen ask [ownStored].
+     * not the chat on screen: from New chat none is followed until a chat is opened again or named as the phone's own,
+     * and a chat a message creates is not set on it. Questions about the chat on screen ask [ownStored].
      */
     private val openChat = MutableStateFlow<String?>(null)
 
@@ -1035,7 +1040,7 @@ internal class GatewayChatPort(
     override fun watch(): Flow<TypedChatUpdate> = flow {
         // the chat the phone already has is the open one before any path names it: followed, and the one on screen,
         // unless the screen left it for a new one (BL-11)
-        val own = sessions.own()?.storedSessionId
+        val own = sessions.own()?.storedSessionId?.takeUnless { leftForNew.value }
         if (openChat.value == null) openChat.value = own
         if (ownStored.value == null && !leftForNew.value) ownStored.value = own
         // one buffer between the chat's followers and the screen: whoever sends, the collector is the only reader
@@ -1062,10 +1067,13 @@ internal class GatewayChatPort(
     private suspend fun followChat(scope: CoroutineScope, out: SendChannel<TypedChatUpdate>) {
         var followed: String? = null
         openChat.collect { stored ->
-            if (stored == null || stored == followed) return@collect
+            if (stored == followed) return@collect
             followed = stored
             follower?.cancel()
-            follower = scope.launch(start = CoroutineStart.UNDISPATCHED) { followOne(this, out, stored) }
+            follower = null
+            // no chat is followed while the screen is a new one's ([leaveChat]): what the follower held and asked ends with
+            // it, and the chat before is joined again as one opened from the list
+            if (stored != null) follower = scope.launch(start = CoroutineStart.UNDISPATCHED) { followOne(this, out, stored) }
         }
     }
 
@@ -1331,6 +1339,8 @@ internal class GatewayChatPort(
         // (answered before it), else these rows' own answer, read after it
         val listed = if (resumed === read?.resumed) about else resumed
         val started = resumed.ids.started?.inputId
+        // a turn the router names as the phone's own with no flow to take it is followed: the join may then find it followed already
+        followWhatRuns()
         // BL-11: the turn the rows name as running is the one the router follows already, by the id its prompt went out
         // under: there is nothing to join. The turn keeps its owner, and the screen what it holds; the rows go onto it
         // by identity ([rowsOntoScreen]), with what they hold that the phone has not seen (the card the bot waits on, the
@@ -1786,7 +1796,9 @@ internal class GatewayChatPort(
         if (rowsNamedRunning && named != null) {
             rowsNamedRunning = false
             val sentAs = runningSentAs
-            val own = if (sentAs != null) awaits(sentAs) else ownStartsNext
+            // the phone's own only while a send's flow is there to take it: a message of the outbox's that left without an
+            // answer makes the turn the phone's own only while its send is under way again
+            val own = turnChannel != null && (if (sentAs != null) awaits(sentAs) else ownStartsNext)
             if (own) {
                 ownStartsNext = false
                 ownRunning = true
@@ -1865,8 +1877,10 @@ internal class GatewayChatPort(
             // the rows name whose turn it is. Without an answer (the timeout, a socket that dropped) the prompt this
             // phone is submitting is the only one that could have started the run before its ack, so the turn is its own;
             // a queued prompt's turn is not guessed: another device's text in the phone's own row is the worse error.
-            // A turn the bot started on its own is never the phone's, whatever prompt its record names (karga #29)
-            ownRunning = when {
+            // A turn the bot started on its own is never the phone's, whatever prompt its record names (karga #29).
+            // The phone's own only while a send's flow is there to take it: one that left without an answer is in the outbox
+            // as Sent until its admission comes, and makes a turn the phone's own only while its send is under way again
+            ownRunning = turnChannel != null && when {
                 candidate == null -> false
                 resumed == null -> submitting != null
                 inflight != null && isNoticeTurn(inflight) -> false
@@ -2018,6 +2032,20 @@ internal class GatewayChatPort(
     }
 
     private fun target(): SendChannel<TypedChatUpdate>? = if (ownRunning) turnChannel else watchChannel
+
+    /**
+     * A turn is the phone's own only as long as a send's flow is there to take it ([turnChannel]). Called whenever a chat
+     * comes on screen (an open that settled, a restore, a re-attach, a return to the app, a join): a turn the router still
+     * names as the phone's own with no flow under way is followed from there, as one the phone did not start — its pieces
+     * and its cards go to the watcher, and its rows are read at its end. The screen left the chat by New chat while
+     * the turn of its own message ran: the send's flow was cancelled, and its end cleared the channel and left the flag;
+     * on the way back the join found the router "following already" and joined nothing, and from then on every piece and
+     * the end went to the channel that was gone, with no rows read at the end. Not in the flow's own end: a stopped
+     * turn's late pieces must not come back to life on screen through the watcher.
+     */
+    private fun followWhatRuns() {
+        if (ownRunning && turnChannel == null) ownRunning = false
+    }
 
     /**
      * One event of the open chat, to the screen of the turn it belongs to. Nothing is asked of the server on this
@@ -2536,6 +2564,8 @@ internal class GatewayChatPort(
                 }
                 if (wanted != mine) return@withLock LOST
                 read.resumed = resumed
+                // the chat is the current one from here: a turn its rows show running is followed, unless a send's flow takes it still
+                followWhatRuns()
                 read.calling = client.replayStamp(resumed.result.sessionId)?.calling
                 read.stored = resumed.result.storedSessionId ?: base.storedSessionId
                 transcriptRead = read
@@ -3683,6 +3713,8 @@ internal class GatewayChatPort(
     override fun leaveChat() {
         wanted++
         leftForNew.value = true
+        // no chat is followed from here until one is opened again: the follower of the chat before ends with its asks and holds
+        openChat.value = null
         ownStored.value = null
         openingKey.value = null
         openRuntime = null

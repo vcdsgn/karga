@@ -1613,6 +1613,14 @@ internal open class TypedChatController(
             ids.pending.orEmpty().any { it.inputId == entry.message.id } || ids.rowIds.orEmpty().any { entry.message.id in it }
         }
         servers.forEach { withdraw(it.message.id) }
+        // The rows show such a one only where they hold its message. One in no row, on a screen reset meanwhile (the chat
+        // left by New chat before the answer came, and opened again), would be on no screen and in no outbox while Hermes
+        // runs it, with nothing to name its turn or carry its card: its bubble is back as the server's, and the rows keep
+        // it by its id (rule d)
+        val unshown = servers.filter { entry -> ids?.rowIds.orEmpty().none { row -> entry.message.id in row } }
+        fun TypedChatState.bubbles() = unshown.filter { entry -> turns.none { it.sentAs == entry.message.id } }.map { server ->
+            TypedChatTurn(server.message.text, source = PromptSource.Typed, attachments = server.message.staged.map { it.attachment }, submission = Submission(server.message.id, admitted = true), wire = server.message.wire, sentAs = server.message.id, staged = server.message.staged, madeHere = true)
+        }
         val (plain, withPictures) = waiting.map { it.message }.partition { it.staged.isEmpty() }
         val back = withPictures.map { message -> message.copy(staged = message.staged.map { it.copy(id = ++attachmentSeq) }) }
         // BL-11: a send of this phone's runs (a message typed while the outbox was read): none starts at once over it, for
@@ -1628,9 +1636,9 @@ internal open class TypedChatController(
         mutableState.write { state ->
             state.copy(
                 turns = when {
-                    first == null -> state.turns
-                    row != null -> state.turns.dropLast(1) + state.turns.last().copy(submission = submission, wire = first.wire, sentAs = first.id, staged = first.staged, madeHere = true)
-                    else -> state.turns + TypedChatTurn(first.text, source = PromptSource.Typed, attachments = first.staged.map { it.attachment }, submission = submission, wire = first.wire, sentAs = first.id, staged = first.staged, madeHere = true)
+                    first == null -> state.turns + state.bubbles()
+                    row != null -> state.turns.dropLast(1) + state.turns.last().copy(submission = submission, wire = first.wire, sentAs = first.id, staged = first.staged, madeHere = true) + state.bubbles()
+                    else -> state.turns + state.bubbles() + TypedChatTurn(first.text, source = PromptSource.Typed, attachments = first.staged.map { it.attachment }, submission = submission, wire = first.wire, sentAs = first.id, staged = first.staged, madeHere = true)
                 },
                 // what the outbox held was typed before what waited on screen; of it, what left the phone first
                 waiting = rest + plain + state.waiting,
