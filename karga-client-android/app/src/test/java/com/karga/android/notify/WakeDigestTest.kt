@@ -191,4 +191,53 @@ class WakeDigestTest {
         assertFalse("other foreign growth alone does not hold the wake", WakeDigest.cronGrew(result.skipped, cronStoredId = null, cronTitleIds = emptySet()))
         assertFalse(WakeDigest.cronGrew(emptyList(), cronStoredId = "cron-1", cronTitleIds = setOf("cron-1")))
     }
+
+    // ── BL-15: a muted bot is silent ────────────────────────────────────
+
+    private fun skipped(id: String, kind: WakeSkipKind) = WakeSkip(id, "test", kind)
+
+    @Test
+    fun `a wake whose only news was a muted bot's is served, so the generic notice never replaces the mute`() {
+        assertTrue(
+            "the mute is silent (D4): the wake is answered by the choice itself",
+            WakeDigest.served(notified = emptyList(), skipped = listOf(skipped("m-1", WakeSkipKind.MUTED), skipped("m-2", WakeSkipKind.MUTED)), cronStoredId = null, cronTitleIds = emptySet()),
+        )
+    }
+
+    @Test
+    fun `a muted bot beside an unmuted one changes nothing - the unmuted one's notice serves the wake`() {
+        assertTrue(
+            WakeDigest.served(notified = listOf("u-1"), skipped = listOf(skipped("m-1", WakeSkipKind.MUTED)), cronStoredId = null, cronTitleIds = emptySet()),
+        )
+    }
+
+    @Test
+    fun `a chat without a reply does not serve a wake, alone or beside a muted bot`() {
+        assertFalse(WakeDigest.served(emptyList(), listOf(skipped("q-1", WakeSkipKind.NO_REPLY)), cronStoredId = null, cronTitleIds = emptySet()))
+        assertFalse(
+            "the mute beside it does not serve it either",
+            WakeDigest.served(emptyList(), listOf(skipped("m-1", WakeSkipKind.MUTED), skipped("q-1", WakeSkipKind.NO_REPLY)), cronStoredId = null, cronTitleIds = emptySet()),
+        )
+    }
+
+    @Test
+    fun `the jobs' lane does not serve a wake, alone or beside a muted bot`() {
+        val cron = listOf(skipped("bot-chat", WakeSkipKind.OTHER_PLATFORM))
+        assertFalse(WakeDigest.served(emptyList(), cron, cronStoredId = "bot-chat", cronTitleIds = emptySet()))
+        assertFalse(
+            "its watch decides inside the window: nothing was shown yet",
+            WakeDigest.served(emptyList(), cron + skipped("m-1", WakeSkipKind.MUTED), cronStoredId = "bot-chat", cronTitleIds = emptySet()),
+        )
+    }
+
+    @Test
+    fun `growth from other platforms serves a wake, as before, and a wake that found nothing does not`() {
+        assertTrue(
+            WakeDigest.served(emptyList(), listOf(skipped("tg-1", WakeSkipKind.OTHER_PLATFORM), skipped("m-1", WakeSkipKind.MUTED)), cronStoredId = null, cronTitleIds = emptySet()),
+        )
+        assertFalse(
+            "V4 is open on a wake that finds nothing: it stays for the generic notice",
+            WakeDigest.served(emptyList(), emptyList(), cronStoredId = null, cronTitleIds = emptySet()),
+        )
+    }
 }

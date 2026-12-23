@@ -19,7 +19,6 @@ import com.karga.android.net.ConnectionConfig
 import com.karga.android.net.CronChannelPolicy
 import com.karga.android.net.CronDelivery
 import com.karga.android.net.CronDeliveryNotice
-import com.karga.android.net.EXTRA_OPEN_CRON_CHANNEL
 import com.karga.android.net.GatewayClient
 import com.karga.android.net.ScriptedTransport
 import com.karga.android.net.TestFrames
@@ -60,7 +59,7 @@ class NoticePrivacyTest {
     }
 
     /** The coordinator over a scripted socket, as the runtime wires it; [bots] names a bot per session, or none. */
-    private class Wire(context: Context, scope: TestScope, bots: BotNotices?) {
+    private class Wire(context: Context, scope: TestScope, bots: BotNotices?, cronStoredId: String? = null) {
         val transport = ScriptedTransport()
         val coordinator: NotificationCoordinator
 
@@ -78,7 +77,14 @@ class NoticePrivacyTest {
             transport.frame(TestFrames.respondTo(transport.sent.last(), """{"server_requests":["approval","clarify","sudo"]}"""))
             scope.runCurrent()
             assertTrue("the socket is up", client.status.value is TransportStatus.Online)
-            coordinator = NotificationCoordinator(context, MutableStateFlow(client), ForegroundTracker(), bots = bots, scope = scope.backgroundScope)
+            coordinator = NotificationCoordinator(
+                context,
+                MutableStateFlow(client),
+                ForegroundTracker(),
+                cronStoredId = MutableStateFlow(cronStoredId),
+                bots = bots,
+                scope = scope.backgroundScope,
+            )
             scope.runCurrent()
         }
 
@@ -248,7 +254,7 @@ class NoticePrivacyTest {
 
     @Test
     fun `a scheduled job's notice is private too, and says only that a job finished`() = runTest {
-        val wire = Wire(app, this, bots = null)
+        val wire = Wire(app, this, bots = null, cronStoredId = "bot-chat")
         wire.coordinator.postCronDelivery(CronDeliveryNotice(key = "cron:bot-chat:41"))
         val notice = assertPrivate("cron:bot-chat:41")
         assertEquals("Scheduled job finished", text(notice, Notification.EXTRA_TITLE))
@@ -256,7 +262,7 @@ class NoticePrivacyTest {
         assertEquals(NotificationChannels.CRON, notice.channelId)
         assertEquals(listOf("Open"), notice.actions?.map { it.title })
         assertEquals("the action is the notice's own tap", notice.contentIntent, notice.actions!!.single().actionIntent)
-        assertTrue("its tap still opens the cron channel", shadowOf(notice.contentIntent).savedIntent.getBooleanExtra(EXTRA_OPEN_CRON_CHANNEL, false))
+        assertEquals("its tap opens the Bot Chat", "bot-chat", shadowOf(notice.contentIntent).savedIntent.getStringExtra(EXTRA_OPEN_STORED_ID))
     }
 
     @Test
@@ -268,7 +274,7 @@ class NoticePrivacyTest {
         assertEquals("Hermes has finished.", text(plain, Notification.EXTRA_TEXT))
         assertEquals(listOf("Open"), plain.actions?.map { it.title })
         assertEquals(NotificationChannels.MESSAGES, plain.channelId)
-        assertEquals("its tap still opens that chat", "chat-7", shadowOf(plain.contentIntent).savedIntent.getStringExtra(EXTRA_OPEN_WAKE_SESSION))
+        assertEquals("its tap opens that chat", "chat-7", shadowOf(plain.contentIntent).savedIntent.getStringExtra(EXTRA_OPEN_STORED_ID))
 
         wire.coordinator.postWakeMessage("chat-8", bot = "ops")
         val ops = assertPrivate("wake:chat-8")

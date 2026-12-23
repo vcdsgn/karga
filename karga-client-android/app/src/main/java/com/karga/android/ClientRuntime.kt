@@ -488,18 +488,22 @@ class ClientRuntime(
         )
     }
 
-    /** F42: a notice that names a bot was tapped: the chat switches to it, at [storedId] when known. */
-    data class BotOpenRequest(val bot: String, val storedId: String?)
+    /**
+     * BL-14: the chat a tapped notice opens, from the tap until the route takes it; null once taken or dropped. The newest
+     * tap wins. It is kept here, not on an intent, so a cold start keeps it until the roster and the route are there.
+     */
+    private val _noticeOpen = MutableStateFlow<com.karga.android.notify.NoticeOpen?>(null)
+    val noticeOpen: StateFlow<com.karga.android.notify.NoticeOpen?> = _noticeOpen.asStateFlow()
 
-    private val _botOpenRequests = kotlinx.coroutines.flow.MutableSharedFlow<BotOpenRequest>(replay = 1, extraBufferCapacity = 2)
-    val botOpenRequests: kotlinx.coroutines.flow.SharedFlow<BotOpenRequest> = _botOpenRequests
-
-    fun requestOpenBot(bot: String, storedId: String?) {
-        _botOpenRequests.tryEmit(BotOpenRequest(bot, storedId))
+    /** BL-14: a notice was tapped; its request waits here until it can be carried out. */
+    fun requestNoticeOpen(open: com.karga.android.notify.NoticeOpen) {
+        _noticeOpen.value = open
     }
 
-    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
-    fun consumedBotOpen() = _botOpenRequests.resetReplayCache()
+    /** BL-14: the route took [open], or dropped it. A request replaced by a newer tap is not this one and stays. */
+    fun noticeOpened(open: com.karga.android.notify.NoticeOpen) {
+        _noticeOpen.compareAndSet(open, null)
+    }
 
     /** The live chat's port, once the chat exists: the marks leave out the chat on screen (A4). */
     @Volatile internal var chatPort: com.karga.android.ui.karga.chat.GatewayChatPort? = null
@@ -1050,10 +1054,6 @@ class ClientRuntime(
         android.util.Log.i(TAG, "N14 wake (${trigger.name.lowercase()}): link #${owner.currentGeneration} $what ($status)")
     }
 
-    /** N14.2: a wake-message notification tap lands here (MainActivity routes the
-     *  extra) — the conversation opens that chat on the cron lane's open rails. */
-    fun requestOpenWakeSession(storedId: String) = cronChannel.requestOpen(storedId)
-
     /**
      * N14.2: on a wake, find what is NEW — `session.list` vs the stored
      * high-water marks; for every chat that grew (or was never seen with
@@ -1126,7 +1126,7 @@ class ClientRuntime(
             // Not when the growth is the cron lane's: its watch decides inside this window, and holds a
             // still-running turn's notification — nothing was shown, so the must-post guarantee stays armed.
             val cron = com.karga.android.notify.WakeDigest.cronGrew(digest.skipped, cronStored, cronTitleIds)
-            if (!cron) hold.onNotified()
+            if (com.karga.android.notify.WakeDigest.served(emptyList(), digest.skipped, cronStored, cronTitleIds)) hold.onNotified()
             lastDigestNote = digest.skipped.joinToString(", ") { "${it.storedId} (${it.reason})" }
             logWake(trigger, if (cron) "held-cron" else "skipped-foreign", lastDigestNote)
             return WakeDigestRun(QuietDigestOutcome.FOREIGN, cronRow)
@@ -1135,14 +1135,16 @@ class ClientRuntime(
         val skipped = digest.skipped.toMutableList()
         for (n in news) {
             if (notificationCoordinator?.hasPostedMessageFor(n.storedId) == true) {
-                hold.onNotified() // the socket replay already notified this chat — no double
+                // the socket replay already notified this chat — no double. Served at once: a later chat's slow read
+                // must not leave the must-post deadline armed
+                hold.onNotified()
                 notified += n.storedId
                 continue
             }
             val rowBot = botOfRow[n.storedId]
             // D4: a muted bot's news is marked in the app and never notified (its mark advances below like any other)
             if (roster?.several == true && bots.isMuted(rowBot ?: roster.defaultName)) {
-                skipped += com.karga.android.notify.WakeSkip(n.storedId, "bot muted on this phone")
+                skipped += com.karga.android.notify.WakeSkip(n.storedId, "bot muted on this phone", com.karga.android.notify.WakeSkipKind.MUTED)
                 continue
             }
             val tail = runCatching {
@@ -1155,15 +1157,19 @@ class ClientRuntime(
             }.getOrNull()
             // a chat without an assistant reply is skipped; that there is one is all the notice is told
             if (tail?.let { com.karga.android.notify.WakeDigest.replyOf(it) }.isNullOrBlank()) {
-                skipped += com.karga.android.notify.WakeSkip(n.storedId, "no assistant reply text")
+                skipped += com.karga.android.notify.WakeSkip(n.storedId, "no assistant reply text", com.karga.android.notify.WakeSkipKind.NO_REPLY)
                 continue
             }
             val botName = rowBot ?: defaultBotName()
             if (botName != bots.activeName() ?: defaultBotName()) botMarks.unreadIn(botName)
             notificationCoordinator?.postWakeMessage(n.storedId, bot = botName.takeIf { roster?.several == true })
-            hold.onNotified() // §5b: the window is served with real content
+            hold.onNotified() // §5b: the window is served with real content, at once
             notified += n.storedId
         }
+        // BL-15: one verdict for the wake. A wake that posted nothing is served by what it skipped only when every skip
+        // was a choice — another platform's growth, or a muted bot's (D4: the mute is silent, never the vaguer generic
+        // notice). The cron lane's growth and a chat without a reply leave it to the generic notice (V4 is open on that).
+        if (com.karga.android.notify.WakeDigest.served(notified, skipped, cronStored, cronTitleIds)) hold.onNotified()
         wakeMarks.setAll(rows.associate { it.id to it.messageCount }) // AFTER posting: a mid-wake death re-notifies, never loses
         // N14.3: the push log lists EXACTLY the notified ids, and the skipped ids with reasons.
         val skipLine = if (skipped.isEmpty()) "" else " — skipped: " + skipped.joinToString(", ") { "${it.storedId} (${it.reason})" }

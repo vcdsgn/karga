@@ -2115,16 +2115,28 @@ internal open class TypedChatController(
     }
 
     /**
+     * BL-14: whether [id] is the chat on screen, or on its way there. A chat that a launch restored or that was started
+     * here has no [TypedChatState.openId]: the port knows its stored id.
+     */
+    fun shows(id: String): Boolean = (mutableState.value.openId ?: port.storedChat()) == id
+
+    /**
      * Replaces the chat on screen with a stored one (F17). Ignored while a reply is running, a turn waiting on an
      * approval or a question included: it returns false, and the caller keeps the current chat as the open one. A
      * message that waits for the connection (BL-11) runs nothing: the chat opens over it, its send is given up, and
      * the message stays its own chat's in the outbox. Returns true when the chat is being loaded.
+     *
+     * [overReply] is a tapped notice's (BL-14): the chat opens over a reply that runs in another chat, as a switch of
+     * bots does — that reply goes on in its chat on the server, and its follower here ends, so the chat it ran in is
+     * left as a switch leaves it: when the notice's chat cannot be opened, a new chat is there, never that one half
+     * followed. The drawer's rule stays the one above. The draft rule holds either way.
      */
-    fun openChat(id: String): Boolean {
+    fun openChat(id: String, overReply: Boolean = false): Boolean {
         val current = mutableState.value
-        if (current.busy && !current.unsent && !opensWhileBusy) return false
+        if (current.busy && !current.unsent && !opensWhileBusy && !overReply) return false
+        val left = overReply && current.busy && !current.unsent
         generation++
-        if (current.unsent) active?.cancel()
+        if (current.unsent || left) active?.cancel()
         shown.write { it + 1 }
         val mine = ++opens
         val before = mutableState.value
@@ -2139,11 +2151,17 @@ internal open class TypedChatController(
             mine,
             retry = id,
             read = { port.openChat(id) },
-            failed = { if (unsent) scope.launch { bringBack(before.turns.dropLast(1)) } },
+            failed = {
+                if (left) leaveForNewChat()
+                else if (unsent) scope.launch { bringBack(before.turns.dropLast(1)) }
+            },
         ) { result, live ->
             if (result is ChatOpen.Opened) {
                 // a turn the server has running as the chat is read is shown in flight, and followed (M2.0)
                 opened(result, live).copy(loadingChat = false)
+            } else if (left) {
+                // the chat it opened over was left: a new chat is here, with the line, as a switch of bots leaves one
+                live.copy(loadingChat = false, openFailed = true, openId = null)
             } else {
                 // the chat before comes back as it was, with what was typed and staged meanwhile (what was sent is back in
                 // the composer, and the chat's own waiting alone stays): the port never moved

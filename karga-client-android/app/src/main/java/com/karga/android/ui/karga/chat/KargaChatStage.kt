@@ -191,6 +191,8 @@ internal fun KargaChatStage(
     greeting: String? = null,
     /** F41.01: the bot on screen is not running — the status dot is neutral. */
     neutralDot: Boolean = false,
+    /** BL-14: changes when a tapped notice opens a chat: the sheets over the chat close. */
+    sheetsClose: Int = 0,
 ) {
     val clipboard = LocalClipboardManager.current
     val context = LocalContext.current
@@ -212,6 +214,16 @@ internal fun KargaChatStage(
     // Model and reasoning (F18.02-F18.03). The title opens the sheet; a pick changes this chat only.
     var modelSheet by rememberSaveable { mutableStateOf(false) }
     var modelChoices by remember { mutableStateOf<ModelChoices?>(null) }
+    // BL-14: a tapped notice opens its chat; the sheets over it close. A recreate starts the count at zero again, so
+    // a sheet the person had open stays open across a rotation
+    LaunchedEffect(sheetsClose) {
+        if (sheetsClose > 0) {
+            review = false
+            messageSheet = false
+            contextSheet = false
+            modelSheet = false
+        }
+    }
     var chatModel by remember { mutableStateOf<String?>(null) }
     // K74: the chat's reasoning level as Hermes holds it; the sheet's segments and the top bar read it
     val effort = remember { KargaEffortState(scope, karga.chat) }

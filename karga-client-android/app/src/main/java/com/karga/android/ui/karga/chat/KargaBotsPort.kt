@@ -63,6 +63,7 @@ internal object KargaBotsView {
         marks: BotMarks.Snapshot,
         onScreen: Set<String>,
         storedOf: (String) -> String = { it },
+        rosterKnown: Boolean = true,
     ): KargaBotsUi {
         val active = BotOrder.active(roster, choices)
         fun row(bot: Bot): KargaBotRow {
@@ -98,6 +99,7 @@ internal object KargaBotsView {
             all = all,
             otherNeedsYou = all.any { it.name != active && it.mark == BotMark.NeedsYou },
             chatMarks = chatMarks,
+            rosterKnown = rosterKnown,
         )
     }
 }
@@ -122,7 +124,7 @@ internal class LiveBotsPort(
 
     override val ui: StateFlow<KargaBotsUi?> =
         combine(server, controller.roster, controller.choices, marks.state, openChat) { name, roster, choices, snapshot, _ ->
-            KargaBotsView.of(name, rosterOr(roster), choices, snapshot, onScreen(), controller.routing::storedOf)
+            KargaBotsView.of(name, rosterOr(roster), choices, snapshot, onScreen(), controller.routing::storedOf, rosterKnown = roster != null)
         }.stateIn(scope, SharingStarted.Eagerly, null)
 
     override val left: Flow<BotEvent.Left> = controller.events.filterIsInstance()

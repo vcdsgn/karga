@@ -2,17 +2,14 @@ package com.karga.android.notify
 
 import android.app.PendingIntent
 import android.content.Context
-import android.content.Intent
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
-import com.karga.android.MainActivity
 import com.karga.android.contract.GatewayFrame
 import com.karga.android.contract.generated.GatewayEvents
 import com.karga.android.contract.generated.MessageCompletePayload
 import com.karga.android.contract.payloadAs
 import com.karga.android.net.AgentPrompt
 import com.karga.android.net.CronDeliveryNotice
-import com.karga.android.net.EXTRA_OPEN_CRON_CHANNEL
 import com.karga.android.net.GatewayClient
 import com.karga.android.contract.flattenText
 import kotlinx.coroutines.CoroutineScope
@@ -23,15 +20,6 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.launch
-
-/**
- * N14.2: a wake-message notification tap carries the chat's stored id —
- * MainActivity routes it (same singleTask relaunch as the cron tap).
- */
-const val EXTRA_OPEN_WAKE_SESSION = "com.karga.android.open_wake_session"
-
-/** F42: a notice that names a bot opens that bot (and the chat, when the notice knows it). */
-const val EXTRA_OPEN_BOT = "com.karga.android.open_bot"
 
 /**
  * Bots (F42; D3, D4): which bot a notice names and whether that bot is muted on this phone. A server with one bot,
@@ -60,6 +48,8 @@ class NotificationCoordinator(
     private val tracker: ForegroundTracker,
     /** E1: the cron channel's runtime session — its replies post on the `cron` lane, never the generic messages lane. */
     private val cronRuntimeSession: StateFlow<String?>? = null,
+    /** BL-14: the Bot Chat's stored id — a scheduled job's tap opens it. */
+    private val cronStoredId: StateFlow<String?>? = null,
     /** Bots (F42): null names no bot, as before bots. */
     private val bots: BotNotices? = null,
     scope: CoroutineScope = CoroutineScope(Dispatchers.Main.immediate),
@@ -104,6 +94,7 @@ class NotificationCoordinator(
             hasReply = payload.text.flattenText().isNotBlank(),
             foreground = tracker.isForeground,
             alreadyPostedKeys = postedKeys.value,
+            storedId = sid?.let(::storedOf),
         )
         apply(decision)
     }
@@ -117,9 +108,14 @@ class NotificationCoordinator(
                 bot = bot,
                 muted = bot != null && bots?.isMuted(bot) == true,
                 alreadyPostedKeys = postedKeys.value,
+                // BL-14: the tap opens the chat the request is in, by its stored id, as the port maps the runtime one it carries
+                storedId = prompt.sessionId?.let(::storedOf),
             ),
         )
     }
+
+    /** BL-14: the stored chat of the runtime [sessionId] an event or a request names: the port's mapping, else the id itself. */
+    private fun storedOf(sessionId: String): String = bots?.storedOf(sessionId) ?: sessionId
 
     private fun apply(decision: NotifDecision) {
         when (decision) {
@@ -138,12 +134,7 @@ class NotificationCoordinator(
             return
         }
 
-        val tap = PendingIntent.getActivity(
-            context,
-            0,
-            Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-        )
+        val tap = noticeTap(context, request.key, NoticeOpen(bot = null, storedId = request.storedId))
         val builder = noticeOf(request, request.channel, tap)
         if (request.channel == NotifChannel.MESSAGES) {
             // ONE reply notice for the conversation: the next reply replaces it, and alerts again
@@ -174,8 +165,8 @@ class NotificationCoordinator(
 
     /**
      * E1: post a cron-channel delivery (the app is backgrounded — CronChannelPolicy
-     * routed it here). Own channel, the notice's fixed words, tap and action open the
-     * cron channel. Keyed for dedup/replace like every other lane.
+     * routed it here). Own channel, the notice's fixed words; the tap opens the Bot Chat
+     * (BL-14). Keyed for dedup/replace like every other lane.
      */
     fun postCronDelivery(notice: CronDeliveryNotice) {
         val request = NotificationPolicy.cronDelivery(notice.key)
@@ -183,14 +174,7 @@ class NotificationCoordinator(
         if (!manager.areNotificationsEnabled()) return
         postedKeys.value = postedKeys.value + request.key
 
-        val tap = PendingIntent.getActivity(
-            context,
-            CRON_TAP_REQUEST_CODE,
-            Intent(context, MainActivity::class.java)
-                .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP)
-                .putExtra(EXTRA_OPEN_CRON_CHANNEL, true),
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-        )
+        val tap = noticeTap(context, request.key, NoticeOpen(bot = null, storedId = cronStoredId?.value))
         val builder = noticeOf(request, NotifChannel.CRON, tap)
             .setPriority(NotificationCompat.PRIORITY_DEFAULT)
             .setCategory(NotificationCompat.CATEGORY_MESSAGE)
@@ -206,16 +190,7 @@ class NotificationCoordinator(
      */
     private fun postBotNotice(manager: NotificationManagerCompat, request: NotifRequest) {
         val bot = request.bot ?: return
-        val open = Intent(context, MainActivity::class.java)
-            .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP)
-            .putExtra(EXTRA_OPEN_BOT, bot)
-            .apply { request.storedId?.let { putExtra(EXTRA_OPEN_WAKE_SESSION, it) } }
-        val tap = PendingIntent.getActivity(
-            context,
-            request.key.hashCode(),
-            open,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-        )
+        val tap = noticeTap(context, request.key, NoticeOpen(bot = bot, storedId = request.storedId))
         val builder = privateNotice(context, NotificationChannels.ensureBot(context, bot), tap)
             .setSubText(bot)
             .setContentTitle(request.title)
@@ -255,14 +230,7 @@ class NotificationCoordinator(
         if (!manager.areNotificationsEnabled()) return
         postedKeys.value = postedKeys.value + request.key
 
-        val tap = PendingIntent.getActivity(
-            context,
-            storedId.hashCode(),
-            Intent(context, MainActivity::class.java)
-                .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP)
-                .putExtra(EXTRA_OPEN_WAKE_SESSION, storedId),
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-        )
+        val tap = noticeTap(context, request.key, NoticeOpen(bot = null, storedId = storedId))
         val builder = noticeOf(request, NotifChannel.MESSAGES, tap)
             .setCategory(NotificationCompat.CATEGORY_MESSAGE)
             .setGroup(NotificationPolicy.CONVERSATION_KEY)
@@ -282,8 +250,6 @@ class NotificationCoordinator(
         manager.cancel(NotificationPolicy.notificationId(NotificationPolicy.CONVERSATION_KEY)) // the conversation's reply notice
         postedKeys.value = emptySet()
     }
-
-    private companion object { const val CRON_TAP_REQUEST_CODE = 4100 }
 
     private fun channelName(channel: NotifChannel): String = when (channel) {
         NotifChannel.SYNC -> NotificationChannels.CONNECTION

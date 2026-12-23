@@ -20,9 +20,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
@@ -68,9 +66,6 @@ import kotlinx.serialization.json.buildJsonObject
 
 /** The one canonical title (must equal Desktop's `CANONICAL_CHAT_TITLE` / the CLI's `-c "Bot Chat"`). */
 const val CRON_CHANNEL_TITLE = "Bot Chat"
-
-/** Intent extra: the notification tap asks the app to open the cron channel. */
-const val EXTRA_OPEN_CRON_CHANNEL = "com.karga.android.open_cron_channel"
 
 /**
  * N14 (R4c §2.5): the stored-transcript watch runs ON OPEN and ON WAKE only —
@@ -639,9 +634,6 @@ class CronChannelController(
     /** The cron session's runtime id while bound — the NotificationCoordinator suppresses the generic lane for it. */
     val cronRuntimeId = MutableStateFlow<String?>(null)
 
-    private val _openRequests = MutableSharedFlow<String>(extraBufferCapacity = 4)
-    val openRequests: SharedFlow<String> = _openRequests.asSharedFlow()
-
     /** The stored id of the chat currently on screen (the ViewModel reports binds); null = none. */
     private val visibleStoredId = MutableStateFlow<String?>(null)
 
@@ -1192,20 +1184,6 @@ class CronChannelController(
     fun onCronRpcRejected(detail: String) {
         if (visibleStoredId.value != _cronStoredId.value) return
         _fence.value = detail
-    }
-
-    /** Open the cron channel (notification tap, banner tap, drawer pin) — the ViewModel consumes [openRequests]. */
-    fun requestOpen() {
-        _cronStoredId.value?.let { _openRequests.tryEmit(it) }
-    }
-
-    /**
-     * N14.2: a wake-message notification tap opens THAT chat — the same
-     * [openRequests] lane as a cron tap; the ViewModel opens any stored id it
-     * receives (drawer-pick semantics, no new rail).
-     */
-    fun requestOpen(storedId: String) {
-        _openRequests.tryEmit(storedId)
     }
 
     private companion object {

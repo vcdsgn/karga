@@ -1,13 +1,10 @@
 package com.karga.android.notify
 
-import android.app.PendingIntent
 import android.content.Context
-import android.content.Intent
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import com.google.firebase.messaging.FirebaseMessagingService
 import com.google.firebase.messaging.RemoteMessage
-import com.karga.android.MainActivity
 import com.karga.android.KargaApplication
 
 /**
@@ -303,12 +300,7 @@ object WakeNotifier {
         val manager = NotificationManagerCompat.from(context)
         if (!manager.areNotificationsEnabled()) return
         val request = NotificationPolicy.wakeGeneric()
-        val tap = PendingIntent.getActivity(
-            context,
-            0,
-            Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-        )
+        val tap = noticeTap(context, request.key, open = null)
         val builder = privateNotice(context, NotificationChannels.MESSAGES, tap)
             .setContentTitle(request.title)
             .setContentText(request.preview)
@@ -333,12 +325,7 @@ object TestWakeNotifier {
     fun post(context: Context) {
         val manager = NotificationManagerCompat.from(context)
         if (!manager.areNotificationsEnabled()) return
-        val tap = PendingIntent.getActivity(
-            context,
-            1,
-            Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-        )
+        val tap = noticeTap(context, KEY, open = null)
         val builder = privateNotice(context, NotificationChannels.MESSAGES, tap)
             .setContentTitle(TITLE)
             .setContentText(TEXT)

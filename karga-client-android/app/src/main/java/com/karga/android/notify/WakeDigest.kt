@@ -20,7 +20,17 @@ data class WakeSessionNews(
 )
 
 /** N14.3: growth the digest saw but will not notify — always with the reason. */
-data class WakeSkip(val storedId: String, val reason: String)
+data class WakeSkip(val storedId: String, val reason: String, val kind: WakeSkipKind)
+
+/** Why a chat the wake looked at was not notified. */
+enum class WakeSkipKind {
+    /** N14.3: growth from another platform, heard there already. */
+    OTHER_PLATFORM,
+    /** D4: the bot is muted on this phone. */
+    MUTED,
+    /** The chat grew but has no assistant reply to announce. */
+    NO_REPLY,
+}
 
 /** N14.2/N14.3: the digest's answer — what to notify, what was skipped and why. */
 data class WakeDigestResult(val news: List<WakeSessionNews>, val skipped: List<WakeSkip>)
@@ -80,7 +90,7 @@ object WakeDigest {
             }
             if (!grew) continue
             if (!foreignSources && row.source != CLIENT_SOURCE) {
-                skipped += WakeSkip(row.id, "source=${row.source} (notifyForeignSources=false)")
+                skipped += WakeSkip(row.id, "source=${row.source} (notifyForeignSources=false)", WakeSkipKind.OTHER_PLATFORM)
                 continue
             }
             news += WakeSessionNews(
@@ -101,6 +111,21 @@ object WakeDigest {
      */
     fun cronGrew(skipped: List<WakeSkip>, cronStoredId: String?, cronTitleIds: Set<String>): Boolean =
         skipped.any { it.storedId == cronStoredId || it.storedId in cronTitleIds }
+
+    /**
+     * BL-15: whether a wake was served — its must-post guarantee stands down (§5b) — from what the digest found:
+     * [notified], the chats whose notice went out (now, or already by the socket's replay), and [skipped], every other
+     * chat it looked at. Anything notified serves it. With nothing notified, the skips serve it only when every one was
+     * a choice: growth from another platform (N14.3), or a muted bot's (D4: the mute is silent; it never becomes the
+     * vaguer generic notice). The cron lane's growth does not ([cronGrew]: its watch decides inside the window), nor
+     * does a chat without a reply to announce, alone or beside a muted one, nor a wake that found nothing at all (V4).
+     */
+    fun served(notified: List<String>, skipped: List<WakeSkip>, cronStoredId: String?, cronTitleIds: Set<String>): Boolean {
+        if (notified.isNotEmpty()) return true
+        if (cronGrew(skipped, cronStoredId, cronTitleIds)) return false
+        if (skipped.any { it.kind == WakeSkipKind.NO_REPLY }) return false
+        return skipped.isNotEmpty()
+    }
 
     /**
      * N14.3: whether the fetched tail has a reply to announce — its LATEST non-blank assistant row. Null = skip the

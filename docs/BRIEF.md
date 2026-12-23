@@ -190,31 +190,18 @@ Lane: chat core · Size M · Priority 1 · Closes #21 (points 3 and 4) · *Read*
 **Done.** The three rounds of #21's last comment repeated on a device, with the server's rows as evidence.
 
 #### BL-14 A tapped notice opens what it announced
-Lane: notices · Size S · Priority 1 · #22 requirement 3 · *Read*
+Lane: notices · Size S · Priority 1 · #22 requirement 3 · Built; part of the device step is open
 
-**Why.** With one bot, a tap on a reply found by a wake, or on a scheduled job's result, calls `CronChannelController.requestOpen`, which emits on `openRequests`. Nothing collects that flow since the old conversation screen went. A notice from the live socket carries no chat at all. The app opens on whatever chat was there last.
+A tap on a reply's notice opens its chat, over another one and from an app that does not run (DESIGN.md, Notifications).
 
-**Change**
-1. One open request in the runtime, `(bot?, storedId?)`, replacing `botOpenRequests` and `openRequests`, consumed once by `KargaChatRoute` and kept across a cold start.
-2. Every notice's intent carries the stored id when it is known, the Bot Chat's for a scheduled job, and a request code of its own.
-3. A tap while a reply runs in another chat still opens the announced one (BL-24).
-
-**Tests.** `MainActivity` with each kind of intent, cold and warm, opens the chat named; a consumed request does not open again after a rotation.
-
-**Done.** On a device: a reply, a question and a job result, each tapped with the app closed and with it open.
+**Done.** On a device: a question's notice and a job result's, each tapped with the app closed and with it open.
 
 #### BL-15 A muted bot is silent
-Lane: notices · Size S · Priority 2 · D4 · *Read*
+Lane: notices · Size S · Priority 2 · D4 · Built; the device step is open
 
-**Why.** In `ClientRuntime.runWakeDigest` the news of a muted bot is skipped without `hold.onNotified()`. The wake then counts as unanswered, and 20 s later the generic "New activity — open Karga" is posted: the mute replaces one notice by a vaguer one.
+A wake whose news was skipped by choice is served (DESIGN.md, Notifications). What a wake that finds nothing for this user does is V's open question (§6, decision V4).
 
-**Change**
-1. News skipped by choice (a muted bot) serves the wake, as growth from other platforms already does.
-2. Keep the generic notice for a wake that failed (no connection, list refused), not for one that looked and found nothing for this user. That second half is V's open question (§6, decision V4).
-
-**Tests.** A wake with growth in a muted bot only: no notice, the mark set. In a muted and an unmuted bot: one notice, the unmuted one's.
-
-**Done.** On a device with one bot muted, a finished turn there leaves the shade empty.
+**Done.** On a device in Instant mode with one bot muted, a finished turn there leaves the shade empty.
 
 #### BL-17 The fixes of #29 and #30 are proven on a device and released
 Lane: release · Size S · Priority 1 · Closes #29, #30 · *Reported*, fixed in `ef77acfe` and `a2ff4516`, both unpushed

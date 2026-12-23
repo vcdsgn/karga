@@ -95,7 +95,7 @@ object NotificationPolicy {
     /**
      * A reply ended (message.complete) on a server with one bot: one notice for the conversation, replaced by the next.
      * [hasReply] is the caller's word that something was said (A17: an empty reply is no news); the text itself is
-     * never handed in, so it can never reach a notice.
+     * never handed in, so it can never reach a notice. [storedId] is the chat the tap opens (BL-14).
      */
     fun onReplyComplete(
         sessionId: String?,
@@ -103,20 +103,22 @@ object NotificationPolicy {
         hasReply: Boolean,
         foreground: Boolean,
         alreadyPostedKeys: Set<String> = emptySet(),
+        storedId: String? = null,
     ): NotifDecision {
         if (foreground) return NotifDecision.Suppress
         if (sessionId == null || seq == null) return NotifDecision.Suppress
         if (!hasReply) return NotifDecision.Suppress // A17: never contentless
         val key = messageKey(sessionId, seq)
         if (key in alreadyPostedKeys) return NotifDecision.Suppress // replayed duplicate
-        return NotifDecision.Post(replyRequest(key))
+        return NotifDecision.Post(replyRequest(key, storedId = storedId))
     }
 
     /**
      * A request that needs the user (F42.01, A10), from [bot] or naming none (a server with one bot, or one whose bots are
      * not known yet): the same copy either way. An approval reads "Approval needed" and "Review" over who waits;
      * everything else that asks for something reads "Hermes has a question" and "Answer". No command, question or
-     * value is in any of them. A muted bot posts nothing (D4), nor does a foreground app.
+     * value is in any of them. A muted bot posts nothing (D4), nor does a foreground app. [storedId] is the chat the
+     * tap opens (BL-14): the stored one, never the runtime id the request carries.
      */
     fun onServerRequest(
         prompt: AgentPrompt.Active,
@@ -124,6 +126,7 @@ object NotificationPolicy {
         bot: String? = null,
         muted: Boolean = false,
         alreadyPostedKeys: Set<String> = emptySet(),
+        storedId: String? = null,
     ): NotifDecision {
         if (foreground || muted) return NotifDecision.Suppress
         val key = srqKey(prompt.srqId)
@@ -135,7 +138,7 @@ object NotificationPolicy {
             // Clarify, Secret, Sudo, VaultCode, VaultUnlock, VaultSaveLogin: a question, never the command or the value
             else -> Triple(KargaNotifications.questionTitle(bot), KargaNotifications.QUESTION_LINE, KargaNotifications.QUESTION.action)
         }
-        return NotifDecision.Post(NotifRequest(key, NotifChannel.APPROVALS, title, text, bot = bot, action = action))
+        return NotifDecision.Post(NotifRequest(key, NotifChannel.APPROVALS, title, text, bot = bot, action = action, storedId = storedId))
     }
 
     /** request.cancel withdrew an srq → cancel its notification too. */

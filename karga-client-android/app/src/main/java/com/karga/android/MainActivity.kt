@@ -85,9 +85,7 @@ class MainActivity : ComponentActivity() {
             },
         )
         val runtime = (application as KargaApplication).runtime
-        handleOpenCronChannel(runtime, intent)
-        handleOpenBot(runtime, intent)
-        handleOpenWakeSession(runtime, intent)
+        handleNoticeOpen(runtime, intent, redelivered = savedInstanceState != null)
         handleShareIntent(intent)
         setContent {
             AppGate(runtime, onAllowNotifications = ::askNotificationPermission)
@@ -95,34 +93,16 @@ class MainActivity : ComponentActivity() {
     }
 
     /**
-     * E1: a cron-channel notification tap relaunches THIS singleTask instance —
-     * hand the ask to the runtime's cron controller; the conversation consumes
-     * its open request (same path as the drawer/banner tap).
+     * BL-14: a tapped notice's intent carries the bot and the stored chat it announces; the runtime keeps the request
+     * ([ClientRuntime.noticeOpen]) until the chat can be opened. One handler for every notice. A redelivered intent
+     * opens nothing again: a recreate hands [onCreate] the intent the activity already had, and a return from the
+     * recents list relaunches it with FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY.
      */
-    private fun handleOpenCronChannel(runtime: ClientRuntime, intent: android.content.Intent?) {
-        if (intent?.getBooleanExtra(com.karga.android.net.EXTRA_OPEN_CRON_CHANNEL, false) != true) return
-        intent.removeExtra(com.karga.android.net.EXTRA_OPEN_CRON_CHANNEL)
-        runtime.cronChannel.requestOpen()
-    }
-
-    /** F42: a notice that names a bot opens that bot, at its chat when the notice knows it. */
-    private fun handleOpenBot(runtime: ClientRuntime, intent: android.content.Intent?) {
-        val bot = intent?.getStringExtra(com.karga.android.notify.EXTRA_OPEN_BOT) ?: return
-        intent.removeExtra(com.karga.android.notify.EXTRA_OPEN_BOT)
-        val stored = intent.getStringExtra(com.karga.android.notify.EXTRA_OPEN_WAKE_SESSION)
-        intent.removeExtra(com.karga.android.notify.EXTRA_OPEN_WAKE_SESSION)
-        runtime.requestOpenBot(bot, stored)
-    }
-
-    /**
-     * N14.2: a wake-message notification tap relaunches THIS singleTask
-     * instance with the chat's stored id — the runtime forwards it on the
-     * cron lane's openRequests rails; the conversation opens that chat.
-     */
-    private fun handleOpenWakeSession(runtime: ClientRuntime, intent: android.content.Intent?) {
-        val storedId = intent?.getStringExtra(com.karga.android.notify.EXTRA_OPEN_WAKE_SESSION) ?: return
-        intent.removeExtra(com.karga.android.notify.EXTRA_OPEN_WAKE_SESSION)
-        runtime.requestOpenWakeSession(storedId)
+    private fun handleNoticeOpen(runtime: ClientRuntime, intent: android.content.Intent?, redelivered: Boolean) {
+        if (intent == null || redelivered) return
+        if (intent.flags and android.content.Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0) return
+        val open = com.karga.android.notify.noticeOpenOf(intent, cronStoredId = runtime.cronChannel.cronStoredId.value) ?: return
+        runtime.requestNoticeOpen(open)
     }
 
     /**
@@ -177,9 +157,7 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: android.content.Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        handleOpenCronChannel((application as KargaApplication).runtime, intent)
-        handleOpenBot((application as KargaApplication).runtime, intent)
-        handleOpenWakeSession((application as KargaApplication).runtime, intent)
+        handleNoticeOpen((application as KargaApplication).runtime, intent, redelivered = false)
         handleShareIntent(intent)
     }
 
@@ -312,8 +290,8 @@ private fun AppGate(runtime: ClientRuntime, onAllowNotifications: () -> Unit) {
                 serverHost = state.config.host,
                 serverProfile = runtime.gatewayProfile.value,
                 bots = runtime.botsPort,
-                botOpenRequests = runtime.botOpenRequests,
-                onBotOpenConsumed = runtime::consumedBotOpen,
+                noticeOpen = runtime.noticeOpen,
+                onNoticeOpened = runtime::noticeOpened,
                 serverNotifications = runtime.serverNotifications,
                 delivery = runtime.delivery,
                 testNotifications = runtime.testNotifications,

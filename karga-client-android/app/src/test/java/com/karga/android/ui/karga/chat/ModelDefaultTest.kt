@@ -9,7 +9,6 @@ import androidx.compose.ui.test.onLast
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
-import com.karga.android.ClientRuntime
 import com.karga.android.audio.VoiceCapture
 import com.karga.android.debug.FrameHostActivity
 import com.karga.android.domain.ModelPicker
@@ -31,8 +30,6 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.emptyFlow
 import org.junit.After
@@ -187,14 +184,14 @@ class ModelSwitchFlowTest {
         }
     }
 
-    private fun show(port: Port, bots: KargaBotsPort = KargaBotsPort.None, opens: Flow<ClientRuntime.BotOpenRequest>? = null, bot: () -> String = { "karga" }) {
+    private fun show(port: Port, bots: KargaBotsPort = KargaBotsPort.None, opens: kotlinx.coroutines.flow.MutableStateFlow<com.karga.android.notify.NoticeOpen?>? = null, bot: () -> String = { "karga" }) {
         val mic = object : VoiceCapture {
             override val frames = emptyFlow<VoiceCapture.Frame>()
             override fun start() = Unit
             override fun stop() = Unit
         }
         val live = KargaLiveChat(scope, SttController(mic, StubEngine(), scope, hasMicrophonePermission = { false }), { SttSettings() }, port)
-        compose.setContent { KargaChatRoute(live, dictationOn = false, serverHost = "studio", serverProfile = bot(), bots = bots, botOpenRequests = opens) }
+        compose.setContent { KargaChatRoute(live, dictationOn = false, serverHost = "studio", serverProfile = bot(), bots = bots, noticeOpen = opens, onNoticeOpened = { opens?.value = null }) }
     }
 
     private fun await(text: String) {
@@ -303,7 +300,7 @@ class ModelSwitchFlowTest {
         val bots = object : KargaBotsPort by KargaBotsPort.None {
             override val ui = MutableStateFlow<KargaBotsUi?>(KargaBotsUi(server = "studio", active = "karga", rail = listOf(row), all = listOf(row)))
         }
-        val opens = MutableSharedFlow<ClientRuntime.BotOpenRequest>(extraBufferCapacity = 1)
+        val opens = MutableStateFlow<com.karga.android.notify.NoticeOpen?>(null)
         // the chat before runs glm-4.6 by its own pick, at medium: the bar names both
         port.usage = ContextUsage(model = "glm-4.6", used = 10L, max = 100L, percent = 10, compressions = 0)
         show(port, bots = bots, opens = opens)
@@ -315,7 +312,7 @@ class ModelSwitchFlowTest {
         port.usage = ContextUsage(model = "glm-5.3", used = 10L, max = 100L, percent = 10, compressions = 0)
         val gate = CompletableDeferred<Unit>()
         port.effortGate = gate
-        opens.tryEmit(ClientRuntime.BotOpenRequest(bot = "karga", storedId = "stored-9"))
+        opens.value = com.karga.android.notify.NoticeOpen(bot = "karga", storedId = "stored-9")
         compose.waitForIdle()
         assertTrue("the chat before's level is not left on the bar", compose.onAllNodesWithText(topBarModelLabel("glm-4.6", null, "medium")).fetchSemanticsNodes().isEmpty())
         assertTrue("nor beside the bot's own model", compose.onAllNodesWithText(topBarModelLabel(null, "glm-5.3", "medium")).fetchSemanticsNodes().isEmpty())

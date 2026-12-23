@@ -92,6 +92,11 @@ data class KargaBotsUi(
     val otherNeedsYou: Boolean = false,
     /** The marks of the drawer's chat rows, by stored id. */
     val chatMarks: Map<String, BotMark> = emptyMap(),
+    /**
+     * BL-14: true once the server named its bots (K79); false while the one bot shown is the profile stored at
+     * pairing. A request for a bot waits for this, and goes with no effect once a roster that is known has no such bot.
+     */
+    val rosterKnown: Boolean = true,
 ) {
     val several: Boolean get() = all.size > 1
     val activeRow: KargaBotRow? get() = all.firstOrNull { it.name == active }

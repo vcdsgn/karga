@@ -307,19 +307,6 @@ class CronChannelTest {
         assertEquals(1, history.load("bot-chat").size)
     }
 
-    @Test
-    fun `requestOpen emits the cron stored id`() = runTest {
-        val gw = FakeGateway(rowsByTitle = listOf(row("bot-chat")))
-        val controller = controller(this, gw)
-        val opened = mutableListOf<String>()
-        backgroundScope.launch { controller.openRequests.collect { opened += it } }
-        runCurrent() // the collector must subscribe before the emission
-        controller.ensureBoundForTest()
-        controller.requestOpen()
-        runCurrent() // the queued collector takes the emission
-        assertEquals(listOf("bot-chat"), opened)
-    }
-
     // ── /new (the brief's test list, item 3) ────────────────────────────
 
     @Test

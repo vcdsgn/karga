@@ -7,6 +7,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -85,9 +86,10 @@ internal fun KargaChatRoute(
     onPair: (OnboardingFlow.Stage) -> Unit = {},
     /** Flows 37–43: the bots of the server (or the demo's); [KargaBotsPort.None] draws the screens as before bots. */
     bots: KargaBotsPort = KargaBotsPort.None,
-    /** F42: a notice that names a bot was tapped: switch to it, at the chat when known. */
-    botOpenRequests: kotlinx.coroutines.flow.Flow<com.karga.android.ClientRuntime.BotOpenRequest>? = null,
-    onBotOpenConsumed: () -> Unit = {},
+    /** BL-14: the chat a tapped notice opens, until this route opens it; null when none waits. */
+    noticeOpen: kotlinx.coroutines.flow.StateFlow<com.karga.android.notify.NoticeOpen?>? = null,
+    /** BL-14: the request was taken, or dropped: nothing opens again from it, whatever composes next. */
+    onNoticeOpened: (com.karga.android.notify.NoticeOpen) -> Unit = {},
 ) {
     val state by karga.chat.state.collectAsState()
     val ui by karga.host.ui.collectAsState()
@@ -117,8 +119,9 @@ internal fun KargaChatRoute(
     var botMenu by rememberSaveable { mutableStateOf<String?>(null) }
     var botsPage by rememberSaveable { mutableStateOf(false) }
     val switcher = remember(bots, karga) { KargaBotSwitcher(bots, karga.chat) }
-    val switchBot: (String) -> Unit = { name ->
-        val ui = botsUi
+    // BL-14: counts the chats a tapped notice opened; the stage's sheets close on each
+    var sheetsClose by remember { mutableIntStateOf(0) }
+    fun switchBot(name: String, ui: KargaBotsUi? = botsUi) {
         if (ui != null && name != ui.active) {
             // F39.03: a bot that needs you opens at its request, over the chat; any other switch keeps the drawer
             // open on the bot's chats (F38.03)
@@ -127,13 +130,40 @@ internal fun KargaChatRoute(
             if (needsYou) drawer = false
         }
     }
-    if (botOpenRequests != null) {
-        LaunchedEffect(botOpenRequests) {
-            botOpenRequests.collect { request ->
-                onBotOpenConsumed()
-                if (botsUi?.all?.any { it.name == request.bot } != true) return@collect
-                switchBot(request.bot)
-                request.storedId?.let { id -> karga.chat.openChat(id) }
+    if (noticeOpen != null) {
+        // BL-14: a request that waits is dropped when the person opens a chat themselves meanwhile: it was never theirs
+        // to overtake. The chat on screen, as the controller last said it; a notice's own open sets it itself below, and
+        // the chat a launch restores opens no chat id.
+        var openIdSeen by remember { mutableStateOf(openId) }
+        // BL-14: a tapped notice opens what it announced. The request waits for what it needs — the bot on screen, and
+        // the roster when it names a bot — and is taken once: over a reply that runs elsewhere, as a switch of bots
+        // does; the chat on screen already is not read again; the drawer and the pages over the chat close. A bot the
+        // roster does not have goes with no effect.
+        LaunchedEffect(noticeOpen, bots) {
+            kotlinx.coroutines.flow.combine(noticeOpen, bots.ui) { request, ui -> request to ui }.collect { (request, ui) ->
+                if (request == null || ui == null) return@collect
+                if (request.bot != null && !ui.rosterKnown) return@collect
+                onNoticeOpened(request)
+                val bot = request.bot ?: ui.defaultName
+                if (ui.all.none { it.name == bot }) return@collect
+                drawer = false
+                automationsOpen = false
+                capabilitiesOpen = false
+                settings = false
+                botMenu = null
+                botsPage = false
+                sheetsClose++
+                if (bot != ui.active) switchBot(bot, ui)
+                val id = request.storedId
+                if (id != null && !(bot == ui.active && karga.chat.shows(id))) karga.chat.openChat(id, overReply = true)
+                // the chat on screen is this open's doing, not the person's: nothing waits to be dropped by it
+                openIdSeen = karga.chat.state.value.openId
+            }
+        }
+        LaunchedEffect(openId) {
+            if (openIdSeen != openId) {
+                openIdSeen = openId
+                noticeOpen.value?.let(onNoticeOpened)
             }
         }
     }
@@ -167,6 +197,7 @@ internal fun KargaChatRoute(
             greeting = botsUi?.takeIf { it.several }?.let { KargaBotsCopy.newChatHeadline(it.active) },
             demo = demo,
             modifier = modifier,
+            sheetsClose = sheetsClose,
         )
         KargaChatsHost(
             chat = karga.chat,
@@ -232,7 +263,7 @@ internal fun KargaChatRoute(
             settingsOpen = botsPage,
             onSettingsOpen = { botsPage = it },
             turnCount = state.turns.size,
-            onSwitch = switchBot,
+            onSwitch = { switchBot(it) },
             onReturn = { name -> switcher.returnTo(name) },
             onDemoChange = { demo?.ask() },
         )
