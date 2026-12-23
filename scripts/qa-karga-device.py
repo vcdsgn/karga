@@ -718,6 +718,39 @@ def job_after_turn(phone, args):
 
 
 @check
+def picture_after_restart(phone, args):
+    """A picture and its text sent with no network, the app ended, the network back: one message, with its picture (BL-12).
+    Needs karga-red.png, one plain colour, among the phone's pictures."""
+    on_test_bot(phone, args)
+    send(phone, "Reply with one line: FIRST-42")
+    settled(phone, "^FIRST-42", 60)
+    phone.offline(True)
+    try:
+        time.sleep(6)
+        phone.tap("Attach")
+        phone.tap("Photos", 10)
+        phone.tap(re.compile(r"^karga-red\.png\b"), 20)
+        phone.wait("Send", 30)
+        time.sleep(3)
+        phone.shot("staged")
+        send(phone, "Name the colour of the picture in this message in one word. If there is none, reply NONE.")
+        time.sleep(4)
+        phone.shot("waiting")
+        phone.note("waiting.txt", "\n".join(phone.texts()))
+        phone.stop()
+        phone.start()
+        time.sleep(8)
+    finally:
+        phone.offline(False)
+    settled(phone, r"(?i)^red\W*$", 120)
+    time.sleep(3)
+    phone.shot("arrived")
+    asked = [text for text in phone.texts() if text.startswith("Name the colour")]
+    if len(asked) != 1:
+        raise Failed(f"the message is on screen {len(asked)} times")
+
+
+@check
 def late_connection(phone, args):
     """The app is opened with no network: the chat of last time is waited for, never the greeting, and appears by itself (BL-08)."""
     on_test_bot(phone, args)
