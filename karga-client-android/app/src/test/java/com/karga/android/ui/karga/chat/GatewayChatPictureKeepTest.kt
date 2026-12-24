@@ -134,9 +134,10 @@ class GatewayChatPictureKeepTest {
         controller.send()
         runCurrent()
         val id = h.params("prompt.submit").getValue("submission_id").jsonPrimitive.content
+        // the same two keys and values as before the cut from 1.1.0, in whatever order of keys (BL-41)
         assertEquals(
-            """[{"path":"/home/user/cache/images/upload-1.jpg","mime":"image/jpeg"}]""",
-            h.params("prompt.submit").getValue("attachments").toString(),
+            Json.parseToJsonElement("""[{"path":"/home/user/cache/images/upload-1.jpg","mime":"image/jpeg"}]"""),
+            h.params("prompt.submit").getValue("attachments"),
         )
 
         // the admission names no row on this wire

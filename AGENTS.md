@@ -92,7 +92,8 @@ karga-whisper/.venv/bin/python -m pytest -q karga-whisper/
 git archive HEAD | tar -x -C /tmp/karga-tree && gitleaks dir /tmp/karga-tree --redact   # reads .gitleaks.toml at the repo root
 git grep -n -I -i -E "<home path>|<machine name>|<person's name>"                        # the terms are the maintainer's own, never written here
 ```
-- The Android contract models (`./gradlew :app:generateContract`) are cut from Hermes' own gateway contract: set `HERMES_CONTRACT`, or put that key in `local.properties`. The build has no default for it; the generated files are committed.
+- Hermes' contract, as pinned (BL-41): `python3 tools/hermes_contract.py check` compares what Karga uses (the generated Android models, the names karga-core and the Mac's sources say) with the cuts pinned under `testdata/contracts/hermes-declared/`, with no Hermes on the machine; `python3 tools/hermes_contract.py self-test` proves it fails on a planted fault. CI runs both, and `python3 testdata/contracts/hermes-declared/make_fixtures.py` checks that the cuts hold names only. To pin a new Hermes: `python3 tools/hermes_contract.py cut --contract <its gateway-contract.openrpc.json> --label <version> --out testdata/contracts/hermes-declared/hermes-<version>.json`, then regenerate the models from that document. When the lowest pinned version changes, `LOWEST_SUPPORTED` in `karga-core/src/hermes/mod.rs`, README and the pinned folder change together; the check holds them to each other.
+- The Android contract models (`./gradlew :app:generateContract`) are cut from Hermes' own gateway contract: set `HERMES_CONTRACT`, or put that key in `local.properties`. The build has no default for it; the generated files are committed. The document must be the newest pinned one (the header of every generated file names its hash, and the check compares it). The generator reads the older pinned cuts too: a field they leave out is nullable in a model the app reads.
 
 ## Running locally
 

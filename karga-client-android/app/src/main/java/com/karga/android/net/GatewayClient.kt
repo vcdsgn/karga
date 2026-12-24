@@ -5,6 +5,7 @@ import com.karga.android.contract.GatewayFrame
 import com.karga.android.contract.GatewayJson
 import com.karga.android.contract.GatewayWire
 import com.karga.android.contract.RpcException
+import com.karga.android.contract.lenient
 import com.karga.android.contract.resultAs
 import com.karga.android.contract.generated.ApprovalChoice
 import com.karga.android.contract.generated.ApprovalResult
@@ -71,6 +72,7 @@ import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
@@ -870,9 +872,21 @@ class GatewayClient(
     private fun onEventFrame(frame: GatewayFrame.Event) {
         when (frame.frame.params.type) {
             GatewayEvents.GATEWAY_READY -> {
-                val payload = runCatching { Gateway.decodeGatewayReady(frame) }.getOrNull() ?: return
-                _isSessionAuthority = (frame.frame.params.payload as? JsonObject)
-                    ?.get("session_authority")?.jsonPrimitive?.booleanOrNull == true
+                val payload = try {
+                    Gateway.decodeGatewayReady(frame)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (unreadable: Exception) {
+                    if (unreadable !is SerializationException && unreadable !is IllegalArgumentException) throw unreadable
+                    // BL-41: a ready the model cannot read is still a ready gateway. The epoch is read by hand (empty when
+                    // the gateway says none, or says it in another shape), and the connect goes on: dropped, it waited for
+                    // the ready timeout on every attempt, for ever. What [GatewayClient] reads of the payload is the epoch
+                    GatewayReadyPayload(
+                        changeEvents = false,
+                        replayEpoch = handRead(frame, "replay_epoch")?.contentOrNull ?: "",
+                    )
+                }
+                _isSessionAuthority = handRead(frame, "session_authority")?.booleanOrNull == true
                 readySignal?.complete(payload)
             }
             GatewayEvents.REQUEST_CANCEL -> {
@@ -892,6 +906,10 @@ class GatewayClient(
             }
         }
     }
+
+    /** A primitive of a `gateway.ready` payload read by hand: null when the key is missing, or not a primitive. */
+    private fun handRead(frame: GatewayFrame.Event, key: String): JsonPrimitive? =
+        (frame.frame.params.payload as? JsonObject)?.get(key) as? JsonPrimitive
 
     private fun withdrawPrompt(payload: RequestCancelPayload) {
         val sessionId = openPromptMap.remove(payload.id)?.sessionId
@@ -1078,7 +1096,8 @@ class GatewayClient(
         if (response.frame.error == null) {
             onAnswer()
             settleUnlisted(result, knownBefore)
-            rememberOpenRequests(openRequestsOf(result))
+            // BL-41: what can be read is shown; what [settleUnlisted] withdraws is decided on the whole list
+            rememberOpenRequests(openRequestsOf(result, salvage = true))
             learnStamp(result)
         }
         return withContext(compute) {
@@ -1503,8 +1522,15 @@ class GatewayClient(
     private suspend fun replayOneSession(sessionId: String, lastSeen: Long, epoch: String?): ReplayVerdict? {
         val id = nextRpcId()
         val result = try {
-            val response = performRpc(id, Gateway.eventsSince(id, sessionId, lastSeen, epoch.takeIf { isSessionAuthority }))
+            // BL-41: an epoch read by hand from a ready the model could not is empty when the gateway said none: asked without
+            val response = performRpc(id, Gateway.eventsSince(id, sessionId, lastSeen, epoch?.takeIf { isSessionAuthority && it.isNotEmpty() }))
             withContext(compute) { Gateway.decodeEventsSince(response) }
+        } catch (unreadable: SerializationException) {
+            // BL-41: an answer that still cannot be read ([Gateway.decodeEventsSince] reads what it can) says nothing
+            // that can be placed. It is one truncated replay, as Hermes answers a replay it cannot whole: the watermark
+            // stays where it was, so the chat reads itself again (BL-10 r2), and the connection stays. Read as a failed
+            // setup, it tore the connect down on every attempt, and the phone never came online
+            return truncated(sessionId, lastSeen)
         } catch (refused: RpcException) {
             // Hermes keeps a session's replay only while it holds that session: one detached on the last disconnect,
             // reaped, evicted or torn down after its idle time is refused with 4001 (karga-dev #26). Nothing is left to
@@ -1538,6 +1564,14 @@ class GatewayClient(
         return verdict
     }
 
+    /** BL-41: the verdict of a replay whose answer could not be read: nothing placed, the seq as it was, said truncated. */
+    private suspend fun truncated(sessionId: String, lastSeen: Long): ReplayVerdict {
+        val verdict = ReplayVerdict(sessionId, count = 0, truncated = true, latestSeq = lastSeen)
+        replayVerdicts[sessionId] = verdict
+        _resync.emit(ResyncSignal.Replayed(sessionId, 0, true))
+        return verdict
+    }
+
     /**
      * The requests the server lists as still open for a session, in an event replay or in a resume's answer (M2.0):
      * remembered as open and said on [prompts]. A chat the phone opens cold, or joins while a turn runs, then
@@ -1559,12 +1593,16 @@ class GatewayClient(
 
     /**
      * Only the `open_requests` of a resume's answer, read where the answer arrives; the rest is decoded on [compute].
-     * Null when they cannot be read: the full decode says so.
+     * Null when they cannot be read: the full decode says so. With [salvage] (BL-41) an entry that cannot be read is
+     * left out and the others kept; without, one such entry makes the list null, as a list that decides a withdrawal
+     * must be whole to be complete.
      */
-    private fun openRequestsOf(result: JsonElement?): List<OpenRequestEntry>? {
+    private fun openRequestsOf(result: JsonElement?, salvage: Boolean = false): List<OpenRequestEntry>? {
         val rows = result as? JsonObject ?: return null
         return try {
-            GatewayJson.decodeFromJsonElement(OpenRequestsOnly.serializer(), rows).openRequests
+            (if (salvage) lenient(OpenRequestsOnly.serializer(), rows) else GatewayJson.decodeFromJsonElement(OpenRequestsOnly.serializer(), rows))?.openRequests
+        } catch (cancelled: CancellationException) {
+            throw cancelled
         } catch (unreadable: SerializationException) {
             null
         }

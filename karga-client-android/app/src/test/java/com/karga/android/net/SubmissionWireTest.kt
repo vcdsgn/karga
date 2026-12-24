@@ -38,7 +38,8 @@ class SubmissionWireTest {
         val under = params(Gateway.promptSubmit(3, "s1", "hello", submissionId = "6f1c2a34"))
         assertEquals("6f1c2a34", under.getValue("submission_id").jsonPrimitive.content)
         assertEquals("hello", under.getValue("text").jsonPrimitive.content)
-        assertEquals(listOf("session_id", "text", "submission_id"), under.keys.toList())
+        // BL-41: the keys are the generated model's, in its order (the contract's fields sorted), as on the wire before
+        assertEquals(setOf("session_id", "text", "submission_id"), under.keys.toSet())
     }
 
     private fun answer(result: String) = Gateway.decodeAdmission(GatewayWire.decode("""{"jsonrpc":"2.0","id":1,"result":$result}""") as com.karga.android.contract.GatewayFrame.Response)
@@ -68,9 +69,14 @@ class SubmissionWireTest {
         assertEquals("terminal", terminal.word)
         assertNull("nothing is claimed about a turn that is over", terminal.result.status)
 
-        val old = answer("""{"status":"cancelled","outcome":"completed"}""")
-        assertEquals("cancelled", old.word)
+        val old = answer("""{"status":"deferred","outcome":"completed"}""")
+        assertEquals("deferred", old.word)
         assertNull(old.result.status)
+
+        // BL-41: `cancelled` was such a word; Hermes 1.1.0's contract declares it, and it reads as the status now
+        val cancelled = answer("""{"status":"cancelled","outcome":"completed"}""")
+        assertEquals("cancelled", cancelled.word)
+        assertEquals(PromptSubmitStatus.CANCELLED, cancelled.result.status)
 
         // a word the contract knows, in a result that has others: the rest is read as before
         val steered = answer("""{"status":"steered","user_row_id":9}""")
@@ -81,8 +87,10 @@ class SubmissionWireTest {
 
     @Test
     fun `an answer with nothing the contract knows and no word is refused, as before`() {
+        // BL-41: `sequence` was this fixture; Hermes 1.1.0's contract declares it in prompt.submit's answer
+        // (AdmissionStatus), so the model knows it now. This key is declared nowhere.
         try {
-            answer("""{"sequence":1}""")
+            answer("""{"karga_probe":1}""")
             fail("an ack with only unknown keys is not a success")
         } catch (refused: com.karga.android.contract.RpcException) {
             assertEquals(4000, refused.code)

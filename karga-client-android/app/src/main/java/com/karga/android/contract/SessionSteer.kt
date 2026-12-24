@@ -4,11 +4,11 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 
 /**
- * Hand-written wire types for the two A1 RPCs that are outside the generated
- * v1 method subset (`android/tools/gen_contract.py` METHODS — owned by another
- * lane). Shapes are copied verbatim from the gateway contract
- * (gateway-contract.openrpc.json: SessionCorrectionResult / ProcessStopResult)
- * and decoded through the same tolerant [kotlinx.serialization] path.
+ * Wire types for two RPCs as their callers read them (`session.steer`, `process.stop`). The generated models of both
+ * exist since the cut from Hermes 1.1.0 (BL-41: `SessionCorrectionResult`, `ProcessStopResult`); these stay until
+ * the callers move to them. Shapes are copied verbatim from the gateway contract
+ * (gateway-contract.openrpc.json: SessionCorrectionResult / ProcessStopResult) and decoded through the same
+ * tolerant [kotlinx.serialization] path.
  */
 @Serializable
 data class SessionSteerResult(

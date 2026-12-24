@@ -2571,7 +2571,7 @@ internal class GatewayChatPort(
     private suspend fun liveChats(client: GatewayClient): List<ChatSummary> =
         client.sessionList(SessionListParams(limit = 50L)).sessions
             .filter { it.source == "karga" }
-            .map { ChatSummary(id = it.id, title = it.title.ifBlank { it.preview }, startedAt = it.startedAt) }
+            .map { ChatSummary(id = it.id, title = it.title.ifBlank { it.preview ?: "" }, startedAt = it.startedAt ?: 0.0) }
             .filter { it.title.isNotBlank() }
 
     /**
@@ -3899,7 +3899,8 @@ internal class GatewayChatPort(
     override suspend fun setting(key: String): String? {
         val client = awaitOnline() ?: return null
         return try {
-            client.configGet(key).value
+            // Hermes 1.1's contract lets the value be a bool too (`daybreak`): a setting here is a string, as before
+            (client.configGet(key).value as? JsonPrimitive)?.takeIf { it.isString }?.content
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (failure: Exception) {

@@ -108,14 +108,7 @@ fn gather() -> Result<Report> {
         })
         .and_then(|home| block_on(crate::hermes::Gateway::discover(&home)).ok())
         .and_then(|gateway| gateway.version().map(str::to_owned));
-    match version {
-        Some(version) => report.line(format!(
-            "Hermes' own version, as its gateway reports it: {version}"
-        )),
-        None => report.line(
-            "Hermes' own version: not reported (its control socket did not answer an identify)",
-        ),
-    }
+    report.line(version_line(version.as_deref()));
     if crate::identity::is_second() {
         services(&mut report, &[]);
     } else {
@@ -131,6 +124,33 @@ fn gather() -> Result<Report> {
     };
     report.line(format!("verdict: {verdict_line}"));
     Ok(report)
+}
+
+/// The line about Hermes' own version (BL-41): what the gateway reports, and whether this Karga supports it, said
+/// from the one constant. The verdict and the exit code do not depend on it: an older Hermes is named here, and the
+/// conformance lines below say whether a chat works with it.
+fn version_line(version: Option<&str>) -> String {
+    let lowest = crate::hermes::LOWEST_SUPPORTED;
+    match version {
+        Some(version) if version_numbers(version) >= version_numbers(lowest) => format!(
+            "Hermes' own version, as its gateway reports it: {version} (this Karga supports {lowest} and later)"
+        ),
+        Some(version) => format!(
+            "Hermes' own version, as its gateway reports it: {version}, OLDER than this Karga supports ({lowest} and later): update Hermes"
+        ),
+        None => format!(
+            "Hermes' own version: not reported (its control socket did not answer an identify); this Karga supports {lowest} and later"
+        ),
+    }
+}
+
+/// A version by its numbers: `0.23.4+hermes` counts as `0.23.4`, and `1.0.10` is later than `1.0.8`.
+fn version_numbers(version: &str) -> Vec<u64> {
+    version
+        .split(|c: char| !c.is_ascii_digit())
+        .filter(|piece| !piece.is_empty())
+        .map(|piece| piece.parse().unwrap_or(0))
+        .collect()
 }
 
 /// The lines about the gateway, and the verdict they add up to. `hint` says where to look when nothing answers.
@@ -394,6 +414,30 @@ mod tests {
         report.verdict(Verdict::ChatCanWork);
         report.verdict(Verdict::CannotSay("later".into()));
         assert_eq!(report.said(), Verdict::ChatCanWork);
+    }
+
+    /// BL-41: the line names the lowest Hermes this Karga supports, from the one constant, for a supported Hermes, an
+    /// older one and a gateway that reports no version. A version with a suffix counts by its numbers.
+    #[test]
+    fn the_version_line_names_the_lowest_supported_hermes() {
+        assert_eq!(
+            version_line(Some("1.1.0")),
+            "Hermes' own version, as its gateway reports it: 1.1.0 (this Karga supports 0.23.4 and later)"
+        );
+        assert_eq!(
+            version_line(Some("0.23.4+hermes")),
+            "Hermes' own version, as its gateway reports it: 0.23.4+hermes (this Karga supports 0.23.4 and later)"
+        );
+        assert_eq!(
+            version_line(Some("0.22.1")),
+            "Hermes' own version, as its gateway reports it: 0.22.1, OLDER than this Karga supports \
+             (0.23.4 and later): update Hermes"
+        );
+        assert_eq!(
+            version_line(None),
+            "Hermes' own version: not reported (its control socket did not answer an identify); \
+             this Karga supports 0.23.4 and later"
+        );
     }
 
     #[test]

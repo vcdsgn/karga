@@ -141,5 +141,9 @@ jobs:
         run: python -m pytest -q karga-whisper/
       - name: Test fixtures are synthetic
         run: python3 tools/synth_fixtures.py --check
+      - name: What Karga uses of Hermes' contract, against the pinned cuts
+        run: python3 tools/hermes_contract.py check
+      - name: That check fails on a planted fault
+        run: python3 tools/hermes_contract.py self-test
       - name: No personal network or machine in the tree
         run: python3 tools/check_private.py

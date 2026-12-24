@@ -29,7 +29,7 @@ The phone only talks to `karga-core`, a small bridge that runs next to Hermes. E
 
 ## Requirements
 
-- Linux with systemd, and a working [Hermes](https://hermes-agent.nousresearch.com/docs/) install
+- Linux with systemd, and a working [Hermes](https://hermes-agent.nousresearch.com/docs/) install. Karga works with Hermes 0.23.4 and later.
 - [Rust](https://rustup.rs) and a C compiler (`cc`), to build `karga-core`
 - [Tailscale](https://tailscale.com) on the machine and the phone
 - Android 8.0 or newer

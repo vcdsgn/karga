@@ -15,6 +15,7 @@ import com.karga.android.contract.generated.GatewayMethods
 import com.karga.android.contract.generated.GatewayReadyPayload
 import com.karga.android.contract.generated.PingParams
 import com.karga.android.contract.generated.AttachedImageResult
+import com.karga.android.contract.generated.CanonicalAttachment
 import com.karga.android.contract.generated.ImageAttachBytesParams
 import com.karga.android.contract.generated.PingResult
 import com.karga.android.contract.generated.PromptSubmitParams
@@ -50,18 +51,11 @@ import kotlinx.serialization.json.jsonPrimitive
  * socket itself.
  *
  * Params are strictly the contract's schema (extra="forbid" server-side):
- * never add keys that are not in the generated params models. The one key
- * added outside them is [eventsSince]'s `replay_epoch`, which Hermes 1.0's
- * contract has and this build's snapshot does not.
+ * never add keys that are not in the generated params models. The models are cut from Hermes 1.1.0's contract and
+ * hold both wires (BL-41): a key only the canonical wire knows (`submission_id`, `attachments`, `replay_epoch`) is
+ * a generated field too, sent only to a session authority.
  */
 object Gateway {
-
-    /**
-     * `runtime.describe` (BL-12): Hermes 1.0's canonical contract has it and this snapshot does not. It says this client
-     * names its attachments itself, so `image.attach_bytes` keeps a picture without queuing it for the next prompt. The
-     * gateway's own frame, as `ping` is: it takes no params, and refuses a `profile` (`invalid_params`).
-     */
-    private const val RUNTIME_DESCRIBE = "runtime.describe"
 
     /** A picture a `prompt.submit` names (BL-12): where `image.attach_bytes` keeps it, and the type the server read from it. */
     data class Attachment(val path: String, val mime: String)
@@ -101,10 +95,10 @@ object Gateway {
 
     /**
      * `prompt.submit` as the contract has it. With [submissionId] (BL-11) the frame carries the phone's own
-     * `submission_id`, which Hermes 1.0's canonical contract has and this snapshot does not: a repeat under it is
-     * answered with the same admission. Only a session authority is asked this way; the older wire's contract refuses
-     * a key it does not know. With [attachments] (BL-12) the frame names the message's pictures as `{path, mime}`, and
-     * Hermes takes exactly those, whatever else was staged; an empty list is refused, so none is sent without one.
+     * `submission_id`, a field of the canonical wire: a repeat under it is answered with the same admission. Only a
+     * session authority is asked this way; the older wire's contract refuses a key it does not know. With
+     * [attachments] (BL-12) the frame names the message's pictures as `{path, mime}`, and Hermes takes exactly those,
+     * whatever else was staged; an empty list is refused, so none is sent without one.
      */
     fun promptSubmit(
         id: Long,
@@ -113,27 +107,21 @@ object Gateway {
         queued: Boolean? = null,
         submissionId: String? = null,
         attachments: List<Attachment> = emptyList(),
-    ): String {
-        val params = PromptSubmitParams(
+    ): String = GatewayWire.request(
+        id,
+        GatewayMethods.PROMPT_SUBMIT,
+        PromptSubmitParams(
             sessionId = sessionId,
             text = JsonPrimitive(text),
             queued = queued,
-        )
-        if (submissionId == null) {
-            return GatewayWire.request(id, GatewayMethods.PROMPT_SUBMIT, params, PromptSubmitParams.serializer())
-        }
-        var stamped = GatewayJson.encodeToJsonElement(PromptSubmitParams.serializer(), params).jsonObject +
-            ("submission_id" to JsonPrimitive(submissionId))
-        if (attachments.isNotEmpty()) {
-            stamped = stamped + ("attachments" to JsonArray(attachments.map { picture ->
-                JsonObject(mapOf("path" to JsonPrimitive(picture.path), "mime" to JsonPrimitive(picture.mime)))
-            }))
-        }
-        return GatewayWire.request(id, GatewayMethods.PROMPT_SUBMIT, JsonObject(stamped), JsonObject.serializer())
-    }
+            submissionId = submissionId,
+            attachments = attachments.takeIf { it.isNotEmpty() }?.map { CanonicalAttachment(path = it.path, mime = it.mime) },
+        ),
+        PromptSubmitParams.serializer(),
+    )
 
     /** `runtime.describe`, once per socket (BL-12): the frame has no params at all, so no bot is put on it. */
-    fun runtimeDescribe(id: Long): String = GatewayWire.request(id, RUNTIME_DESCRIBE)
+    fun runtimeDescribe(id: Long): String = GatewayWire.request(id, GatewayMethods.RUNTIME_DESCRIBE)
 
     /**
      * image.attach_bytes: queue one image for the NEXT turn (PROTOCOL.md v1
@@ -149,14 +137,11 @@ object Gateway {
         )
 
     /**
-     * An `image.attach_bytes` answer (BL-12): the result the contract knows, and beside it the `mime` the server read
-     * from the bytes, which this snapshot does not: a `prompt.submit` names the picture as `{path, mime}`.
+     * An `image.attach_bytes` answer (BL-12): the `mime` the server read from the bytes is the canonical wire's, and the
+     * older wire says none: a `prompt.submit` names the picture as `{path, mime}`.
      */
-    fun decodeImageAttach(response: GatewayFrame.Response): AttachedImage {
-        val result = response.resultAs(AttachedImageResult.serializer())
-        val mime = (response.frame.result as? JsonObject)?.get("mime")?.let { (it as? JsonPrimitive)?.takeIf { p -> p.isString }?.content }
-        return AttachedImage(result.attached, result.path, mime)
-    }
+    fun decodeImageAttach(response: GatewayFrame.Response): AttachedImage =
+        response.resultAs(AttachedImageResult.serializer()).let { AttachedImage(it.attached, it.path, it.mime) }
 
     /**
      * file.attach (N15): stage a non-image file from BYTES — `data_url`
@@ -239,20 +224,16 @@ object Gateway {
     /**
      * `session.events.since` after [lastSeen]. With [replayEpoch] the replay is asked for under the epoch the seq counts
      * in: Hermes 1.0's session authority gives each session one of its own, and answers a replay asked without it as
-     * truncated, with no event (BL-09). The generated params have no such field, so the key is added to the JSON here.
-     * Only a session authority is asked this way: the older wire's contract refuses a key it does not know.
+     * truncated, with no event (BL-09). Only a session authority is asked this way: the older wire's contract refuses
+     * a key it does not know.
      */
-    fun eventsSince(id: Long, sessionId: String, lastSeen: Long, replayEpoch: String? = null): String {
-        val params = SessionEventsSinceParams(sessionId = sessionId, lastSeen = lastSeen)
-        if (replayEpoch == null) {
-            return GatewayWire.request(id, GatewayMethods.SESSION_EVENTS_SINCE, params, SessionEventsSinceParams.serializer())
-        }
-        val stamped = JsonObject(
-            GatewayJson.encodeToJsonElement(SessionEventsSinceParams.serializer(), params).jsonObject +
-                ("replay_epoch" to JsonPrimitive(replayEpoch)),
+    fun eventsSince(id: Long, sessionId: String, lastSeen: Long, replayEpoch: String? = null): String =
+        GatewayWire.request(
+            id,
+            GatewayMethods.SESSION_EVENTS_SINCE,
+            SessionEventsSinceParams(sessionId = sessionId, lastSeen = lastSeen, replayEpoch = replayEpoch),
+            SessionEventsSinceParams.serializer(),
         )
-        return GatewayWire.request(id, GatewayMethods.SESSION_EVENTS_SINCE, stamped, JsonObject.serializer())
-    }
 
     fun decodeEventsSince(response: GatewayFrame.Response): SessionEventsSinceResult =
         response.resultAs(SessionEventsSinceResult.serializer())
@@ -277,8 +258,8 @@ object Gateway {
     }
 
     /**
-     * What a `session.resume` answer says of the chat's messages by identity (BL-11), as Hermes 1.0's canonical contract
-     * has it and this snapshot does not. [pending] is the admissions not over yet, in order, and [rowIds] the submissions
+     * What a `session.resume` answer says of the chat's messages by identity (BL-11), as Hermes 1.0's canonical wire
+     * says it. [pending] is the admissions not over yet, in order, and [rowIds] the submissions
      * each row the answer kept was sent under: a user's row one, several when they were joined into it, any other none.
      * Both null when the answer lists no `pending`: the older wire, where turns are told apart as before.
      */
@@ -321,14 +302,19 @@ object Gateway {
      * BL-11: read tolerantly beside the rows, raw as they came, what Hermes 1.0 says of the chat by identity
      * ([ResumeIds]): `pending`, and each user row's `display_metadata.submission_id` (`submission_ids` when
      * several were joined into the row). A row the salvage dropped has no entry; the older wire lists nothing.
+     * The hand reader of `pending` stays although the model has the field: it asks less of an admission (its status
+     * alone must be there), where the model requires nine fields and would drop the entry.
+     *
+     * BL-41: the envelope is read [lenient]ly: a part the model cannot read (`todo_state` in other words than the
+     * contract's) is left out, and the rows open as they are.
      */
     fun decodeSessionResume(response: GatewayFrame.Response): ResumeAnswer {
         response.frame.error?.let { throw RpcException(it.code, it.message, it.data) }
         val raw: JsonElement = checkNotNull(response.frame.result) { "response without result or error" }
         val result = raw as? JsonObject
-            ?: return ResumeAnswer(GatewayJson.decodeFromJsonElement(SessionResumeResult.serializer(), raw), ResumeIds(null, null))
+            ?: return ResumeAnswer(lenient(SessionResumeResult.serializer(), raw), ResumeIds(null, null))
         val messages = result["messages"] as? JsonArray
-            ?: return ResumeAnswer(GatewayJson.decodeFromJsonElement(SessionResumeResult.serializer(), result), ResumeIds(pendingOf(result), null))
+            ?: return ResumeAnswer(lenient(SessionResumeResult.serializer(), result), ResumeIds(pendingOf(result), null))
         val rows = ArrayList<TranscriptMessage>(messages.size)
         val rowIds = ArrayList<List<String>>(messages.size)
         for (element in messages) {
@@ -348,7 +334,7 @@ object Gateway {
             }
         }
         val envelope = JsonObject(result.toMutableMap().apply { put("messages", JsonArray(emptyList())) })
-        val decoded = GatewayJson.decodeFromJsonElement(SessionResumeResult.serializer(), envelope).copy(messages = rows)
+        val decoded = lenient(SessionResumeResult.serializer(), envelope).copy(messages = rows)
         return ResumeAnswer(decoded, ResumeIds(pendingOf(result), rowIds))
     }
 
@@ -458,9 +444,10 @@ object Gateway {
 
     // ── approvals (the agent asking V) ──────────────────────────────────
 
+    /** Read [lenient]ly (BL-41): a kind, an effect or a boundary of a later Hermes is left out; the card still comes up. */
     fun decodeApproval(request: GatewayFrame.ServerRequest): ApprovalRequestParams {
         check(request.frame.method == "approval") { "not an approval request" }
-        return GatewayJson.decodeFromJsonElement(ApprovalRequestParams.serializer(), request.frame.params)
+        return lenient(ApprovalRequestParams.serializer(), request.frame.params)
     }
 
     /** Answer an approval server request with a plain response frame (Framing kind 3). */

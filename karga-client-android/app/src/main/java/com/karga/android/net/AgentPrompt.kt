@@ -106,7 +106,8 @@ sealed interface AgentPrompt {
             else -> Generic(srqId, method, params)
         }
 
+        /** Read [lenient]ly (BL-41): a key of a later Hermes, or an object without what this contract requires, is left out. */
         private fun <T> decodeParams(params: JsonObject, serializer: kotlinx.serialization.KSerializer<T>): T =
-            com.karga.android.contract.GatewayJson.decodeFromJsonElement(serializer, params)
+            com.karga.android.contract.lenient(serializer, params)
     }
 }

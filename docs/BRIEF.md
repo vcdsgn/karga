@@ -159,7 +159,7 @@ Written 2026-12-22 from a read of the whole repository at `a2ff4516`, the open i
 | Notices | `A/notify/`, `A/ClientRuntime.kt`, `A/MainActivity.kt` | BL-14, BL-15, BL-35, BL-33 |
 | Screens | `A/ui/chat/KargaChatScreen.kt`, `KargaChatStage.kt`, `KargaChatsHost.kt` | BL-20 to BL-27, then BL-36, BL-37, BL-46 |
 | Mac | `karga-client-macos/` | BL-50, BL-51, BL-52 |
-| Any | tools, CI, single files | BL-17, BL-30, BL-34, BL-38, BL-39, BL-41 to BL-45, BL-47, BL-53, BL-55, BL-60 |
+| Any | tools, CI, single files | BL-17, BL-30, BL-34, BL-38, BL-39, BL-42 to BL-45, BL-47, BL-53, BL-55, BL-60 |
 
 **Release gates.** The app is ready for people other than V when stages 1 and 2 are done, BL-30's numbers are recorded and BL-42's scenarios pass on a device. Stage 3 and 4 items that are left then are known and listed, not discovered by users.
 
@@ -446,21 +446,6 @@ Lane: chat core, after stage 1 · Size L · Priority 2 · New · *Read*
 4. What is left opens, follows and sends.
 
 **Done.** No file over 800 lines in the chat's core. The router's tests need no fake socket.
-
-#### BL-41 A change in Hermes' contract is a failed check, not a broken phone
-Lane: any · Size M · Priority 1 · New · *Read*
-
-**Why.** The Android models are cut from an older contract (hash `44cede7d…`; the installed Hermes has `cf3d5bd0…`), and the generator reads `methods` only. The wire Karga really speaks is under `x-canonical-methods` in the same file. That is why `prompts`, `submission_id`, `attachments` and the ignored `defer_history` were missed. A required field that Hermes may leave out ends a connect: an answer to `session.events.since` without `open_requests` cannot be read, and the phone reconnects for ever.
-
-**Change**
-1. Teach `karga-client-android/tools/gen_contract.py` the canonical methods, and generate models for the calls Karga makes.
-2. Bring in the check on the branch `ci/hermes-contract-gate` (one commit, written against 0.1.8), extended to the canonical models, for the Hermes versions Karga supports.
-3. Decode replies leniently: a missing list is empty, and an answer that cannot be read costs its own feature, never the connection.
-4. Write the lowest supported Hermes version into README and `karga doctor`.
-
-**Tests.** The check fails when a used field is renamed in a copy of the contract. A replay answer without `open_requests` leaves the phone online.
-
-**Done.** The check runs in CI without a Hermes checkout.
 
 #### BL-42 The scenarios that broke are run before each release
 Lane: any · Size L · Priority 1 · New

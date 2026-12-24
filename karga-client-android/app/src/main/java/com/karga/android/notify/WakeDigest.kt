@@ -97,8 +97,9 @@ object WakeDigest {
                 storedId = row.id,
                 newMessages = if (known == null) row.messageCount else row.messageCount - known,
                 knownBefore = known != null,
-                startedAt = row.startedAt,
-                source = row.source,
+                // no pinned Hermes requires them of a row (BL-41): a row without them counts as unread
+                startedAt = row.startedAt ?: 0.0,
+                source = row.source ?: "",
             )
         }
         return WakeDigestResult(news.sortedByDescending { it.startedAt }.take(MAX_CHATS_PER_WAKE), skipped)

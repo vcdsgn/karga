@@ -9,6 +9,11 @@ pub use control::{
 pub use native::ProfileConnection;
 use std::fmt;
 
+/// The oldest Hermes whose gateway this Karga can talk to (BL-41). `karga doctor` names it in its version line, the
+/// README says it, and `tools/hermes_contract.py check` holds all three to the lowest contract pinned under
+/// `testdata/contracts/hermes-declared/`. Raise it here when an older wire is dropped from `wire.rs`.
+pub const LOWEST_SUPPORTED: &str = "0.23.4";
+
 pub type Result<T> = std::result::Result<T, Error>;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Error {

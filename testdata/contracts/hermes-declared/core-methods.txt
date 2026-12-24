@@ -1,0 +1,19 @@
+# Wire names a phone's chat cannot do without. When a newer Hermes stops declaring one of these and a
+# client still says it, tools/hermes_contract.py check fails; any other call it only lists.
+# The names are as Hermes declares them (the check refuses one that no pinned Hermes declares).
+session.create
+session.resume
+session.events.since
+session.list
+session.history
+prompt.submit
+session.interrupt
+approval.respond
+approval
+clarify
+clarify.lock
+model.options
+config.get
+message.start
+message.delta
+message.complete

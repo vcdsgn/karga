@@ -356,6 +356,9 @@ abstract class ContractGenTask : DefaultTask() {
     @get:InputFile abstract val openrpc: RegularFileProperty
     @get:OutputDirectory abstract val outputDir: DirectoryProperty
 
+    @get:InputFiles
+    val pinnedCuts: ConfigurableFileCollection = project.objects.fileCollection()
+
     @TaskAction
     fun run() {
         val contract = openrpc.getOrNull()?.asFile
@@ -364,6 +367,7 @@ abstract class ContractGenTask : DefaultTask() {
                     "directory. Set HERMES_CONTRACT=/path/to/hermes-agent/apps/shared/src/gateway-contract.openrpc.json, " +
                     "or put that same line in local.properties.",
             )
+        val older = pinnedCuts.files.filter { it.isFile }.sorted().flatMap { listOf("--older", it.absolutePath) }
         execOps.exec {
             commandLine(
                 "python3",
@@ -371,6 +375,7 @@ abstract class ContractGenTask : DefaultTask() {
                 contract.absolutePath,
                 "--out",
                 outputDir.get().asFile.absolutePath,
+                *older.toTypedArray(),
             )
         }
     }
@@ -396,5 +401,9 @@ tasks.register<ContractGenTask>("generateContract") {
     description = "Regenerate kotlinx.serialization contract models from the gateway OpenRPC contract (HERMES_CONTRACT)."
     script = rootProject.file("tools/gen_contract.py")
     hermesContract()?.let { openrpc = it }
+    // BL-41: the older supported Hermes, as tools/hermes_contract.py cut them; a field they leave out is nullable
+    pinnedCuts.from(rootProject.file("../testdata/contracts/hermes-declared").let { folder ->
+        if (folder.isDirectory) folder.walkTopDown().filter { it.name.startsWith("hermes-") && it.extension == "json" }.toList() else emptyList()
+    })
     outputDir = project.layout.projectDirectory.dir("src/main/kotlin/com/karga/android/contract/generated")
 }
