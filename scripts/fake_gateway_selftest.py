@@ -34,6 +34,7 @@ from fake_gateway import (  # noqa: E402
     STORY,
     FakeGateway,
     mask,
+    story_text,
 )
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -413,7 +414,7 @@ def t_refusals(g, tmp):
     sid = chat(g, c)
     c2 = client(g)
     refused(lambda: submit(c2, sid, "x"), 4001, "permission_denied", field="subscription")
-    refused(lambda: c2.call("session.events.since", {"session_id": sid, "last_sequence": 0}), 4001, "permission_denied", field="subscription")
+    c2.call("session.events.since", {"session_id": sid, "last_seen": 0})  # a replay needs no subscription
     refused(lambda: c.call("prompt.submit", {"session_id": sid, "text": "x"}), 4001, "invalid_params")  # no submission id
     ops_sid = c.call("session.create", {"profile": "ops"})["session_id"]
     refused(lambda: c.call("session.resume", {"session_id": ops_sid}), 4001, "profile_mismatch")  # a chat of another bot
@@ -543,6 +544,7 @@ def t_list_title_history_active(g, tmp):
     sid = chat(g, c)
     rows = c.call("session.list", {"scope": "live"})["sessions"]
     eq([r["id"] for r in rows], [sid], "live list")
+    eq(c.call("session.list", {"scope": "stored"})["sessions"], [], "an open chat is not in the stored feed")
     check({"id", "title", "started_at", "message_count", "source", "running"} <= set(rows[0]), rows[0])
     eq(c.call("session.title", {"session_id": sid, "title": "Plan"})["title"], "Plan", "title set")
     eq(c.call("session.list", {"scope": "live"})["sessions"][0]["title"], "Plan", "title in the list")
@@ -554,12 +556,38 @@ def t_list_title_history_active(g, tmp):
     eq(c.call("session.list", {"scope": "live"})["sessions"][0]["message_count"], 2, "message_count")
     g.seed_chat("ops", 30)
     g.seed_chat("ops", 10)
+    refused(lambda: c.call("session.events.since", {"session_id": g.seed_chat("karga", 2), "last_seen": 0}), 4001, "not_found")
     page1 = c.call("session.list", {"scope": "stored", "profile": "ops", "limit": 1})
     eq((len(page1["sessions"]), page1["scope"], bool(page1["next_cursor"])), (1, "stored", True), "page one")
     page2 = c.call("session.list", {"scope": "stored", "profile": "ops", "limit": 1, "cursor": page1["next_cursor"]})
     eq((len(page2["sessions"]), page2["next_cursor"]), (1, None), "page two")
     refused(lambda: c.call("session.list", {"scope": "stored", "limit": 0}), 4001, "invalid_params")
     refused(lambda: c.call("session.list", {"scope": "live", "cursor": "0"}), 4001, "invalid_params")
+    c.call("session.create", {"title": "Bot Chat", "hidden": True})
+    check("Bot Chat" not in [r["title"] for r in c.call("session.list")["sessions"]], "a hidden chat is not listed")
+    eq([r["title"] for r in c.call("session.list", {"title": "Bot Chat", "include_hidden": True})["sessions"]], ["Bot Chat"], "found by its title")
+    c.close()
+
+
+@drained
+def t_replay_then_resume(g, tmp):
+    """A phone that lost its socket replays, then resumes: with what the resume sends on, no piece is missing or twice."""
+    c = client(g)
+    sid = chat(g, c)
+    epoch = c.call("session.resume", {"session_id": sid})["replay_epoch"]
+    submit(c, sid, "story 12 END")
+    text, last = "", 0
+    while len(text) < 100:
+        p = c.next(sid)["params"]
+        text, last = text + p["payload"]["text"] if p["type"] == "message.delta" else text, p["seq"]
+    c.close()
+    time.sleep(0.5)
+    c = client(g)
+    replay = c.call("session.events.since", {"session_id": sid, "last_seen": last, "replay_epoch": epoch})
+    text += "".join(p["payload"]["text"] for p in replay["events"] if p["type"] == "message.delta")
+    time.sleep(0.5)  # pieces go by while this socket is not resumed yet
+    c.call("session.resume", {"session_id": sid, "omit_messages": True})
+    eq(text + reply_of(c, sid), story_text(12) + "\n\nEND", "the whole reply")
     c.close()
 
 
@@ -696,8 +724,8 @@ def t_verbs(g, tmp):
     own = c.event("message.start", sid, 3)["params"]
     check(own["admission_id"], own)
     eq(own["payload"]["display_kind"], "internal_notification", "a turn nobody sent says so as it starts")
-    eq(reply_of(c, sid), "done!", "the job's turn says its text")
-    turn_ends(c, sid)
+    eq(reply_of(c, sid), "", "the job's turn streams nothing")
+    eq(turn_ends(c, sid)["text"], "done!", "its text comes with its end")
     submit(c, sid, "fail boom")
     payload = turn_ends(c, sid)
     eq((payload.get("status"), payload.get("error")), ("error", "the model failed: boom"), "failed turn")

@@ -1,0 +1,85 @@
+# Plays the scenarios that once broke on a phone (scripts/qa-karga-scenarios.py):
+# the app on an emulator, a real karga-core and a fake Hermes. Every night, and by
+# hand before a release. Not on pull requests: that waits until it has been stable
+# for a while (docs/BRIEF.md, BL-42). A fresh machine with only a checkout; no
+# secret, no Hermes. External actions are pinned to one commit each.
+name: scenarios
+
+on:
+  schedule:
+    - cron: "17 2 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  emulator:
+    name: Scenarios on an emulator
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      # Android 10: its picker names the pictures, later ones do not.
+      IMAGE: system-images;android-29;default;x86_64
+    steps:
+      # actions/checkout v5. The token is not kept inside the checkout.
+      - name: Check out
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+      # actions/setup-java v5.7.0
+      - name: Java 17
+        uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961
+        with:
+          distribution: temurin
+          java-version: "17"
+          cache: gradle
+      # The runner has a processor for virtual machines and does not let its own
+      # user use it.
+      - name: Hardware acceleration for the emulator
+        run: |-
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' |
+            sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Emulator
+        run: |-
+          tools="$ANDROID_HOME/cmdline-tools/latest/bin"
+          yes | "$tools/sdkmanager" --licenses > /dev/null
+          "$tools/sdkmanager" emulator platform-tools "$IMAGE" > /dev/null
+          echo no | "$tools/avdmanager" create avd -n karga -k "$IMAGE" -d pixel_3a
+      - name: The fake Hermes against itself and karga-core
+        run: |-
+          (cd karga-core && cargo build --bins)
+          python3 scripts/fake_gateway.py --self-test
+      - name: The app, beside an installed one
+        working-directory: karga-client-android
+        run: ./gradlew -q assembleGithubDebug -Pkarga.sideBySide=true --console=plain
+      - name: The scenarios
+        env:
+          KARGA_EVIDENCE: ${{ runner.temp }}/evidence
+        run: |-
+          "$ANDROID_HOME/emulator/emulator" -avd karga -no-window -no-audio \
+            -no-boot-anim -no-snapshot -gpu swiftshader_indirect \
+            > "$RUNNER_TEMP/emulator.log" 2>&1 &
+          export KARGA_ADB="$ANDROID_HOME/platform-tools/adb"
+          timeout 600 "$KARGA_ADB" wait-for-device shell \
+            'while [ "$(getprop sys.boot_completed)" != 1 ]; do sleep 2; done'
+          # a script reads the screen when it stands still
+          for scale in window_animation transition_animation animator_duration; do
+            "$KARGA_ADB" shell settings put global "${scale}_scale" 0
+          done
+          python3 scripts/qa-karga-scenarios.py --phone-host 10.0.2.2 --apk \
+            karga-client-android/app/build/outputs/apk/github/debug/app-github-debug.apk
+      # actions/upload-artifact v6.0.0. Screens, logs and calls of a made-up chat.
+      - name: What the phone showed
+        if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: evidence
+          path: ${{ runner.temp }}/evidence
+          retention-days: 14

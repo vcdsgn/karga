@@ -155,8 +155,8 @@ Written 2026-12-22 from a read of the whole repository at `a2ff4516`, the open i
 | Lane | Files | Order |
 | --- | --- | --- |
 | Server push | `C/observer.rs` | BL-05 |
-| Chat core | `A/ui/karga/chat/GatewayChatPort.kt`, `A/ui/chat/TypedChat.kt` | BL-54, BL-57, BL-56, BL-40, BL-31, BL-32 |
-| Notices | `A/notify/`, `A/ClientRuntime.kt`, `A/MainActivity.kt` | BL-14, BL-15, BL-35, BL-33 |
+| Chat core | `A/ui/karga/chat/GatewayChatPort.kt`, `A/ui/chat/TypedChat.kt` | BL-61, BL-54, BL-57, BL-56, BL-40, BL-31, BL-32 |
+| Notices | `A/notify/`, `A/ClientRuntime.kt`, `A/MainActivity.kt` | BL-14, BL-15, BL-62, BL-35, BL-33 |
 | Screens | `A/ui/chat/KargaChatScreen.kt`, `KargaChatStage.kt`, `KargaChatsHost.kt` | BL-20 to BL-27, then BL-36, BL-37, BL-46 |
 | Mac | `karga-client-macos/` | BL-50, BL-51, BL-52 |
 | Any | tools, CI, single files | BL-17, BL-30, BL-34, BL-38, BL-39, BL-42 to BL-45, BL-47, BL-53, BL-55, BL-60 |
@@ -211,6 +211,28 @@ Lane: any · Size M · Priority 1 · New · *Read*, on Hermes v1.1.0
 
 **Done.** A card for two jobs is allowed on a device and both jobs exist.
 
+#### BL-61 A new chat's first reply is not doubled by a lost connection
+Lane: chat core · Size S · Priority 1 · New · *Proven* on a device, build of 2026-12-24
+
+**Why.** A reconnect replays from the watermark on disk, which is up to two seconds old, and the router leaves out what it passed on already by its number (`passedOnAlready`). The first turn of a new chat is not the router's: `subscribe` in `GatewayChatPort` passes its events on without that check. So up to two seconds of the reply stand twice in the text. Once the reply also stayed "Thinking" after its end. The second turn of the same chat, and a chat opened from the drawer, are whole.
+
+**Change.** One place decides what was passed on, for both listeners; or the router follows a new chat from its first event on.
+
+**Tests.** The scenario `socket-lost-in-a-first-reply` (`scripts/qa-karga-scenarios.py`), and a unit test with a replay that begins before the last event shown.
+
+**Done.** That scenario passes three times in a row and no longer waits for this item.
+
+#### BL-62 A refused replay does not keep the phone offline
+Lane: notices · Size S · Priority 2 · New · *Proven* with a fake Hermes
+
+**Why.** On every connect the app asks `session.events.since` for each chat it knows. A refusal that says the chat is gone is taken (`replayOneSession` in `A/net/GatewayClient.kt`); any other reason ends the connect, and the next one asks the same again: the phone reconnects for ever, and no chat of any bot can be used. No such refusal has been seen from Hermes 1.1.0; #26 was this fault with the reason Hermes gives for a chat it dropped.
+
+**Change.** A refusal that is not "try later" counts as a truncated replay of that chat, as an answer that cannot be read does. "Try later" and a lost socket end the connect as now.
+
+**Tests.** A replay refused with `permission_denied`, and one refused with a reason the app does not know: the connection stays, and the chat reads itself again.
+
+**Done.** Both tests, and no scenario fails.
+
 #### BL-17 The fixes of #29 and #30 are proven on a device and released
 Lane: release · Size S · Priority 1 · Closes #29, #30 · Released in 0.1.15
 
@@ -232,7 +254,7 @@ Lane: screens · Size M · Priority 1 · New · *Read*
 
 **Tests.** One file, several, one too large, text only, and a cold start.
 
-**Done.** A photo from the gallery and a link from the browser reach the composer on a device.
+**Done.** A photo from the gallery and a link from the browser reach the composer on a device, and the scenario `shared-text` of `scripts/qa-karga-scenarios.py` passes and no longer waits for this item.
 
 #### BL-21 The actions under a reply work
 Lane: screens · Size M · Priority 1 · F10.04 · *Read*; Retry *Proven*
@@ -448,15 +470,13 @@ Lane: chat core, after stage 1 · Size L · Priority 2 · New · *Read*
 **Done.** No file over 800 lines in the chat's core. The router's tests need no fake socket.
 
 #### BL-42 The scenarios that broke are run before each release
-Lane: any · Size L · Priority 1 · New
+Lane: any · Size S · Priority 1 · Needs a push, for the workflow
 
-**Why.** Every issue from #21 to #30 was found in use on a phone, and there is no test on a device or an emulator that needs no real Hermes. `scripts/fake_gateway.py` speaks Hermes 1.1.0's canonical wire with a scripted bot and faults on demand; nothing drives a phone against it yet.
+`scripts/qa-karga-scenarios.py` plays them on a phone or an emulator against a real karga-core and a fake Hermes. Each of the eleven passes on the current build. Nine fail on the build before their fix (the one for the second bot because that karga-core leaned on the dashboard's relay, which the fake does not have); `away-during-a-reply` passes there too, and `socket-lost-in-a-reply` was not run on an older build.
 
-**Change**
-1. A suite on an emulator against a real karga-core (`KARGA_HOME`, K67) and the fake Hermes. At least: background during a reply (#29); a question, then a killed app (#22); a picture, then 35 s offline (#21); a server restart, then Send (#23); a new chat in the drawer (#30); an approval and a question in the second bot (#28); a share; a tapped notice.
-2. Run it nightly and before a release. When it has been stable for a while, on pull requests.
+**Left.** The nightly job (`.github/workflows/scenarios.yml`) has not run on GitHub yet: look at its first runs, and fix what the runner does differently. After ten green nights in a row, run it on pull requests too.
 
-**Done.** Each scenario fails on the commit before its fix.
+**Done.** Ten green nights, and a pull request that ran it.
 
 #### BL-43 A red check means a defect
 Lane: any · Size M · Priority 2 · *Measured*: of the last 35 runs 6 failed and 2 were cancelled

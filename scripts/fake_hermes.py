@@ -4,6 +4,7 @@ Provides a private control socket, a loopback HTTP profile list and a stub `herm
 executable, all under a directory the caller owns. It never touches a real Hermes.
 """
 
+import contextlib
 import json
 import os
 import secrets
@@ -149,12 +150,13 @@ class FakeHermes:
                     "profile_id": params["profile_id"],
                     "expires_in_seconds": 30,
                 }
-            conn.sendall(
-                json.dumps(
-                    {"ok": True, "protocol": 1, "id": 1, "result": result}
-                ).encode()
-                + b"\n"
-            )
+            with contextlib.suppress(OSError):  # who asked has gone meanwhile
+                conn.sendall(
+                    json.dumps(
+                        {"ok": True, "protocol": 1, "id": 1, "result": result}
+                    ).encode()
+                    + b"\n"
+                )
 
     def close(self):
         self.http.shutdown()

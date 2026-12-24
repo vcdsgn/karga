@@ -166,6 +166,8 @@ class Socket:
         self.h, self.g = handler, gateway
         self.lock, self.open = threading.Lock(), True
         self.subs, self.chats = {}, set()  # session_id -> subscription_id; the chats resumed on this socket
+        self.cursors = {}  # session_id -> (replay epoch, seq) a replay on this socket reached: its resume goes on from there
+        self.staged: dict[str, list[str]] = {}  # session_id -> the pictures kept on this connection for the next plain submit
         self.explicit = False  # runtime.describe came on this socket: its pictures are not staged for a plain submit
         self.home = gateway.home
 
@@ -269,7 +271,9 @@ class Session:
         self.queue, self.admissions, self.prompts, self.subs = [], {}, {}, {}  # subs: Socket -> subscription_id
         self.running = self.turn = self.model = None
         self.held = self.archived = False
-        self.staged, self.next_row = [], 1
+        self.hidden = False
+        self.closed = False  # by its last viewer, or by a restart: until then only the live feed lists it
+        self.next_row = 1
 
     def row(self, role, content="", **extra):
         """A stored row in the key order of `ConversationMessage.as_openai_message`: `role`, `content`, the born-durable
@@ -334,9 +338,14 @@ class Session:
         """The `CanonicalSnapshot` for this socket, keyed as `session_controls.resume` answers it: the stored rows, the
         running admission first of `pending`, `queue_held`, and the three fields a resume always carries."""
         s = self
-        s.subs.setdefault(sock, secrets.token_hex(8))
-        sock.chats.add(s.id)
+        s.closed = False
         with s.bot.g.lock:
+            epoch, reached = sock.cursors.pop(s.id, (None, 0))
+            if sock not in s.subs:
+                s.subs[sock] = secrets.token_hex(8)
+                sock.chats.add(s.id)
+                for p in [p for p in s.ring if epoch == s.epoch and p["seq"] > reached]:  # what came since the replay
+                    s.bot.g.deliver(sock, p["type"], stamp(p))
             out = {"session_id": s.id, "stored_session_id": s.id, "messages": [] if omit else [dict(r) for r in s.rows],
                    "message_count": len(s.rows), "todo_state": None, "running": s.running is not None,
                    "authority_epoch": s.bot.g.epoch, "replay_epoch": s.epoch, "last_sequence": s.seq,
@@ -361,8 +370,9 @@ class Session:
             s.seq += 1
             params.update(replay_epoch=s.epoch, seq=s.seq)
             s.ring.append(params)
+            viewers = list(s.subs)
         frame = stamp(params)
-        for sock in list(s.subs):
+        for sock in viewers:
             s.bot.g.deliver(sock, kind, frame)
         return frame
 
@@ -489,6 +499,9 @@ class Session:
                        for p in s.prompts.values()]
             s.prompts = {}
         s.publish("message.complete", payload, admission=a)
+        if not s.title:  # Hermes has its model name a chat after the first turn; here the prompt's first words do
+            s.title = " ".join(a["text"].split()[:6])
+            s.publish("session.title", {"session_id": s.id, "title": s.title}, execution=False)
         for kind, payload_ in settled:
             s.publish(kind, payload_, execution=False)
         s.info_event()
@@ -510,18 +523,19 @@ class Session:
         s.turn = s.running = None
         s.epoch, s.seq, s.prompts, s.subs = secrets.token_hex(16), 0, {}, {}
         s.ring.clear()
+        s.closed = True
 
 
 # ───────────────────────────── the scripted bot ─────────────────────────────
 
 
-VERBS = {"say", "think", "long", "story", "tool", "approve", "ask", "job", "picture", "fail"}
+VERBS = {"say", "whole", "think", "long", "story", "tool", "approve", "ask", "job", "picture", "fail"}
 
 
 def plan(text):
     """The steps of a turn as the bot reads the prompt: a list of `(delay, verb, argument)`.
 
-    The first line decides, after an optional `after <seconds>`: `say <text>`, `think <text>`, `long <n paragraphs>`,
+    The first line decides, after an optional `after <seconds>`: `say <text>`, `whole <text>`, `think <text>`, `long <n paragraphs>`,
     `story <n> <last>`, `tool <name>`, `approve <command>`, `ask <question>[a/b]`, `job <seconds> <text>`, `picture`,
     `fail <reason>`; any other line is echoed back.
     """
@@ -548,6 +562,11 @@ PARAGRAPHS = [
     "To sum up: the change is small, the risk is contained to one module, and the tests cover both paths. Nothing else in "
     "the tree is touched, and the configuration keeps its shape.",
 ]
+
+
+def story_text(n):
+    """The n sentences `story <n> <last>` says before its last line."""
+    return " ".join(STORY[i % len(STORY)] for i in range(n))
 
 
 class Done(Exception):
@@ -614,6 +633,12 @@ class Turn:
 
     echo = say
 
+    def whole(self, text):
+        """The reply as one final send: no piece of it, the text in `message.complete` alone, as Hermes sends a turn it
+        started on its own."""
+        self.s.row("assistant", text)
+        self.spoke = text
+
     def think(self, text):
         """A reasoning piece, then the same text as the reply; one row carries both."""
         thought = self.stream(text, "reasoning.delta")
@@ -631,7 +656,7 @@ class Turn:
         then a last line that says only `<last>`."""
         count, _, last = arg.partition(" ")
         n = max(1, int(count))
-        text = " ".join(STORY[i % len(STORY)] for i in range(n)) + "\n\n" + last
+        text = story_text(n) + "\n\n" + last
         self.say(text, until=time.monotonic() + n / 4, size=max(1, round(len(text) / (n * STORY_PIECES_PER_SECOND / 4))))
 
     def tool(self, name):
@@ -661,12 +686,13 @@ class Turn:
             self.say("SKIPPED" if not p["answer"].strip() else f"CHOSE {p['answer']}")  # an empty answer is a skip
 
     def job(self, arg):
-        """The turn ends at once with `started`; `seconds` later the bot starts a turn of its own saying the text."""
+        """The turn ends at once with `started`; `seconds` later the bot starts a turn of its own with the text, in one
+        final send."""
         secs, _, text = arg.partition(" ")
         wait = max(0.0, float(secs))
         self.say("started")
         bot, sid = self.s.bot, self.s.id
-        threading.Timer(wait, lambda: bot.g.say(bot.name, sid, "say " + text)).start()
+        threading.Timer(wait, lambda: bot.g.say(bot.name, sid, "whole " + text)).start()
         self.s.finish()
         raise Done()
 
@@ -724,8 +750,9 @@ class Bot:
                 else "unknown" if any(a["status"] == "unknown" for a in s.queue) else "idle"}
 
     def live(self):
-        """The chats the live feed lists: running, or with a socket resumed on them."""
-        return [s for s in self.sessions.values() if s.running is not None or s.subs]
+        """The chats the live feed lists: running, or not closed. A phone never closes the chat it leaves, and the
+        stored feed leaves an open one out (`stored_picker_sessions`, `closed_and_unviewed`; karga #30)."""
+        return [s for s in self.sessions.values() if s.running is not None or not s.closed]
 
     # the gateway's own
     def m_ping(self, sock, p):
@@ -800,6 +827,7 @@ class Bot:
                 s = Session(self, title=p.get("title") or "", source=p.get("source") or "local", started_at=now())
                 if p.get("model"):
                     s.model = p["model"]
+                s.hidden = bool(p.get("hidden"))
                 self.sessions[s.id] = s
                 self.g.index[s.id] = s
                 if rid:
@@ -824,10 +852,15 @@ class Bot:
             raise Refusal("invalid_params", field="limit")
         if (p.get("query") or p.get("cursor")) and scope != "stored":
             raise Refusal("invalid_params", field="query" if p.get("query") else "cursor")
+        if "title" in p:  # a lookup by exact title, over every chat, answered as the stored feed is
+            if "scope" in p or p.get("workspace") or p.get("picker"):
+                raise Refusal("invalid_params")
+            with self.g.lock:
+                rows = [s.list_row() for s in self.sessions.values() if s.title == p["title"]]
+            return {"sessions": rows[:1], "scope": "stored"}
         with self.g.lock:
-            rows = [s.list_row() for s in (self.live() if scope == "live" else self.sessions.values())]
-            if p.get("title"):
-                rows = [r for r in rows if p["title"].lower() in r["title"].lower()]
+            rows = [s.list_row() for s in self.sessions.values()
+                    if (s.running is not None or not s.closed) == (scope == "live") and (p.get("include_hidden") or not s.hidden)]
             if p.get("query"):
                 rows = [r for r in rows if p["query"].lower() in r["title"].lower() or p["query"] in r["id"]]
             rows.sort(key=lambda r: -(r["started_at"] if scope == "live" else r["last_active_at"]))
@@ -858,9 +891,15 @@ class Bot:
         return {"title": s.title, "pending": False, "session_key": f"{self.name}:{s.id}"}
 
     def m_session_events_since(self, sock, p):
+        """No subscription is asked for: a phone replays before it resumes. A chat that is not loaded has no ring."""
         s = self.chat(p["session_id"])
-        self.g.require_sub(sock, s.id)
-        return s.since(p.get("last_sequence", 0), p.get("replay_epoch"))
+        if s.closed:
+            raise Refusal("not_found")
+        with self.g.lock:
+            replay = s.since(p.get("last_sequence", p.get("last_seen", 0)), p.get("replay_epoch"))
+            if not replay["truncated"]:
+                sock.cursors[s.id] = (s.epoch, s.seq)
+        return replay
 
     def m_session_interrupt(self, sock, p):
         s = self.chat(p["session_id"])
@@ -938,8 +977,7 @@ class Bot:
                     raise Refusal("invalid_params", field="attachments", detail="a path the gateway no longer has")
         else:
             with self.g.lock:
-                attachments = [] if sock.explicit else [{"path": x, "mime": self.g.mimes[x]} for x in s.staged]
-                s.staged = []
+                attachments = [] if sock.explicit else [{"path": x, "mime": self.g.mimes[x]} for x in sock.staged.pop(s.id, [])]
         return s.admit(p["text"], sub, attachments)[0]
 
     def m_prompt_resolve_unknown(self, sock, p):
@@ -980,20 +1018,22 @@ class Bot:
         path = f"attachments/{secrets.token_hex(8)}.{mime.split('/')[1]}"
         with self.g.lock:
             self.g.files[path], self.g.mimes[path] = raw, mime
+            staged = sock.staged.setdefault(s.id, [])
             if not sock.explicit:
-                s.staged.append(path)
-            count = len(s.staged)
+                staged.append(path)
+            count = len(staged)
         return {"attached": True, "path": path, "mime": mime, "name": p.get("filename") or Path(path).name,
                 "bytes": len(raw), "count": count}
 
     def m_image_detach(self, sock, p):
         s = self.chat(p["session_id"])
         with self.g.lock:
-            if p["path"] in s.staged:
-                s.staged.remove(p["path"])
+            staged = sock.staged.setdefault(s.id, [])
+            if p["path"] in staged:
+                staged.remove(p["path"])
             self.g.files.pop(p["path"], None)
             self.g.mimes.pop(p["path"], None)
-            return {"detached": True, "count": len(s.staged)}
+            return {"detached": True, "count": len(staged)}
 
     def m_file_attach(self, sock, p):
         self.chat(p["session_id"])
@@ -1055,7 +1095,7 @@ class FakeGateway:
 
     def __init__(self, folder, bots=("karga", "ops"), port=0, token=None, pieces_per_second=400, chars_per_piece=24):
         self.folder = Path(folder)
-        self.folder.mkdir(parents=True, exist_ok=True)
+        self.folder.mkdir(mode=0o700, parents=True, exist_ok=True)  # karga-core refuses a control socket others could reach
         self.home = bots[0]
         self.hermes = FakeHermes(self.folder / "hermes-home", profiles=[b for b in bots if b != "default"])
         self.bots = {name: Bot(self, name) for name in dict.fromkeys(("default", *bots))}
@@ -1219,6 +1259,7 @@ class FakeGateway:
             s.row(r.pop("role"), r.pop("content"), **r)
         for i, r in enumerate(s.rows):
             r["timestamp"] = started_at + i * 37
+        s.closed = True
         with self.lock:
             self.bots[bot].sessions[s.id] = s
             self.index[s.id] = s
@@ -1241,8 +1282,9 @@ class FakeGateway:
         """As a new owner process: sockets gone, what ran is `unknown` and the queue held until it is resolved, prompts
         gone, new epochs and instance; stored chats stay. The port stays; the gateway is down for `seconds_down`."""
         self.drop_sockets()
-        self.http.shutdown()
-        self.http.server_close()
+        if self.http:
+            self.http.shutdown()
+            self.http.server_close()
         with self.lock:
             for s in self.index.values():
                 s.restart()
@@ -1259,10 +1301,11 @@ class FakeGateway:
         self.hermes.served(bot, served)
         self.changed(self.bots[bot])
 
-    def refuse(self, method, reason="not_found", times=1, code=4001):
-        """The next `times` calls of `method` are refused with `reason` and not carried out."""
+    def refuse(self, method, reason="not_found", times=1, code=4001, **said):
+        """The next `times` calls of `method` are refused with `reason` and not carried out; `said` is more of Hermes' data
+        (`field="subscription", detail="resume required"`)."""
         with self.lock:
-            self.faults["refuse"][method] = [Refusal(reason, code=code), times]
+            self.faults["refuse"][method] = [Refusal(reason, code=code, **said), times]
 
     def lose_answer(self, method, times=1):
         """The next `times` calls of `method` are carried out; their answers never arrive."""

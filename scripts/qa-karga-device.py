@@ -49,6 +49,8 @@ class Phone:
         if REPOSITORY in EVIDENCE.resolve().parents or EVIDENCE.resolve() == REPOSITORY:
             sys.exit("KARGA_EVIDENCE lies inside the repository: evidence stays outside it")
         self.folder = EVIDENCE / f"{time.strftime('%Y%m%d-%H%M%S')}-{check}"
+        while self.folder.exists():  # another phone's run began in the same second
+            self.folder = self.folder.with_name(self.folder.name + "+")
         self.folder.mkdir(parents=True, mode=0o700)
         self.shots = 0
         self.session: subprocess.Popen[bytes] | None = None
@@ -133,7 +135,8 @@ class Phone:
 
     def nodes(self):
         """What the screen says: (text, bounds, node), read as accessibility reads it."""
-        for _ in range(4):
+        end = time.time() + 25
+        while time.time() < end:
             raw = self.shell("rm -f /sdcard/karga-ui.xml; uiautomator dump /sdcard/karga-ui.xml >/dev/null 2>&1; cat /sdcard/karga-ui.xml")
             try:
                 tree = ET.fromstring(raw)  # noqa: S314 (the test phone's own dump)
@@ -194,10 +197,16 @@ class Phone:
         return (*fields[at], "")
 
     def type(self, text, at=-1):
-        """Plain ASCII into a text field, in pieces `input` takes whole."""
+        """Plain ASCII into a text field, in pieces `input` takes whole. A slow phone loses keys: what stands in the field
+        is read back, and typed again in smaller pieces."""
         self.tap(self.field(at))
-        for piece in re.findall(r".{1,60}", text):
-            self.shell("input text " + shlex.quote(piece.replace(" ", "%s")))
+        for size in (60, 12, 4):
+            for piece in re.findall(rf".{{1,{size}}}", text):
+                self.shell("input text " + shlex.quote(piece.replace(" ", "%s")))
+            time.sleep(0.5)
+            if self.field(at)[1].get("text", "").endswith(text):
+                break
+            self.shell("input keyevent KEYCODE_MOVE_END; input keyevent " + "KEYCODE_DEL " * (len(text) + 5))
         if "mInputShown=true" in self.shell("dumpsys input_method"):
             self.shell("input keyevent KEYCODE_BACK")  # the keyboard covers what is below the field
         time.sleep(0.8)

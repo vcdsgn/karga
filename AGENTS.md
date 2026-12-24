@@ -32,10 +32,11 @@ The open work is [BRIEF.md §6](docs/BRIEF.md#6-backlog). `grep -n '^#### BL-' d
 | `karga-whisper/` | Local speech module (`server.py`, config example, systemd unit example) |
 | `karga-whisper/bench/` | Benchmark scripts and their recorded results; no recordings are kept (K64: whoever runs it records the clips that `scripts/texts.sh` lists); `bench/models` is the development model dir |
 | `testdata/` | `design/impl` (golden captures of the approved screens), `fixtures` (synthetic resume frames), `contracts` (pairing/chat fixtures) |
-| `tools/`, `scripts/` | Brand/icon generators, Figma dump, fake Hermes, QA helpers, `synth_fixtures.py` |
+| `tools/`, `scripts/` | Brand/icon generators, Figma dump, the fake Hermes (`fake_gateway.py`: the canonical wire, a bot that does as it is told, faults on demand), QA helpers, `synth_fixtures.py` |
 | `install-karga.sh` | Builds and installs `karga` and `karga-core` into `~/.local/bin` |
 | (not in this repository) | The privacy policy, published only at https://karga.dev/privacy/ (K71). Every sentence on that page must match what the code does; change both together |
 | `.gitleaks.toml` | Secret scanner configuration: the four synthetic values it must not report |
+| `.github/workflows/scenarios.yml` | Plays the scenarios (below, "Device verification") on an emulator every night and by hand |
 | `.github/workflows/checks.yml` | Runs the gates and the fixtures check on every pull request and on every change to `main`; keep it equal to the commands under "Build and test" |
 
 ## Hard rules
@@ -110,6 +111,7 @@ User-visible Android work needs device evidence: a screencap and a crash-free lo
 - To try a work-in-progress build beside the installed Karga (K62), build with `-Pkarga.sideBySide=true`: `./gradlew -q assembleGithubDebug -Pkarga.sideBySide=true` gives `com.karga.android.dev`, named "Karga Dev". It installs next to the real app, launches with `am start -n com.karga.android.dev/com.karga.android.MainActivity` and pairs as a second device; it never replaces or touches `com.karga.android`.
 - On a Fold, take screencaps with a display ID from `dumpsys SurfaceFlinger --display-id` and `screencap -d <id> -p`.
 - `python3 scripts/qa-karga-device.py --list` names the checks that run on a real phone by themselves: they drive the side-by-side build only, send made-up prompts to the bot `--bot` names and to no other, and keep their evidence outside the repository. A new check goes there, so that it can be repeated.
+- `python3 scripts/qa-karga-scenarios.py --list` names the scenarios that once broke, played against a real karga-core and the fake Hermes: no Hermes, no model, the same every time. They clear the side-by-side build's data and pair it anew. On a phone: `--bind <an address of this machine the phone reaches>:8924`; on an emulator (Android 10, `system-images;android-29;default;x86_64`): `--phone-host 10.0.2.2`. A fault seen on a phone becomes a scenario there where the fake can play it; after a change to the fake, `python3 scripts/fake_gateway.py --self-test` must pass, also with `HERMES_CONTRACT` set.
 - If the PIN screen is showing, report **BLOCKED**.
 - Check for crashes with `logcat -d -b crash` and `dumpsys dropbox --print data_app_crash`.
 - Never commit private logs or captures. If no device is available, say so instead of certifying the work.
