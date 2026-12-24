@@ -1,6 +1,6 @@
 # Karga — product brief
 
-The single source of truth for product decisions. Updated 2026-12-22. V (the maintainer) approves product and design decisions; when V changes one, edit this file. Do not create competing decision documents.
+The single source of truth for product decisions. Updated 2026-12-24. V (the maintainer) approves product and design decisions; when V changes one, edit this file. Do not create competing decision documents.
 
 ## 1. Product
 
@@ -8,9 +8,9 @@ The single source of truth for product decisions. Updated 2026-12-22. V (the mai
 
 Karga is intended to be open source and independently installable. Users keep conversations, audio and processing on their own infrastructure, and may explicitly choose external endpoints. That choice is never hidden behind a blanket "everything stays local" claim.
 
-## 2. Current state (2026-12-22)
+## 2. Current state (2026-12-24)
 
-- **Released:** 0.1.14 (versionCode 16), a beta. The source is public (K69); the Android app is not on Google Play yet. What each release changed is in [CHANGELOG.md](../CHANGELOG.md). Fixed since, not released: karga-dev #29 and #30.
+- **Released:** 0.1.15 (versionCode 17), a beta. The source is public (K69); the Android app is not on Google Play yet. What each release changed is in [CHANGELOG.md](../CHANGELOG.md).
 - **karga-core and the `karga` TUI (Rust):** setup, pairing, devices, the bridge to Hermes (its 1.0 wire and the one before), several bots (K80), notification modes, dictation. In daily use on V's machine.
 - **Android client:** Flows 00 to 44 are drawn; most are built. Built as screens but not connected to the running app: tool detail (F10.03), most message actions (F10.04), background work (Flow 15), sharing into Karga. The backlog lists them (§6).
 - **Speech:** through karga-core (K50), local or the user's own API (K51).
