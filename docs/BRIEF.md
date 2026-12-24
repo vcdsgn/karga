@@ -465,7 +465,7 @@ Lane: any · Size L · Priority 1 · New
 #### BL-43 A red check means a defect
 Lane: any · Size M · Priority 2 · *Measured*: of the last 35 runs 6 failed and 2 were cancelled
 
-**Why.** At least three of the six failures were in the Mac job. On Android, `DemoChatTest` failed once in seven full runs with "Dispatchers.Main is used concurrently with setting it": a coroutine of an earlier test is still alive when the next one sets the dispatcher. A check that fails by chance is ignored when it is right.
+**Why.** At least three of the six failures were in the Mac job. A check that fails by chance is ignored when it is right.
 
 **Change.** Go through the six logs, name each cause, and fix the timing in the test or the code under it; no retries that hide it. Keep the failing tests' names in the job summary for the Mac and Rust too, as Android does.
 

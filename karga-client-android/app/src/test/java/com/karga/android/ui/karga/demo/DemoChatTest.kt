@@ -49,7 +49,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.AfterClass
-import org.junit.Before
+import org.junit.BeforeClass
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
@@ -62,12 +62,7 @@ import java.io.IOException
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 class DemoChatTest {
-    private val dispatcher = UnconfinedTestDispatcher()
     private val scope = TestScope(dispatcher)
-
-    /** The demo's chat runs on the main thread's scope (BL-06): here that is the test's own dispatcher. */
-    @Before
-    fun main() = Dispatchers.setMain(dispatcher)
 
     /** How many times the sheet was asked for. */
     private var asked = 0
@@ -78,9 +73,16 @@ class DemoChatTest {
 
     companion object {
         /**
-         * Main stays set for the whole class: a demo built by one test can still be returning from the I/O dispatcher
-         * (its speech check) when the next one begins, and a coroutine that resumes on an unset Main fails the test.
+         * The demo's chat runs on the main thread's scope (BL-06): here that is this dispatcher, set once and kept for the
+         * whole class. A demo built by one test can still be returning from the I/O dispatcher (its speech check) when the
+         * next one begins: setting Main again at that moment, or resuming on an unset one, fails that test.
          */
+        private val dispatcher = UnconfinedTestDispatcher()
+
+        @JvmStatic
+        @BeforeClass
+        fun main() = Dispatchers.setMain(dispatcher)
+
         @JvmStatic
         @AfterClass
         fun noMain() = Dispatchers.resetMain()
