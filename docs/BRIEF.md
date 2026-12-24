@@ -350,12 +350,13 @@ Lane: screens, after BL-20 to BL-25 · Size S · Priority 2 · New
 #### BL-30 Speed is measured before it is changed
 Lane: any, first of this stage · Size M · Priority 1
 
-**Why.** `VxConnect` was built to log when the chat is painted, but nothing calls `ClientRuntime.markPaint` any more, so every connect logs `unpainted=true`. There is no benchmark, and no number to hold a change against.
+**Why.** `VxConnect` was built to log when the chat is painted, but nothing calls `ClientRuntime.markPaint` any more, so every connect logs `unpainted=true`. There is no number to hold a change against.
+
+`scripts/bench-karga-device.py` measures one phone against the fake Hermes with chats of 50, 500 and 5,000 rows and prints the table twice. Its bytes and its slow frames work; its times are read from lines the app does not write yet.
 
 **Change**
-1. Call `markPaint` where the transcript is drawn: at launch, on opening a chat, on switching bots.
-2. A script beside `scripts/qa-karga-live.py` that runs on one device against `scripts/fake_hermes.py` with synthetic chats of 50, 500 and 5,000 rows, and prints: cold start to a usable composer, to the transcript, opening a chat, a return after 5 minutes, bytes per return, and slow frames while a long reply streams and while the drawer scrolls (`dumpsys gfxinfo`).
-3. Put the first numbers, the device and the build into this item. V sets the budgets from them, and later items quote before and after.
+1. Call `markPaint` where the transcript is drawn: at launch, on opening a chat, on switching bots. The app writes one content-free line per event under the tag `VxPaint`: `composer <ms>` and `launch <ms> turns=<n>` once per process, `open`, `bot` and `return` with the same two numbers.
+2. Put the first numbers, the device and the build into this item. The budgets are set from them, and later items quote before and after. A debug build is far slower than what users get, and no release build may go on a phone under another name (K62): which build the budgets are for is an open decision (V9).
 
 **Done.** One command prints the table twice with numbers that agree.
 
@@ -625,6 +626,7 @@ V1, V5 and V6 were answered on 2026-12-22: K82, K84 and K83.
 | V4 | May a wake that finds nothing new still post "New activity — open Karga"? | No; only when the check itself failed | BL-15 |
 | V7 | The Mac's code cites a decision K81 (approvals go through `approval.respond`) that this file does not have. | Write it down as K81 | none |
 | V8 | May the app offer "Copy diagnostics": the last connection, push and media lines, no content, on a tap? | Yes; it replaces asking users for `adb logcat` | a new item |
+| V9 | On which build is speed measured? Users get a minified release; a phone may hold only the side-by-side debug build, and K62 says a release build is never renamed. | Let `-Pkarga.sideBySide=true` rename an unsigned release too, for measuring only | BL-30 |
 
 ### Not covered by this read
 
