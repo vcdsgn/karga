@@ -198,13 +198,11 @@ Lane: notices · Size S · Priority 2 · New · Seen on a device
 **Done.** On a device, the same steps bring the notice.
 
 #### BL-17 The fixes of #29 and #30 are proven on a device and released
-Lane: release · Size S · Priority 1 · Closes #29, #30 · *Reported*, fixed in `ef77acfe` and `a2ff4516`, both unpushed
+Lane: release · Size S · Priority 1 · Closes #29, #30 · Released in 0.1.15
 
-**Why.** #29's fix was never seen on a phone. #30's was, and is not published.
+A return to a reply that ended meanwhile, also with a background job that ends after the turn, and the drawer's recent chats were checked on a device.
 
-**Change.** Run #29's own scenario on a device: background the app while the bot writes, wait for the notice, tap it. Repeat with a background job that ends right after the turn. Take the log lines the issue asks for. Then a release (K77), with V's go. Its changelog says that a user's own settings for the Messages and Approvals notification channels are lost once.
-
-**Done.** Evidence on both issues, and both closed by the release that carries them.
+**Left.** Post the evidence on both issues and close them.
 
 ### Stage 2: every control does what it says
 

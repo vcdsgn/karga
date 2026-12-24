@@ -3,6 +3,45 @@
 What changed in each release of the Android app and the server, newest first. The version is the app's
 `versionName`, with its Play `versionCode`. Decisions are numbered as in [docs/BRIEF.md](docs/BRIEF.md).
 
+## 0.1.15 (versionCode 17), 2026-12-24
+
+### Security
+
+- **Approvals and questions are answered in the app, on an unlocked phone, and no notification shows what a chat
+  says.** Please update the app.
+
+### Added
+
+- **You can write without a connection.** A message waits under "Not sent yet · goes when you're connected", with
+  Edit, and goes by itself when the connection is back, also after the app was closed.
+- **Pictures wait with their message (karga-dev #21).** A picture added without a connection stays on the phone
+  until its message goes, and survives a restart of the app.
+- **A tap on a notification opens the chat it is about (karga #22).**
+
+### Fixed
+
+- **A message is sent once, whatever the connection does.** A send whose answer was lost ended as "Reply
+  interrupted", and trying again could run it twice.
+- **Each message has its own pictures (karga-dev #21).** A picture could be lost, go more than once, or go with
+  another message. A message whose picture could not be attached is held back instead of going without it.
+- **A question or an approval is still there when you come back (karga #22)**, after the app was closed or the
+  connection was lost, and the answer reaches the bot that asked, also when that is not the default bot (karga #28).
+- **A chat no longer stays on "Thinking" under a reply that has ended (karga #29).**
+- **Coming back to a chat no longer loads all of it again (karga #23)**, and a message never moves into a new chat
+  because the server was busy for a moment.
+- **The drawer lists the chats of the last hours too (karga #30).**
+- **A muted bot is silent.** Its news no longer turns into the general "New activity" notification.
+
+### Server
+
+- A sleeping phone is woken for an approval and a question, not only for a reply.
+- Karga speaks the current prompt wire of Hermes 1.0, so a question in any bot can be answered.
+- Karga no longer has routes of its own that restart Hermes' gateway or update Hermes (K84). No screen used them.
+
+After the update Android starts the Messages and Approvals notification channels afresh: a sound or an importance
+you had set for them has to be set once more. Install the update on the phone; the server changes arrive with
+`karga update`, which follows release tags (K61).
+
 ## 0.1.14 (versionCode 16), 2026-12-16
 
 ### Fixed
