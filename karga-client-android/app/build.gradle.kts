@@ -86,7 +86,7 @@ releaseKeystore?.let {
 /** True when a release build was asked for unsigned: -Pkarga.release.unsigned=true. It is not a secret, so the command line will do for it. */
 val releaseUnsigned = (findProperty("karga.release.unsigned") as String?)?.trim()?.equals("true", ignoreCase = true) == true
 
-/** True when a debug build should sit beside the installed Karga: -Pkarga.sideBySide=true (K62). Off on a normal day, so the gate never sees it. */
+/** True when a build should sit beside the installed Karga: -Pkarga.sideBySide=true (K62). Off on a normal day, so the gate never sees it. */
 val sideBySide = (findProperty("karga.sideBySide") as String?)?.trim()?.equals("true", ignoreCase = true) == true
 
 android {
@@ -188,14 +188,16 @@ android {
 }
 
 // K62: a work-in-progress build next to the real app. Only on request, so the gate and a normal day are unchanged:
-// the debug builds get their own application id and name, so one installs beside the signed Karga and pairs as a
-// second device. Class names stay where they are (launch it as com.karga.android.dev/com.karga.android.MainActivity);
+// the debug builds, and a release build that is asked for unsigned, get their own application id and name, so one
+// installs beside the signed Karga and pairs as a second device. The renamed release is for measuring what users get on
+// a phone that has the real app; a release that Gradle signs is never renamed. Class names stay where they are (launch it as com.karga.android.dev/com.karga.android.MainActivity);
 // the authorities are built from the application id, so they cannot clash; signing is the debug key, as for any
 // debug build.
 if (sideBySide) {
-    android.sourceSets.getByName("debug").res.srcDir("src/sideBySide/res")
+    val renamed = if (releaseUnsigned) listOf("debug", "release") else listOf("debug")
+    renamed.forEach { android.sourceSets.getByName(it).res.srcDir("src/sideBySide/res") }
     androidComponents {
-        onVariants(selector().withBuildType("debug")) { variant -> variant.applicationId.set("com.karga.android.dev") }
+        onVariants { variant -> if (variant.buildType in renamed) variant.applicationId.set("com.karga.android.dev") }
     }
 }
 

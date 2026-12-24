@@ -9,7 +9,7 @@ import org.junit.Test
 /**
  * What the build file must and must not do. The gateway contract reaches `generateContract` through HERMES_CONTRACT (the
  * environment, or local.properties) and nothing else (release plan, step 1.5). The side-by-side switch is opt-in and
- * renames debug builds only (K62).
+ * renames debug builds and a release asked for unsigned, never a signed one (K62).
  */
 class BuildFilePinsTest {
 
@@ -35,11 +35,12 @@ class BuildFilePinsTest {
     }
 
     /**
-     * K62: the side-by-side switch is opt-in and renames debug builds only. A release build keeps its application id
-     * whatever the command line says, and nothing changes on a day when the switch is not given.
+     * K62: the side-by-side switch is opt-in. It renames debug builds, and a release build only when that is asked for
+     * unsigned too, to be measured; one that Gradle signs keeps its application id whatever the command line says, and
+     * nothing changes on a day when the switch is not given.
      */
     @Test
-    fun `the side-by-side switch is opt-in and renames debug builds only`() {
+    fun `the side-by-side switch is opt-in and never renames a signed release`() {
         val build = file("app/build.gradle.kts").readText()
         assertTrue("read from a Gradle property", build.contains("findProperty(\"karga.sideBySide\")"))
         val start = build.indexOf("if (sideBySide) {")
@@ -47,7 +48,11 @@ class BuildFilePinsTest {
         val end = build.indexOf("\n}\n", start) + 3
         val block = build.substring(start, end)
         assertTrue("the id changes inside the switch's block", block.contains("applicationId.set(\"com.karga.android.dev\")"))
-        assertTrue("for debug builds only", block.contains("withBuildType(\"debug\")"))
+        assertTrue(
+            "a release is renamed only when it is asked for unsigned",
+            block.contains("if (releaseUnsigned) listOf(\"debug\", \"release\") else listOf(\"debug\")") &&
+                block.contains("if (variant.buildType in renamed) variant.applicationId.set("),
+        )
         assertTrue("the base id is unchanged", build.contains("applicationId = \"com.karga.android\""))
         val code = build.lines().filterNot { it.trimStart().startsWith("//") }.joinToString("\n")
         assertEquals("the second id is set in exactly one line of code", 1, Regex("com\\.karga\\.android\\.dev").findAll(code).count())

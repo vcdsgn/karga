@@ -8,8 +8,9 @@ It drives the side-by-side build and CLEARS ITS DATA, on the rig of scripts/qa-k
 app's own `VxPaint` lines, the bytes are karga-core's count of the phone's connection, the frames are Android's
 (`dumpsys gfxinfo`). Nothing else may run on the phone; leave it alone, awake and on power.
 
-One table is trusted only when the second agrees with it. Compare builds of one kind on one phone: a debug build is
-several times slower than what users get.
+One table is trusted only when the second agrees with it. Compare on one phone, and measure the build users get:
+`scripts/throwaway-release.sh --side-by-side <apk>` makes it under the side-by-side name, for `--apk`. A debug build is
+several times slower.
 """
 
 import argparse
