@@ -393,11 +393,11 @@ def question_after_kill(phone, args):
 
 @check
 def question_offline(phone, args):
-    """A question asked before 35 s without a network is still there afterwards, and its answer arrives (BL-03)."""
+    """A question asked before 25 s without a network is still there afterwards, and its answer arrives (BL-03)."""
     ask(phone, args)
     phone.offline(True)
     try:
-        time.sleep(35)
+        time.sleep(25)  # Hermes takes a question back after 90 s, and the steps around this one take half of them
         phone.shot("offline")
     finally:
         phone.offline(False)
