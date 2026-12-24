@@ -8,7 +8,8 @@ and every run is the same.
     python3 scripts/qa-karga-scenarios.py --bind <address>:8924 lost-answer          # a phone that reaches <address>
 
 It drives the side-by-side build (`-Pkarga.sideBySide=true`, K62) and that one alone, and CLEARS ITS DATA: the build is
-paired anew with the server of the run. Build karga-core first (`cargo build --bins`). KARGA_ADB is the command that
+paired anew with the server of the run. With `--release` it drives the build users get instead
+(scripts/throwaway-release.sh makes one), under the app's real name: on an emulator only, never on a phone. Build karga-core first (`cargo build --bins`). KARGA_ADB is the command that
 reaches the phone, KARGA_EVIDENCE the folder for the evidence, both as in scripts/qa-karga-device.py. The phone is
 unlocked, with a screen of a phone's size, and its files are chosen by name (Android 12 or older: later pickers show
 no names).
@@ -297,6 +298,15 @@ def shared_text(phone, rig):
         raise Failed("a shared text was sent by itself")
 
 
+def drive_the_release():
+    """The scripts drive the app's real name from here on. An emulator's own answer is asked for first: on a phone that
+    name is somebody's chat."""
+    if device.Phone("release").shell("getprop ro.kernel.qemu").strip() != "1":
+        sys.exit("--release is for an emulator: on a phone the app of that name is in use")
+    device.PACKAGE = "com.karga.android"
+    device.ACTIVITY = f"{device.PACKAGE}/com.karga.android.MainActivity"
+
+
 def play(name, args):
     """One scenario on a server and a pairing of its own; the evidence is kept whatever it saw."""
     phone, rig, failure = device.Phone(name), None, None
@@ -327,6 +337,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("scenario", nargs="*", help="which to run (default: all that wait for nothing)")
     parser.add_argument("--list", action="store_true", help="the scenarios, where each was first seen, and what it proves")
+    parser.add_argument("--release", action="store_true", help="an emulator only: drive the release build, under the app's real name")
     arguments(parser)
     args = parser.parse_args()
     if args.list:
@@ -336,6 +347,8 @@ def main():
         return 0
     if unknown := set(args.scenario) - set(SCENARIOS):
         parser.error(f"no such scenario: {', '.join(sorted(unknown))}")
+    if args.release:
+        drive_the_release()
     if args.apk:
         try:
             installed(device.Phone("install"), args.apk)

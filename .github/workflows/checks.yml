@@ -55,6 +55,13 @@ jobs:
       - name: Unit tests and debug builds
         working-directory: karga-client-android
         run: ./gradlew -q test assembleDebug --console=plain
+      # What users get, minified: unsigned here, signed by the maintainer. That it
+      # also runs is the nightly scenarios' business (scenarios.yml).
+      - name: Release builds, both flavours
+        working-directory: karga-client-android
+        run: >-
+          ./gradlew -q assembleGithubRelease assemblePlayRelease
+          -Pkarga.release.unsigned=true --console=plain
       # `gradle -q` prints only the count; the names come from the XML reports.
       - name: The tests that failed
         if: failure()

@@ -56,9 +56,9 @@ jobs:
         run: |-
           (cd karga-core && cargo build --bins)
           python3 scripts/fake_gateway.py --self-test
-      - name: The app, beside an installed one
-        working-directory: karga-client-android
-        run: ./gradlew -q assembleGithubDebug -Pkarga.sideBySide=true --console=plain
+      # What users get: minified, not debuggable. Signed with a key of this run.
+      - name: The release build
+        run: scripts/throwaway-release.sh "$RUNNER_TEMP/karga.apk"
       - name: The scenarios
         env:
           KARGA_EVIDENCE: ${{ runner.temp }}/evidence
@@ -73,8 +73,10 @@ jobs:
           for scale in window_animation transition_animation animator_duration; do
             "$KARGA_ADB" shell settings put global "${scale}_scale" 0
           done
-          python3 scripts/qa-karga-scenarios.py --phone-host 10.0.2.2 --apk \
-            karga-client-android/app/build/outputs/apk/github/debug/app-github-debug.apk
+          mkdir -p "$KARGA_EVIDENCE"
+          cp "$RUNNER_TEMP/karga.apk.mapping.txt" "$KARGA_EVIDENCE/"
+          python3 scripts/qa-karga-scenarios.py --release --phone-host 10.0.2.2 \
+            --apk "$RUNNER_TEMP/karga.apk"
       # actions/upload-artifact v6.0.0. Screens, logs and calls of a made-up chat.
       - name: What the phone showed
         if: always()

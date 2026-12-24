@@ -62,6 +62,7 @@ Run the gates for the code you changed. Documentation-only changes need a link/d
 cd karga-client-android
 export JAVA_HOME=~/android-tools/jdk-17 ANDROID_HOME=~/android-tools/android-sdk
 ./gradlew -q test assembleDebug --console=plain
+# the build users get, minified: ./gradlew -q assembleGithubRelease assemblePlayRelease -Pkarga.release.unsigned=true
 # two builds, github and play (BRIEF K57): this tests and builds both; install the github one
 # capture re-recording is opt-in: ./gradlew test -Precord
 # after any Android UI change: python3 ../scripts/qa-karga-dex.py (fails on a method too big for ART to compile)
@@ -111,7 +112,7 @@ User-visible Android work needs device evidence: a screencap and a crash-free lo
 - To try a work-in-progress build beside the installed Karga (K62), build with `-Pkarga.sideBySide=true`: `./gradlew -q assembleGithubDebug -Pkarga.sideBySide=true` gives `com.karga.android.dev`, named "Karga Dev". It installs next to the real app, launches with `am start -n com.karga.android.dev/com.karga.android.MainActivity` and pairs as a second device; it never replaces or touches `com.karga.android`.
 - On a Fold, take screencaps with a display ID from `dumpsys SurfaceFlinger --display-id` and `screencap -d <id> -p`.
 - `python3 scripts/qa-karga-device.py --list` names the checks that run on a real phone by themselves: they drive the side-by-side build only, send made-up prompts to the bot `--bot` names and to no other, and keep their evidence outside the repository. A new check goes there, so that it can be repeated.
-- `python3 scripts/qa-karga-scenarios.py --list` names the scenarios that once broke, played against a real karga-core and the fake Hermes: no Hermes, no model, the same every time. They clear the side-by-side build's data and pair it anew. On a phone: `--bind <an address of this machine the phone reaches>:8924`; on an emulator (Android 10, `system-images;android-29;default;x86_64`): `--phone-host 10.0.2.2`. A fault seen on a phone becomes a scenario there where the fake can play it; after a change to the fake, `python3 scripts/fake_gateway.py --self-test` must pass, also with `HERMES_CONTRACT` set.
+- `python3 scripts/qa-karga-scenarios.py --list` names the scenarios that once broke, played against a real karga-core and the fake Hermes: no Hermes, no model, the same every time. They clear the side-by-side build's data and pair it anew. On a phone: `--bind <an address of this machine the phone reaches>:8924`; on an emulator (Android 10, `system-images;android-29;default;x86_64`): `--phone-host 10.0.2.2`, there also on the release build (`scripts/throwaway-release.sh <apk>`, then `--release --apk <apk>`; it has the app's real name, so never on a phone). A fault seen on a phone becomes a scenario there where the fake can play it; after a change to the fake, `python3 scripts/fake_gateway.py --self-test` must pass, also with `HERMES_CONTRACT` set.
 - If the PIN screen is showing, report **BLOCKED**.
 - Check for crashes with `logcat -d -b crash` and `dumpsys dropbox --print data_app_crash`.
 - Never commit private logs or captures. If no device is available, say so instead of certifying the work.

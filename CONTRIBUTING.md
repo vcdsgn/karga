@@ -70,6 +70,19 @@ KARGA_UPLOAD_KEY_PASSWORD=…
 - **Play:** `./gradlew bundlePlayRelease`. Play App Signing signs what it delivers.
 - **GitHub:** `./gradlew assembleGithubRelease -Pkarga.release.unsigned=true`, then sign the APK with the app signing key (`apksigner sign --ks karga-app-signing.jks --out karga.apk app-github-release-unsigned.apk`) so it matches the Play build.
 
+The steps, in order. A step that could not be done is said in the release's notes for the maintainer, not skipped in silence:
+
+1. `main` stands still, and what will be pushed has been read for secrets and personal text ([AGENTS.md](AGENTS.md#build-and-test), the last points).
+2. One `KARGA-RELEASE` commit raises `versionCode` and `versionName`, adds the [CHANGELOG](CHANGELOG.md) entry and corrects the released version in the brief.
+3. Every gate is green on that commit, here and on GitHub.
+4. The scenarios pass on the release build, on an emulator: `scripts/throwaway-release.sh /tmp/karga.apk`, then `python3 scripts/qa-karga-scenarios.py --release --phone-host 10.0.2.2 --apk /tmp/karga.apk`. The workflow `scenarios`, started by hand on that commit, does the same.
+5. On a phone, with the side-by-side build and a real Hermes: `approval`, `question-after-kill`, `send-offline`, `return-to-reply` and `notice-opens` of `scripts/qa-karga-device.py`.
+6. The tag `vX.Y.Z` on that commit. Everything below is built from the tag in a clean checkout.
+7. The Play bundle, and the GitHub APK, signed with the app signing key. `apksigner verify --print-certs` shows the same certificate as the release before.
+8. The mapping file of the same build goes with the GitHub release, as `karga-X.Y.Z-mapping.txt.gz` (`app/build/outputs/mapping/githubRelease/mapping.txt`): without it a crash of that build cannot be read. The Play bundle carries its own.
+9. The signed APK is installed over the release before on a phone: it opens, is still paired, and answers a message.
+10. The release is published once 7 to 9 are done.
+
 The build refuses to sign with a keystore inside the checkout, with only some of the four values, or with any of them in the repository's own `gradle.properties`. A release you build with your own key is a different app to Android: uninstall the official one first.
 
 ## Licence

@@ -517,11 +517,11 @@ Lane: screens · Size M · Priority 2 · New
 **Done.** Send, answer, approve, switch chat and dictate, all done with TalkBack alone on a device.
 
 #### BL-47 The release build is the build that is tested
-Lane: release · Size S · Priority 1 · New
+Lane: release · Size S · Priority 1 · Needs a push, for the workflows
 
-**Why.** Users get the minified release build. Tests and device checks run on the debug build, so a rule R8 breaks is found by users.
+Both flavours' release builds are built by the gates' workflow, the scenarios run on the minified build on an emulator (`scripts/throwaway-release.sh`, `qa-karga-scenarios.py --release`), and CONTRIBUTING.md has the release's steps, the mapping file among them.
 
-**Change.** Build the unsigned release in CI for both flavours. Run BL-42's suite on it, signed with a throwaway key. Upload the mapping file with each release. Write the release steps in CONTRIBUTING.md as a checklist that ends with this section's gates.
+**Left.** The two workflows have not run on GitHub with this yet, and no release was made by the list.
 
 **Done.** One release made by the list.
 
@@ -537,15 +537,15 @@ Lane: any · Size S · Priority 2 · K67 · *Proven*
 **Done.** With Karga installed, `karga run` from a checkout logs the checkout's commit. Until then: `PATH=<build folder>:$PATH`.
 
 #### BL-54 Two reads of one chat keep their order
-Lane: chat core · Size S · Priority 2 · New · *Read*
+Lane: chat core · Size S · Priority 1 · New · *Proven* for (2), the rest *Read*
 
-**Why.** Everything in `GatewayChatPort` runs on one thread, but two of its reads can be under way at once. Since a turn is matched by its `submission_id` (DESIGN.md §6, Sends), an older answer no longer doubles a turn, shortens a reply or undoes an end on Hermes 1.0. What is left: (1) `positionStream` takes its place from whichever answer came last, so an older one can make the next piece look like a hole, and it is dropped until the turn ends; (2) the cards of an older answer (`waitingCards`) can take down one that is open; (3) `nameRunning` takes the answer's `started` id even while the router follows another turn; (4) on the older wire, without ids, both faults of before remain.
+**Why.** Everything in `GatewayChatPort` runs on one thread, but two of its reads can be under way at once. Since a turn is matched by its `submission_id` (DESIGN.md §6, Sends), an older answer no longer doubles a turn, shortens a reply or undoes an end on Hermes 1.0. What is left: (1) `positionStream` takes its place from whichever answer came last, so an older one can make the next piece look like a hole, and it is dropped until the turn ends; (2) the cards of an older answer (`waitingCards`) can take down one that is open; (3) `nameRunning` takes the answer's `started` id even while the router follows another turn; (4) on the older wire, without ids, both faults of before remain. (2) was seen on a slow emulator: a question waits, the app is ended and opened, and in 2 of 8 runs the chat came back on "Thinking" without the question's card, though each answer listed it, until Hermes took the question back (scenario `question-after-kill`).
 
 **Change.** A read says at its start which one it is; an answer that is not of the latest read moves neither the stream nor the cards, nor names the turn. `endTurn()` ends the turn the answer was asked about.
 
 **Tests.** In `GatewayChatOrderTest`, two reads answered in reverse order around a piece and around a question; one pair on the older wire.
 
-**Done.** The tests pass.
+**Done.** The tests pass, and `question-after-kill` passes ten times in a row on an emulator.
 
 #### BL-56 A reconnect asks only about chats it can still use
 Lane: chat core · Size S · Priority 2 · New · Seen on a device

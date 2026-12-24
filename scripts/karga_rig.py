@@ -150,7 +150,7 @@ def arguments(parser):
     parser.add_argument("--bind", default="127.0.0.1:8924", help="where karga-core listens: an address the phone reaches (default: for an emulator)")
     parser.add_argument("--phone-host", help="what the phone calls that address, when it differs: 10.0.2.2 on an emulator")
     parser.add_argument("--core", default=HERE.parent / "karga-core/target/debug/karga-core", help="the karga-core to run")
-    parser.add_argument("--apk", help="a side-by-side build to install first (-Pkarga.sideBySide=true)")
+    parser.add_argument("--apk", help="a build to install first")
 
 
 def installed(phone, apk):
