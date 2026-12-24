@@ -10,7 +10,7 @@ Karga is intended to be open source and independently installable. Users keep co
 
 ## 2. Current state (2026-12-24)
 
-- **Released:** 0.1.15 (versionCode 17), a beta. The source is public (K69); the Android app is not on Google Play yet. What each release changed is in [CHANGELOG.md](../CHANGELOG.md).
+- **Released:** 0.1.16 (versionCode 18), a beta. The source is public (K69); the Android app is not on Google Play yet. What each release changed is in [CHANGELOG.md](../CHANGELOG.md).
 - **karga-core and the `karga` TUI (Rust):** setup, pairing, devices, the bridge to Hermes (its 1.0 wire and the one before), several bots (K80), notification modes, dictation. In daily use on V's machine.
 - **Android client:** Flows 00 to 44 are drawn; most are built. Built as screens but not connected to the running app: tool detail (F10.03), most message actions (F10.04), background work (Flow 15), sharing into Karga. The backlog lists them (§6).
 - **Speech:** through karga-core (K50), local or the user's own API (K51).

@@ -3,6 +3,22 @@
 What changed in each release of the Android app and the server, newest first. The version is the app's
 `versionName`, with its Play `versionCode`. Decisions are numbered as in [docs/BRIEF.md](docs/BRIEF.md).
 
+## 0.1.16 (versionCode 18), 2026-12-24
+
+### Fixed
+
+- **An answer the app cannot read no longer keeps it offline.** When Hermes leaves something out of an answer, or says
+  something this version of Karga does not know, the app goes on with the rest. Before, it could reconnect again and
+  again without ever coming online.
+
+### Server
+
+- `karga doctor` says which versions of Hermes Karga works with: 0.23.4 and later.
+
+This version was tried with Hermes 1.1.0. Known there: an approval for several scheduled jobs at once can be rejected,
+but not allowed yet. Install the update on the phone; the change to `karga doctor` arrives with `karga update`, which
+follows release tags (K61).
+
 ## 0.1.15 (versionCode 17), 2026-12-24
 
 ### Security
