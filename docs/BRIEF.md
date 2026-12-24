@@ -450,12 +450,11 @@ Lane: chat core, after stage 1 · Size L · Priority 2 · New · *Read*
 #### BL-42 The scenarios that broke are run before each release
 Lane: any · Size L · Priority 1 · New
 
-**Why.** Every issue from #21 to #30 was found in use on a phone. There is no test on a device or an emulator (no `androidTest`), and `scripts/fake_hermes.py` does not speak the canonical wire.
+**Why.** Every issue from #21 to #30 was found in use on a phone, and there is no test on a device or an emulator that needs no real Hermes. `scripts/fake_gateway.py` speaks Hermes 1.1.0's canonical wire with a scripted bot and faults on demand; nothing drives a phone against it yet.
 
 **Change**
-1. Teach the fake Hermes the canonical wire: refusals with their reasons, `prompts`, `pending`, two bots, a restart, a dropped socket.
-2. A suite on an emulator against a real karga-core (`KARGA_HOME`, K67) and the fake Hermes. At least: background during a reply (#29); a question, then a killed app (#22); a picture, then 35 s offline (#21); a server restart, then Send (#23); a new chat in the drawer (#30); an approval and a question in the second bot (#28); a share; a tapped notice.
-3. Run it nightly and before a release. When it has been stable for a while, on pull requests.
+1. A suite on an emulator against a real karga-core (`KARGA_HOME`, K67) and the fake Hermes. At least: background during a reply (#29); a question, then a killed app (#22); a picture, then 35 s offline (#21); a server restart, then Send (#23); a new chat in the drawer (#30); an approval and a question in the second bot (#28); a share; a tapped notice.
+2. Run it nightly and before a release. When it has been stable for a while, on pull requests.
 
 **Done.** Each scenario fails on the commit before its fix.
 

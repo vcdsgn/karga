@@ -18,11 +18,16 @@ def start_time(pid):
 
 
 class FakeHermes:
-    def __init__(self, root, socket_mode=0o600):
+    """`profiles` are the profiles created beside `default`; `unserved` names the gateway does not serve (the roster
+    lists them as not running). Both default to the demo's one profile."""
+
+    def __init__(self, root, socket_mode=0o600, profiles=("alpha",), unserved=()):
         self.home = Path(root)
-        self.home.mkdir(mode=0o700)
-        (self.home / "profiles").mkdir(mode=0o700)
-        (self.home / "profiles" / "alpha").mkdir(mode=0o700)
+        self.home.mkdir(mode=0o700, exist_ok=True)
+        (self.home / "profiles").mkdir(mode=0o700, exist_ok=True)
+        for name in profiles:
+            (self.home / "profiles" / name).mkdir(mode=0o700, exist_ok=True)
+        self.unserved = set(unserved)
         self.verbs, self.tickets, self.http_paths = [], {}, []
         self.lock = threading.Lock()
         fake = self
@@ -66,6 +71,20 @@ class FakeHermes:
     def path(self, name):
         return str(self.home if name == "default" else self.home / "profiles" / name)
 
+    def served(self, name, served):
+        """Whether the gateway serves `name`: what karga-core's roster reads in the descriptor."""
+        with self.lock:
+            self.unserved.discard(name)
+            if not served:
+                self.unserved.add(name)
+
+    def ticket(self, purpose, profile=None):
+        """A ticket for the profile list, as `identify` hands one out; the test's HTTP GET presents it."""
+        ticket = secrets.token_hex(16)
+        with self.lock:
+            self.tickets[ticket] = (profile or self.path("default"), purpose)
+        return ticket
+
     def rows(self):
         return [{"name": n, "path": self.path(n)} for n in self.names()]
 
@@ -85,7 +104,9 @@ class FakeHermes:
             "supervisor": "none",
             "capabilities": ["session-authority-v1"],
             "served_profiles": [
-                {"home": self.path(n), "profile_id": self.path(n)} for n in self.names()
+                {"home": self.path(n), "profile_id": self.path(n)}
+                for n in self.names()
+                if n not in self.unserved
             ],
         }
 
