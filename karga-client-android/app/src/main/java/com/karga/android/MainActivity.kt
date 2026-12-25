@@ -3,7 +3,6 @@ package com.karga.android
 import android.Manifest
 import android.content.Context
 import android.content.res.Configuration
-import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -20,7 +19,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.lifecycle.lifecycleScope
 import com.karga.android.net.ConnectionConfig
 import com.karga.android.theme.KargaThemeMode
 import com.karga.android.ui.karga.chat.KARGA_CHAT_PREFS
@@ -86,7 +84,7 @@ class MainActivity : ComponentActivity() {
         )
         val runtime = (application as KargaApplication).runtime
         handleNoticeOpen(runtime, intent, redelivered = savedInstanceState != null)
-        handleShareIntent(intent)
+        handleShareIntent(runtime, intent, redelivered = savedInstanceState != null)
         setContent {
             AppGate(runtime, onAllowNotifications = ::askNotificationPermission)
         }
@@ -106,47 +104,20 @@ class MainActivity : ComponentActivity() {
     }
 
     /**
-     * N15: the system Share sheet (ACTION_SEND / ACTION_SEND_MULTIPLE, any
-     * type) lands here — the shared URI's read grant is short-lived, so the
-     * bytes are staged IMMEDIATELY (via the activity's resolver) and offered to
-     * [com.karga.android.ui.attach.ShareIntake]. A share that cannot be read
-     * or is over the cap becomes a notice in the same offer, never a silent drop.
-     *
-     * Open: nothing drains the intake yet. The Karga chat does not read it, so a
-     * share into the app is staged and then waits there (F19 covers attaching
-     * from inside the composer only).
+     * BL-20: a share from another app (ACTION_SEND / ACTION_SEND_MULTIPLE) is read at once, while its URI's read grant
+     * lasts, into [com.karga.android.ui.attach.ShareIntake], where the chat's route takes it into the composer; nothing
+     * is sent. The intent is consumed here, and the read runs in the runtime's scope with the app's context, so a
+     * recreate of the activity in the middle of it loses nothing. A redelivered intent shares nothing again, as a
+     * tapped notice's does: a recreate hands [onCreate] the intent the activity already had, and a return from the
+     * recents list relaunches it with FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY.
      */
-    private fun handleShareIntent(intent: android.content.Intent?) {
-        val action = intent?.action
+    private fun handleShareIntent(runtime: ClientRuntime, intent: android.content.Intent?, redelivered: Boolean) {
+        val action = intent?.action ?: return
         if (action != android.content.Intent.ACTION_SEND && action != android.content.Intent.ACTION_SEND_MULTIPLE) return
-        intent.action = null // consume: a re-delivery never double-stages
-        val uris = ArrayList<android.net.Uri>()
-        val clip = intent.clipData
-        if (clip != null) {
-            for (i in 0 until clip.itemCount) clip.getItemAt(i).uri?.let { uris.add(it) }
-        } else if (action == android.content.Intent.ACTION_SEND) {
-            val stream =
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                    intent.getParcelableExtra(android.content.Intent.EXTRA_STREAM, android.net.Uri::class.java)
-                } else {
-                    @Suppress("DEPRECATION")
-                    intent.getParcelableExtra<android.net.Uri>(android.content.Intent.EXTRA_STREAM)
-                }
-            stream?.let { uris.add(it) }
-        }
-        if (uris.isEmpty()) return
+        intent.action = null // consume: a delivery of this intent again is not a share
+        if (redelivered || intent.flags and android.content.Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0) return
         val app = applicationContext
-        lifecycleScope.launch {
-            val staged = mutableListOf<com.karga.android.domain.ComposerAttachment>()
-            val notices = mutableListOf<String>()
-            for (uri in uris) {
-                when (val r = com.karga.android.ui.attach.FileAttachLoader.stage(app, uri)) {
-                    is com.karga.android.ui.attach.StageFileResult.Staged -> staged += r.attachment
-                    else -> notices += r.notice()
-                }
-            }
-            com.karga.android.ui.attach.ShareIntake.offer(staged, notices.firstOrNull())
-        }
+        runtime.backgroundScope.launch { com.karga.android.ui.attach.ShareIntent.read(app, intent) }
     }
 
     /**
@@ -158,7 +129,7 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         handleNoticeOpen((application as KargaApplication).runtime, intent, redelivered = false)
-        handleShareIntent(intent)
+        handleShareIntent((application as KargaApplication).runtime, intent, redelivered = false)
     }
 
     override fun onStart() {

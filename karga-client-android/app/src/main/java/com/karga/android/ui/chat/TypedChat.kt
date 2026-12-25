@@ -1764,6 +1764,23 @@ internal open class TypedChatController(
     }
 
     /**
+     * BL-20: text shared from another app joins the draft after what is typed, on a new line unless the draft ends in
+     * whitespace, with the provenance an edit gives ([TypedChatState.withDraft]). Nothing is sent. A transcript that
+     * arrives later joins after it, as it does after typed text ([TypedChatState.acceptDictation]).
+     */
+    fun share(text: String) {
+        mutableState.write { state ->
+            val draft = state.draft
+            val joined = when {
+                draft.isBlank() -> text
+                draft.last().isWhitespace() -> draft + text
+                else -> "$draft\n$text"
+            }
+            state.withDraft(joined).copy(composerNote = null)
+        }
+    }
+
+    /**
      * karga-dev #24 (Flow 44, W6): a line about the composer goes by itself after 4 s, as a toast does, unless the next
      * edit or send takes it sooner: both clear the line, and a timer that finds another line there, or none, does nothing.
      */
@@ -1774,6 +1791,12 @@ internal open class TypedChatController(
             delay(TRANSIENT_LINE_MS)
             mutableState.write { if (it.composerNote == text) it.copy(composerNote = null) else it }
         }
+    }
+
+    /** BL-20: a line above the composer that goes by itself, as the controller's own lines do ([noteShown]). */
+    fun note(text: String) {
+        mutableState.write { it.copy(composerNote = text) }
+        noteShown()
     }
 
     private var releasing = false

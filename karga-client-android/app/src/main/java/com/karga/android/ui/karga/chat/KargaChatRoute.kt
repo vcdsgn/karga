@@ -45,7 +45,8 @@ internal object KargaRouteCopy {
  * This function keeps only what the surfaces share — the chat on screen, the toast over the chat, and the switches
  * of the pages the drawer opens — and each surface owns the rest of its state in its own file:
  * [KargaChatStage] (the screen, attachments, the model and context sheets), [KargaChatsHost] (drawer, search, chat
- * actions), [KargaCapabilitiesHost], [KargaAutomationsHost] and [KargaChatSettingsHost].
+ * actions), [KargaCapabilitiesHost], [KargaAutomationsHost], [KargaChatSettingsHost] and [KargaShare] (what another app
+ * shared).
  *
  * The surfaces are always composed, never only while open, so a state lives exactly as long as it did when it was
  * declared in one function: a saveable survives the activity recreate a theme change triggers (K40).
@@ -129,6 +130,16 @@ internal fun KargaChatRoute(
     val switcher = remember(bots, karga) { KargaBotSwitcher(bots, karga.chat) }
     // BL-14: counts the chats a tapped notice opened; the stage's sheets close on each
     var sheetsClose by remember { mutableIntStateOf(0) }
+    // BL-14, BL-20: the drawer and the pages over the chat close when a tapped notice opens its chat, or a share is taken
+    fun closeOverlays() {
+        drawer = false
+        automationsOpen = false
+        capabilitiesOpen = false
+        settings = false
+        botMenu = null
+        botsPage = false
+        sheetsClose++
+    }
     fun switchBot(name: String, ui: KargaBotsUi? = botsUi) {
         if (ui != null && name != ui.active) {
             // F39.03: a bot that needs you opens at its request, over the chat; any other switch keeps the drawer
@@ -154,13 +165,7 @@ internal fun KargaChatRoute(
                 onNoticeOpened(request)
                 val bot = request.bot ?: ui.defaultName
                 if (ui.all.none { it.name == bot }) return@collect
-                drawer = false
-                automationsOpen = false
-                capabilitiesOpen = false
-                settings = false
-                botMenu = null
-                botsPage = false
-                sheetsClose++
+                closeOverlays()
                 if (bot != ui.active) switchBot(bot, ui)
                 val id = request.storedId
                 if (id != null && !(bot == ui.active && karga.chat.shows(id))) karga.chat.openChat(id, overReply = true)
@@ -175,6 +180,10 @@ internal fun KargaChatRoute(
             }
         }
     }
+    // BL-20: what another app shared stands in the composer. For a paired server alone: the demo's route leaves it
+    // waiting, and a share offered before pairing is taken by the paired route composed later. It waits while a
+    // tapped notice has yet to open its chat, which is a state of its own.
+    if (demo == null) KargaShare(karga.chat, notice = noticeOpen, onTaken = ::closeOverlays)
     val botsLine = botsUi?.let { ui ->
         when {
             demo != null -> KargaBotsCopy.topBar(KargaDemoCopy.STATUS, ui.active)

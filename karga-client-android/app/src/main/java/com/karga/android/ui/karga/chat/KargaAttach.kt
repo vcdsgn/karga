@@ -51,6 +51,8 @@ internal object KargaAttachCopy {
     /** DG6 §26: an unknown percentage reads as plain uploading, with an indeterminate indicator. */
     fun uploading(percent: Int?): String = if (percent == null) "Uploading" else "Uploading · $percent%"
     fun tooLarge(size: String, limit: String): String = "Too large · $size of $limit"
+    /** BL-20: a file refused whose size nothing declared; the stream did not end at the limit. */
+    fun moreThanLimit(limit: String): String = "Too large · more than $limit"
 }
 
 /** Whether an attachment is a picture (a photo placeholder tile) or a file (an accent file tile). */

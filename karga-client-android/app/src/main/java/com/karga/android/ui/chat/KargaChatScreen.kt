@@ -292,6 +292,8 @@ internal fun KargaChatScreen(
                     com.karga.android.ui.karga.chat.KargaChatSkeleton(Modifier.fillMaxWidth().weight(1f).padding(horizontal = metrics.gutter(16.dp)))
                     // BL-10: what was sent meanwhile waits here, as under a running reply
                     KargaWaitingWhileLoading(state.waiting, metrics::gutter, onEditQueued)
+                    // the composer's line is shown here as on an empty chat (a shared file that waits, a send held for an upload)
+                    KargaUnderLastTurn(localNotice, localNoticeDetail, state.composerNote, Modifier.padding(horizontal = metrics.gutter(16.dp)))
                 }
             } else if (state.turns.isEmpty()) {
                 Column(Modifier.fillMaxWidth().weight(1f)) {

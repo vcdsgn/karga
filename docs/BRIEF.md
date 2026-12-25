@@ -12,7 +12,7 @@ Karga is intended to be open source and independently installable. Users keep co
 
 - **Released:** 0.1.16 (versionCode 18), a beta. The source is public (K69); the Android app is not on Google Play yet. What each release changed is in [CHANGELOG.md](../CHANGELOG.md).
 - **karga-core and the `karga` TUI (Rust):** setup, pairing, devices, the bridge to Hermes (its 1.0 wire and the one before), several bots (K80), notification modes, dictation. In daily use on V's machine.
-- **Android client:** Flows 00 to 44 are drawn; most are built. Built as screens but not connected to the running app: tool detail (F10.03), most message actions (F10.04), background work (Flow 15), sharing into Karga. The backlog lists them (§6).
+- **Android client:** Flows 00 to 44 are drawn; most are built. Built as screens but not connected to the running app: tool detail (F10.03), most message actions (F10.04), background work (Flow 15). The backlog lists them (§6).
 - **Speech:** through karga-core (K50), local or the user's own API (K51).
 - **Mac client:** chats, approves and answers one question; no bots and no notifications yet. Desktop and iOS clients are not started.
 - **Not ready for production.** The open work, in order and with its evidence, is the backlog in §6.
@@ -157,7 +157,7 @@ Written 2026-12-22 from a read of the whole repository at `a2ff4516`, the open i
 | Server push | `C/observer.rs` | BL-05 |
 | Chat core | `A/ui/karga/chat/GatewayChatPort.kt`, `A/ui/chat/TypedChat.kt` | BL-61, BL-63, BL-54, BL-57, BL-56, BL-40, BL-31, BL-32 |
 | Notices | `A/notify/`, `A/ClientRuntime.kt`, `A/MainActivity.kt` | BL-14, BL-15, BL-62, BL-35, BL-33 |
-| Screens | `A/ui/chat/KargaChatScreen.kt`, `KargaChatStage.kt`, `KargaChatsHost.kt` | BL-20 to BL-27, then BL-36, BL-37, BL-46 |
+| Screens | `A/ui/chat/KargaChatScreen.kt`, `KargaChatStage.kt`, `KargaChatsHost.kt` | BL-21 to BL-27, then BL-36, BL-37, BL-46 |
 | Mac | `karga-client-macos/` | BL-50, BL-51, BL-52 |
 | Any | tools, CI, single files | BL-17, BL-30, BL-34, BL-38, BL-39, BL-42 to BL-45, BL-47, BL-53, BL-55, BL-60 |
 
@@ -253,20 +253,6 @@ A return to a reply that ended meanwhile, also with a background job that ends a
 
 ### Stage 2: every control does what it says
 
-#### BL-20 Sharing into Karga attaches the file
-Lane: screens · Size M · Priority 1 · New · *Read*
-
-**Why.** Karga offers itself for every shared file. `MainActivity.handleShareIntent` stages the bytes in `ShareIntake`, and nothing reads it: the file is lost without a word. Shared text or a link is ignored outright.
-
-**Change**
-1. `KargaChatStage` takes the offer once and stages each file through `addAttachment`, with the limits and refusal lines of F19. Shared text (`EXTRA_TEXT`, `EXTRA_SUBJECT`) joins the draft after what is typed. Nothing is sent.
-2. Read the stream while its permission lasts, as now, off the main thread, and stop at the size limit instead of reading a whole large file.
-3. A share before pairing, in the demo, or while a chat loads waits until a chat can take it, or says why it cannot.
-
-**Tests.** One file, several, one too large, text only, and a cold start.
-
-**Done.** A photo from the gallery and a link from the browser reach the composer on a device, and the scenario `shared-text` of `scripts/qa-karga-scenarios.py` passes and no longer waits for this item.
-
 #### BL-21 The actions under a reply work
 Lane: screens · Size M · Priority 1 · F10.04 · *Read*; Retry *Proven*
 
@@ -345,9 +331,9 @@ Lane: screens · Size M · Priority 3 · F17.03 · *Read*
 **Done.** A chat outside the first pages is found on a device.
 
 #### BL-27 A control that is not wired fails the build
-Lane: screens, after BL-20 to BL-25 · Size S · Priority 2 · New
+Lane: screens, after BL-21 to BL-25 · Size S · Priority 2 · New
 
-**Why.** BL-14 and BL-20 to BL-24 are one fault made seven times: a screen built and tested alone, with a do-nothing default for each callback, and never connected. 4,220 tests did not see it, because they test the screen and not the route.
+**Why.** BL-14, sharing into Karga and BL-21 to BL-24 are one fault made seven times: a screen built and tested alone, with a do-nothing default for each callback, and never connected. 4,220 tests did not see it, because they test the screen and not the route.
 
 **Change**
 1. Take the do-nothing defaults off the callbacks of `KargaChatScreen`, `KargaChatRoute` and the hosts; previews and tests pass their own.

@@ -287,7 +287,7 @@ def sent_offline(phone, rig):
     one_chat(rig)
 
 
-@scenario("BL-20", waits_for="BL-20")
+@scenario("BL-20")
 def shared_text(phone, rig):
     """Text shared from another app stands in the composer, and nothing is sent."""
     new_chat(phone)
@@ -296,6 +296,21 @@ def shared_text(phone, rig):
     phone.shot("shared")
     if rig.gateway.prompts_run():
         raise Failed("a shared text was sent by itself")
+
+
+@scenario("BL-20")
+def shared_file_refused(phone, rig):
+    """A file that cannot be read, shared while Karga does not run: its tile says so beside the text shared with it."""
+    phone.stop()
+    phone.shell(
+        f"am start -W -n {device.ACTIVITY} -a android.intent.action.SEND -t image/png --es android.intent.extra.TEXT SHARED-43"
+        " --eu android.intent.extra.STREAM content://com.karga.nobody/gone.png"
+    )
+    phone.wait("Could not attach. Try again.", 40)
+    phone.wait(re.compile("SHARED-43"), 10)
+    phone.shot("refused")
+    if rig.gateway.prompts_run():
+        raise Failed("a share was sent by itself")
 
 
 def drive_the_release():

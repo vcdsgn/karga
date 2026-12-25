@@ -2,7 +2,6 @@ package com.karga.android.ui.karga.chat
 
 import android.Manifest
 import android.net.Uri
-import android.provider.OpenableColumns
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -33,8 +32,10 @@ import androidx.core.content.FileProvider
 import com.karga.android.BuildConfig
 import com.karga.android.domain.MediaDelivery
 import com.karga.android.domain.SlashCommands
+import com.karga.android.ui.attach.FileAttachLoader
+import com.karga.android.ui.attach.StageFileResult
+import com.karga.android.ui.attach.refused
 import com.karga.android.ui.karga.demo.DemoChat
-import com.karga.android.ui.chat.ATTACH_FAILED_REASON
 import com.karga.android.ui.chat.ConnectionNote
 import com.karga.android.ui.chat.ContextCompressed
 import com.karga.android.ui.chat.ContextUsage
@@ -46,9 +47,7 @@ import com.karga.android.ui.chat.TypedChatController
 import com.karga.android.ui.chat.TypedChatState
 import com.karga.android.ui.karga.kit.KargaScrim
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import java.io.File
 import androidx.compose.ui.unit.dp
 import androidx.compose.foundation.layout.padding
@@ -81,9 +80,11 @@ private class KargaAttachmentLaunchers(
 /**
  * Attachments (F19): the picker and the camera stage a file for the next prompt, through the controller.
  *
- * Reads a picked or captured file: a file over the limit is refused without reading it; the rest are staged. The
- * camera writes to the app's cache, through the file provider the app already declares for agent media. The system
- * permission request's answer, not an assumed one, goes to the host (F07.02).
+ * A picked or captured file is read by [FileAttachLoader], off the main thread: a file over the limit is refused
+ * without being read, one that cannot be read is refused with its name, and the rest are staged. The picker keeps
+ * its kind (Photos and Camera stage a picture, Files a file). The camera writes to the app's cache, through the file
+ * provider the app already declares for agent media. The system permission request's answer, not an assumed one,
+ * goes to the host (F07.02).
  */
 @Composable
 private fun rememberKargaAttachments(karga: KargaLiveChat): KargaAttachmentLaunchers {
@@ -91,32 +92,10 @@ private fun rememberKargaAttachments(karga: KargaLiveChat): KargaAttachmentLaunc
     val scope = rememberCoroutineScope()
     var captureUri by remember { mutableStateOf<Uri?>(null) }
     fun stageAttachment(uri: Uri, kind: KargaAttachKind) {
-        val resolver = context.contentResolver
-        val mime = resolver.getType(uri) ?: "application/octet-stream"
-        var name = uri.lastPathSegment ?: "attachment"
-        var declared = -1L
-        resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)?.use { cursor ->
-            if (cursor.moveToFirst()) {
-                cursor.getString(0)?.let { name = it }
-                if (!cursor.isNull(1)) declared = cursor.getLong(1)
-            }
-        }
-        val known = declared
-        val shownName = name
         scope.launch {
-            if (known > ATTACH_LIMIT_BYTES) {
-                val size = attachmentSizeLabel(known)
-                karga.chat.refuseAttachment(shownName, size, kind, KargaAttachCopy.tooLarge(size, attachmentSizeLabel(ATTACH_LIMIT_BYTES)))
-                return@launch
-            }
-            val bytes = withContext(Dispatchers.IO) { resolver.openInputStream(uri)?.use { it.readBytes() } }
-            if (bytes == null) {
-                karga.chat.refuseAttachment(shownName, "", kind, ATTACH_FAILED_REASON)
-            } else if (bytes.size > ATTACH_LIMIT_BYTES) {
-                val size = attachmentSizeLabel(bytes.size.toLong())
-                karga.chat.refuseAttachment(shownName, size, kind, KargaAttachCopy.tooLarge(size, attachmentSizeLabel(ATTACH_LIMIT_BYTES)))
-            } else {
-                karga.chat.addAttachment(shownName, attachmentSizeLabel(bytes.size.toLong()), kind, mime, bytes)
+            when (val read = FileAttachLoader.read(context, uri)) {
+                is StageFileResult.Read -> karga.chat.addAttachment(read.name, attachmentSizeLabel(read.bytes.size.toLong()), kind, read.mime, read.bytes)
+                is StageFileResult.NotRead -> read.refused().let { karga.chat.refuseAttachment(it.name, it.size, kind, it.reason) }
             }
         }
     }
