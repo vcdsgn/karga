@@ -155,7 +155,7 @@ Written 2026-12-22 from a read of the whole repository at `a2ff4516`, the open i
 | Lane | Files | Order |
 | --- | --- | --- |
 | Server push | `C/observer.rs` | BL-05 |
-| Chat core | `A/ui/karga/chat/GatewayChatPort.kt`, `A/ui/chat/TypedChat.kt` | BL-61, BL-54, BL-57, BL-56, BL-40, BL-31, BL-32 |
+| Chat core | `A/ui/karga/chat/GatewayChatPort.kt`, `A/ui/chat/TypedChat.kt` | BL-61, BL-63, BL-54, BL-57, BL-56, BL-40, BL-31, BL-32 |
 | Notices | `A/notify/`, `A/ClientRuntime.kt`, `A/MainActivity.kt` | BL-14, BL-15, BL-62, BL-35, BL-33 |
 | Screens | `A/ui/chat/KargaChatScreen.kt`, `KargaChatStage.kt`, `KargaChatsHost.kt` | BL-20 to BL-27, then BL-36, BL-37, BL-46 |
 | Mac | `karga-client-macos/` | BL-50, BL-51, BL-52 |
@@ -232,6 +232,17 @@ Lane: notices · Size S · Priority 2 · New · *Proven* with a fake Hermes
 **Tests.** A replay refused with `permission_denied`, and one refused with a reason the app does not know: the connection stays, and the chat reads itself again.
 
 **Done.** Both tests, and no scenario fails.
+
+#### BL-63 A staged file goes along when another chat opens
+Lane: chat core · Size S · Priority 1 · New · *Read*
+
+**Why.** `openChat` and `switchBot` in `A/ui/chat/TypedChat.kt` make the next chat's state from the draft's text alone. What is staged with it is gone without a word: a picture or file added, or shared into Karga, before the chat it was meant for was opened. It comes back only when that chat cannot be opened.
+
+**Change.** What is staged goes along with the text it was staged with, by the same rule: to the chat opened from the drawer, and back to its own bot's composer after a switch of bots. A picture travels with its bytes. On the older wire it comes off the session it was put on. A file whose reference belongs to the chat before is attached again, or its tile says to.
+
+**Tests.** A picture and a file staged, another chat opened, on both wires; a switch of bots and back; an upload under way as the chat changes.
+
+**Done.** On a device: a picture is shared into Karga, another chat is opened from the drawer, and the message sent there has it.
 
 #### BL-17 The fixes of #29 and #30 are proven on a device and released
 Lane: release · Size S · Priority 1 · Closes #29, #30 · Released in 0.1.15
@@ -579,11 +590,11 @@ Lane: chat core · Size S · Priority 3 · New · *Read*
 #### BL-59 A file added without a connection waits like a picture
 Lane: chat core · Size S · Priority 3 · New · *Read*
 
-**Why.** A picture added with no connection stays on the phone and goes with its message. A file fails at once ("Could not attach. Try again."): Send then holds the message back, and the file has to be added again. On an older Hermes, a Retry pressed while a stopped send still uploads its picture can carry that picture twice.
+**Why.** A picture added with no connection stays on the phone and goes with its message. A file fails at once ("Could not attach. Try again."): Send then holds the message back, and the file has to be added again. A file added while a reply runs, or behind a waiting message, is kept with its bytes, but `putUp` in `GatewayChatPort` puts everything it keeps up as a picture: the server refuses it, and the message comes back to the composer. On an older Hermes, a Retry pressed while a stopped send still uploads its picture can carry that picture twice.
 
 **Change.** Keep a file's bytes as a picture's are kept, attach it inside the send, and compose the prompt's reference then. On the older wire, take a stopped send's picture off the session as soon as its place is known.
 
-**Tests.** `GatewayChatPicturesTest`: a file added offline, a restart, the network back: one message with its file.
+**Tests.** `GatewayChatPicturesTest`: a file added offline, a restart, the network back: one message with its file. The same with a file added while a reply runs.
 
 **Done.** On a device: a text file sent offline arrives with its message.
 
