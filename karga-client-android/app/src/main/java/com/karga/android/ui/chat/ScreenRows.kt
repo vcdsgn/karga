@@ -111,16 +111,18 @@ internal fun rowsOntoScreen(screen: List<TypedChatTurn>, rows: ChatResync, admit
 
 /**
  * One turn of the rows with the screen's turn of the same message: the rows' where the turn is over, the screen's
- * where it runs. What the screen holds that no row has, it keeps: its tools, its reasoning, its cards (BL-11 r7: the
- * turn ended on the server while its end was still behind a read's hold, and the rows came first). What the row says
- * wins: the turn's status, its failure, its text (two messages joined into one row are one turn) and its reply where
- * that is longer, never a shorter one. BL-12: a row that holds the message is Hermes' word that it has it, so the
- * bytes of its pictures, kept for a Retry, are let go here as at the admission.
+ * where it runs. What the screen holds that no row has, it keeps: its cards, its reasoning, and the detail of a call
+ * both have (BL-11 r7: the turn ended on the server while its end was still behind a read's hold, and the rows came
+ * first). What the row says wins: the turn's status, its failure, its text (two messages joined into one row are one
+ * turn) and its reply where that is longer, never a shorter one; and since BL-22 the reply, the tools and their marks
+ * as one ([whole]), the side that holds more of the turn.
+ * BL-12: a row that holds the message is Hermes' word that it has it, so the bytes of its pictures, kept for a Retry,
+ * are let go here as at the admission.
  */
 private fun merged(row: TypedChatTurn, mine: List<TypedChatTurn>, running: Boolean): TypedChatTurn {
     val own = mine.first()
-    // the reply is never shortened
-    val reply = (mine + row).maxBy { it.reply.length }.reply
+    // the reply, the tools and the marks change together (BL-22)
+    val said = whole(row, own, (mine + row).maxBy { it.reply.length }.reply)
     val notices = (own.notices + mine.flatMap { it.notices } + row.notices).distinct()
     val attachments = own.attachments.ifEmpty { row.attachments.ifEmpty { mine.firstOrNull { it.attachments.isNotEmpty() }?.attachments.orEmpty() } }
     // rule b: an end the server sent is final, whatever a snapshot read before it says
@@ -129,7 +131,8 @@ private fun merged(row: TypedChatTurn, mine: List<TypedChatTurn>, running: Boole
     // row read before its end names none yet; nothing where neither does
     if (seen != null) {
         return seen.copy(
-            reply = reply, replyRow = row.replyRow ?: seen.replyRow, sentAs = row.sentAs ?: seen.sentAs, notices = notices, attachments = attachments,
+            reply = said.text, timeline = said.marks, tools = said.tools,
+            replyRow = row.replyRow ?: seen.replyRow, sentAs = row.sentAs ?: seen.sentAs, notices = notices, attachments = attachments,
             madeHere = false,
         ).letGoPictures()
     }
@@ -139,7 +142,8 @@ private fun merged(row: TypedChatTurn, mine: List<TypedChatTurn>, running: Boole
             prompt = row.prompt.ifBlank { own.prompt },
             status = row.status,
             failure = row.failure,
-            reply = reply,
+            reply = said.text,
+            timeline = said.marks,
             replyRow = row.replyRow,
             turnId = own.turnId,
             sentAs = row.sentAs ?: own.sentAs,
@@ -147,7 +151,7 @@ private fun merged(row: TypedChatTurn, mine: List<TypedChatTurn>, running: Boole
             unsent = false,
             notices = notices,
             attachments = attachments,
-            tools = own.tools.map { it.endedWithTurn() },
+            tools = said.tools.map { it.endedWithTurn() },
             waiting = null,
             // rule f: a row holds its message now
             madeHere = false,
@@ -155,7 +159,9 @@ private fun merged(row: TypedChatTurn, mine: List<TypedChatTurn>, running: Boole
     }
     return own.copy(
         prompt = row.prompt.ifBlank { own.prompt },
-        reply = if (row.reply.length > own.reply.length) row.reply else own.reply,
+        reply = said.text,
+        timeline = said.marks,
+        tools = said.tools,
         replyRow = row.replyRow ?: own.replyRow,
         status = TypedChatTurn.Status.Sending,
         turnId = own.turnId ?: row.turnId,
@@ -168,6 +174,29 @@ private fun merged(row: TypedChatTurn, mine: List<TypedChatTurn>, running: Boole
         // rule f: a row holds its message now
         madeHere = false,
     ).letGoPictures()
+}
+
+/** The reply, the tools and the marks of one turn, as they change together. */
+private class WholeTurn(val text: String, val tools: List<ToolCall>, val marks: List<TurnMark>)
+
+/**
+ * The reply, the tools and the marks of the side that says them (BL-22): a mark is an offset into one reply, so the
+ * three are taken from one side, always. The rows' where they hold more of the turn: a call the screen has not seen (a
+ * chat joined in the middle of a turn), or more of the reply (a gap the stream left, the end the screen missed); else
+ * the screen's, with its live details. A call both have keeps the screen's detail, by id, where the screen saw its
+ * output; a call of the screen's the rows lack stays, at the reply's end, running or done (a call's row is filed only
+ * when the call ends, so the rows cannot hold one that runs yet). Where the screen has no mark nothing is an offset
+ * into its reply, and the longest is taken ([longest]).
+ */
+private fun whole(row: TypedChatTurn, own: TypedChatTurn, longest: String): WholeTurn {
+    if (row.tools.size <= own.tools.size && row.reply.length <= own.reply.length) {
+        return WholeTurn(if (own.timeline.isEmpty()) longest else own.reply, own.tools, own.timeline)
+    }
+    val seenLive = own.tools.filter { it.detail?.output != null }.associateBy { it.id }
+    val theirs = row.tools.map { call -> seenLive[call.id]?.let { call.copy(detail = it.detail) } ?: call }
+    // in the rows' order: the marks of their own calls, then the screen's the rows lack
+    val kept = own.tools.filter { call -> theirs.none { it.id == call.id } }
+    return WholeTurn(row.reply, theirs + kept, row.timeline + kept.map { TurnMark(row.reply.length, toolId = it.id) })
 }
 
 /**

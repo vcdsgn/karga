@@ -2,6 +2,7 @@ package com.karga.android.ui.chat
 
 import com.karga.android.contract.generated.TranscriptMessage
 import com.karga.android.ui.karga.chat.KargaAttachment
+import com.karga.android.ui.karga.chat.toolCallFromTranscript
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 
@@ -87,7 +88,7 @@ internal fun failedTurnReason(message: TranscriptMessage): String? {
 /**
  * Pairs each of V's messages with the assistant text that follows it. A machine notice is not a prompt: it goes
  * under the turn it followed, as a quiet line, and a reply the agent gives it carries on in that same turn. A notice
- * that arrives before the first message is kept for that message, so it is still shown. Tool and other rows are not
+ * that arrives before the first message is kept for that message, so it is still shown. Other rows are not
  * shown here. A failed-turn row ends its turn as failed, with the reason from its metadata (karga-dev #13).
  *
  * The pictures a message was sent with are kept on the server as text plumbing (see [promptWithoutPictures]); the
@@ -96,6 +97,11 @@ internal fun failedTurnReason(message: TranscriptMessage): String? {
  *
  * BL-21: a turn keeps the id of its reply's last row ([TypedChatTurn.replyRow]), which "Branch from here" names. A
  * last row whose id is unknown leaves none: never the row before it, which is not where the reply ends.
+ *
+ * BL-22: a tool row is the call as it happened ([toolCallFromTranscript]): it stands in the turn's tools, done, and in
+ * its timeline at the reply's length at that moment, so the screen draws it between the words it followed and those that
+ * came after, as a live turn draws its calls. The reply's text is as it was; the assistant row that states a call and
+ * says nothing is not text. A row of a tool before the first message is dropped as an assistant row is.
  */
 /**
  * A row's words: its projected `text`, else its raw `content` — a string, or text parts (`text`, `input_text`,
@@ -127,6 +133,13 @@ internal fun transcriptTurns(
     val turns = mutableListOf<TypedChatTurn>()
     val early = mutableListOf<String>()
     messages.forEachIndexed { index, message ->
+        if (message.role == "tool") {
+            // BL-22: the call at the reply's length as the rows stand, between the words it followed and those after it
+            val last = turns.lastOrNull() ?: return@forEachIndexed
+            val call = toolCallFromTranscript(message, place = index)
+            turns[turns.lastIndex] = last.copy(tools = last.tools + call, timeline = last.timeline + TurnMark(last.reply.length, toolId = call.id))
+            return@forEachIndexed
+        }
         val text = rowText(message)?.takeIf { it.isNotBlank() } ?: return@forEachIndexed
         when (message.role) {
             "user" -> {

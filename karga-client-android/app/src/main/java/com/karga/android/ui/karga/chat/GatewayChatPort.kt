@@ -2361,8 +2361,10 @@ internal class GatewayChatPort(
                 out?.send(TypedChatUpdate.ToolStarted(toolCallFromStart(event.payloadAs(ToolStartPayload.serializer()))))
             }
             GatewayEvents.TOOL_COMPLETE -> {
+                // BL-22: the row opens with what the complete says came back (`result`, which every Hermes version
+                // sends); `result_text` alone, which only /verbose adds, is read after it
                 val done = event.payloadAs(ToolCompletePayload.serializer())
-                out?.send(TypedChatUpdate.ToolFinished(done.toolId, done.resultText))
+                out?.send(TypedChatUpdate.ToolFinished(done.toolId, toolDetailFromComplete(done)))
             }
             GatewayEvents.MESSAGE_COMPLETE -> {
                 // BL-11: the end names the turn it ends. One that is not the turn named here is not this screen's to end: an

@@ -768,10 +768,13 @@ internal sealed interface TypedChatUpdate {
     data class ReasoningDelta(val text: String) : TypedChatUpdate
     /** The reasoning phase ended [seconds] after it started, when the reply text began ("Thought for 6s"). */
     data class ReasoningFinished(val seconds: Long) : TypedChatUpdate
-    /** A tool call started (F10.01): a running row. */
+    /** A tool call started (F10.01): a running row, carrying the call's input for the detail it opens once it is done or stopped (BL-22). */
     data class ToolStarted(val call: ToolCall) : TypedChatUpdate
-    /** A tool call finished: its row settles, and an output makes it open the detail sheet (F10.03). */
-    data class ToolFinished(val id: String, val output: String?) : TypedChatUpdate
+    /**
+     * A tool call finished (F10.03): its row settles with [detail], the call's input and what came back as its complete
+     * said ([`toolDetailFromComplete`]); one that carries none leaves what the row holds, the input its start brought.
+     */
+    data class ToolFinished(val id: String, val detail: ToolDetail?) : TypedChatUpdate
     /**
      * BL-11: the message has not reached Hermes, and the port waits for the connection to send it: the turn is drawn
      * as a message that waits (F44's look, its own line), with no working line and no Stop. It becomes the normal
@@ -1015,8 +1018,8 @@ internal object TurnReasoningCopy {
 }
 
 /**
- * One tool call shown as a row (F10.01). Presentation data only; not a wire DTO. A call with a
- * [detail] opens the tool detail sheet (F10.03); a call without one does not open.
+ * One tool call shown as a row (F10.01). Presentation data only; not a wire DTO. A call that no longer runs and has a
+ * [detail] opens the tool detail sheet (F10.03): a finished one with what came back, a stopped one with its input alone.
  */
 internal data class ToolCall(
     val kind: Kind,
@@ -1031,31 +1034,40 @@ internal data class ToolCall(
 ) {
     enum class Kind { File, Terminal }
 
-    /** The row once the call has finished: no longer running, and opened with its output when there is one (F10.03). */
+    /** The row once the call has finished: no longer running, and opened with its detail when the complete brought one. */
     /** A call still running when its turn ended did not finish: stopped, not done and not spinning (V, 2026-11-25). */
     fun endedWithTurn(): ToolCall = if (running) copy(running = false, stopped = true) else this
 
-    fun settled(output: String?): ToolCall = copy(
+    /**
+     * BL-22: the row once the call's complete came. The detail is the complete's, under the row's own title; a complete
+     * that says nothing of the input keeps the one its start brought, and one that brings no detail at all leaves what the
+     * row has (the input alone, as a stopped call has).
+     */
+    fun settled(finished: ToolDetail?): ToolCall = copy(
         running = false,
-        detail = output?.let {
-            ToolDetail(heading = title, subtitle = "", inputLanguage = if (kind == Kind.Terminal) "shell" else "text", input = target, output = it)
-        } ?: detail,
+        detail = finished?.let { it.copy(heading = title, input = it.input.ifBlank { detail?.input.orEmpty() }) } ?: detail,
     )
 
     /**
-     * Only a completed call with a detail opens F10.03. A running call shows its progress inline and has no tap
-     * action, so it never opens a blank sheet (design requests, section 17).
+     * Only a call that is not running and has a detail opens F10.03. A running call shows its progress inline and has
+     * no tap action, so it never opens a blank sheet (design requests, section 17). Since BL-22 every call the port
+     * names carries its input from its start, so a stopped one opens with it.
      */
     val opensDetail: Boolean get() = !running && detail != null
 }
 
-/** What the tool detail sheet shows: a heading, a subtitle, the input and the output (F10.03). */
+/**
+ * What the tool detail sheet shows: a heading, a subtitle, the input and the output (F10.03). BL-22: the input and the
+ * output are bounded as they come in; a call a stored chat keeps no output of has none here and says so.
+ */
 internal data class ToolDetail(
     val heading: String,
     val subtitle: String,
     val inputLanguage: String,
     val input: String,
     val output: String? = null,
+    /** BL-22: the call was read from a stored chat, whose transcript keeps no output of it, so [output] is null: the sheet says so under the input. Never set of a live call. */
+    val storedWithoutOutput: Boolean = false,
 )
 
 internal data class TypedChatState(
@@ -1307,7 +1319,7 @@ internal data class TypedChatState(
                     if (update.call.id.isNotEmpty() && tools.any { it.id == update.call.id }) this
                     else copy(tools = tools + update.call, timeline = timeline + TurnMark(reply.length, toolId = update.call.id))
                 is TypedChatUpdate.ToolFinished ->
-                    copy(tools = tools.map { if (it.id == update.id) it.settled(update.output) else it })
+                    copy(tools = tools.map { if (it.id == update.id) it.settled(update.detail) else it })
             }
         }
         return if (update == TypedChatUpdate.Complete || update is TypedChatUpdate.Failed) next.copy(runningTurnId = null) else next

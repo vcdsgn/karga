@@ -27,7 +27,7 @@ class TurnTimelineTest {
         val interrupted = s.streamEnded().turns.last().tools.single()
         assertEquals(false, interrupted.running)
         assertEquals(true, interrupted.stopped)
-        val done = s.apply(TypedChatUpdate.ToolFinished("t1", "ok")).apply(TypedChatUpdate.Complete).turns.last().tools.single()
+        val done = s.apply(TypedChatUpdate.ToolFinished("t1", ToolDetail("Shell", "", "shell", "find", "ok"))).apply(TypedChatUpdate.Complete).turns.last().tools.single()
         assertEquals(false, done.stopped)
     }
 }

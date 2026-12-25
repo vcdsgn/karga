@@ -6,6 +6,7 @@ import com.karga.android.contract.generated.SessionLiveInfo
 import com.karga.android.contract.generated.SessionResumeResult
 import com.karga.android.contract.generated.TranscriptMessage
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Test
 
 /** The resumed transcript with its in-flight part (M2.0): the running turn is shown as running, the queued one waits. */
@@ -176,7 +177,11 @@ class ResumedTurnsTest {
             "t11",
         )
         assertEquals(listOf("Hi", "From the Mac"), turns.map { it.prompt })
-        assertEquals("the commentary the rows hold, as the text so far", TypedChatTurn("From the Mac", "Let me check.", TypedChatTurn.Status.Sending, turnId = "t11"), turns.last())
+        assertEquals("the commentary the rows hold, as the text so far", TypedChatTurn("From the Mac", "Let me check.", TypedChatTurn.Status.Sending, turnId = "t11"), turns.last().let { it.copy(tools = emptyList(), timeline = emptyList()) })
+        // BL-22: the call the rows hold already stands after those words, done, with what its row keeps of it
+        assertEquals(listOf(TurnMark("Let me check.".length, toolId = "transcript-4")), turns.last().timeline)
+        assertEquals("ok", turns.last().tools.single().detail?.output)
+        assertFalse(turns.last().tools.single().running)
     }
 
     /** BL-04: a finished turn that happens to ask what the running one asks is not taken for it. */

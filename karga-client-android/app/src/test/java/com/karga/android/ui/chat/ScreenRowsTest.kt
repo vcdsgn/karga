@@ -241,6 +241,86 @@ class ScreenRowsTest {
         assertEquals(12L, rowsOntoScreen(listOf(running), rows(listOf(filed.copy(status = TypedChatTurn.Status.Complete)))) { false }.single().replyRow)
     }
 
+    // ── BL-22: the reply, the tools and their marks belong together (a mark is an offset into one reply) ──
+
+    /** A call as the screen holds it live (with its output) or as a stored chat's rows hold it (no output kept). */
+    private fun call(id: String, output: String?, running: Boolean = false) = ToolCall(
+        kind = ToolCall.Kind.Terminal, title = "Shell", target = "df -h", running = running,
+        detail = ToolDetail("Shell", "terminal", "shell", "df -h", output, storedWithoutOutput = output == null), id = id,
+    )
+
+    @Test
+    fun `BL-22, the screen's tools, marks and reply stay where the rows hold no more of the turn than the screen`() {
+        val mine = bubble("a", admitted = true, reply = "Let me check.All good.").copy(status = TypedChatTurn.Status.Sending, turnId = "t", tools = listOf(call("t1", "live output")), timeline = listOf(TurnMark(13, toolId = "t1")))
+        // the same reply as the screen's, its call without the output the screen saw
+        val row = TypedChatTurn("Hi", "Let me check.All good.", status = TypedChatTurn.Status.Sending, turnId = "t", sentAs = "a", tools = listOf(call("t1", null)), timeline = listOf(TurnMark(13, toolId = "t1")))
+        val after = rowsOntoScreen(listOf(mine), rows(listOf(row), "a" to "started")) { false }.single()
+        assertEquals(mine.reply, after.reply)
+        assertEquals("the screen's call, with the output it saw", mine.tools, after.tools)
+        assertEquals(mine.timeline, after.timeline)
+        assertEquals(TypedChatTurn.Status.Sending, after.status)
+    }
+
+    @Test
+    fun `BL-22, where the rows have more tools, their reply, tools and marks come together, and the screen's detail stays for a call both have`() {
+        val mine = bubble("a", admitted = true, reply = "Look").copy(status = TypedChatTurn.Status.Sending, turnId = "t", tools = listOf(call("t1", "live output")), timeline = listOf(TurnMark(0, toolId = "t1")))
+        val row = TypedChatTurn("Hi", "Let me check.\n\nAll good.", status = TypedChatTurn.Status.Sending, turnId = "t", sentAs = "a", tools = listOf(call("t1", null), call("t2", null)), timeline = listOf(TurnMark(13, toolId = "t1"), TurnMark(13, toolId = "t2")))
+        val after = rowsOntoScreen(listOf(mine), rows(listOf(row), "a" to "started")) { false }.single()
+        assertEquals("the rows' reply, the one their marks are offsets into", "Let me check.\n\nAll good.", after.reply)
+        assertEquals(listOf(call("t1", "live output"), call("t2", null)), after.tools)
+        assertEquals(row.timeline, after.timeline)
+    }
+
+    @Test
+    fun `BL-22, a turn that runs keeps its running calls, at the end of the rows' reply`() {
+        val mine = bubble("a", admitted = true, reply = "Look").copy(status = TypedChatTurn.Status.Sending, turnId = "t", tools = listOf(call("c2", null, running = true)), timeline = listOf(TurnMark(4, toolId = "c2")))
+        val row = TypedChatTurn("Hi", "Let me check.\n\n", status = TypedChatTurn.Status.Sending, turnId = "t", sentAs = "a", tools = listOf(call("t1", null), call("t3", null)), timeline = listOf(TurnMark(13, toolId = "t1"), TurnMark(13, toolId = "t3")))
+        val after = rowsOntoScreen(listOf(mine), rows(listOf(row), "a" to "started")) { false }.single()
+        assertEquals("Let me check.\n\n", after.reply)
+        assertEquals(listOf(call("t1", null), call("t3", null), call("c2", null, running = true)), after.tools)
+        assertEquals(listOf(TurnMark(13, toolId = "t1"), TurnMark(13, toolId = "t3"), TurnMark(15, toolId = "c2")), after.timeline)
+    }
+
+    @Test
+    fun `BL-22, a row that ends the turn ends the calls of the side taken, and an end seen keeps its own`() {
+        // the rows end the turn with the reply's end: theirs, and their call with the output the screen saw
+        val mine = bubble("a", admitted = true, reply = "Hi ").copy(status = TypedChatTurn.Status.Sending, turnId = "t", tools = listOf(call("t1", "live output")), timeline = listOf(TurnMark(3, toolId = "t1")))
+        val row = TypedChatTurn("Hi", "Hi there", status = TypedChatTurn.Status.Complete, sentAs = "a", tools = listOf(call("t1", null)), timeline = listOf(TurnMark(3, toolId = "t1")))
+        val ended = rowsOntoScreen(listOf(mine), rows(listOf(row))) { false }.single()
+        assertEquals(listOf(call("t1", "live output")), ended.tools)
+        assertEquals(mine.timeline, ended.timeline)
+        assertEquals("Hi there", ended.reply)
+        // with a call the screen never saw besides
+        val more = row.copy(tools = listOf(call("t1", null), call("t2", null)), timeline = listOf(TurnMark(3, toolId = "t1"), TurnMark(3, toolId = "t2")))
+        val after = rowsOntoScreen(listOf(mine), rows(listOf(more))) { false }.single()
+        assertEquals(listOf(call("t1", "live output"), call("t2", null)), after.tools)
+        assertEquals(more.timeline, after.timeline)
+        // an end the screen saw is final (rule b), with the calls the rows hold besides
+        val seen = mine.copy(status = TypedChatTurn.Status.Complete, reply = "Hi there", submission = Submission("a", true))
+        val kept = rowsOntoScreen(listOf(seen), rows(listOf(more))) { false }.single()
+        assertEquals(listOf(call("t1", "live output"), call("t2", null)), kept.tools)
+        assertEquals(more.timeline, kept.timeline)
+        assertEquals(TypedChatTurn.Status.Complete, kept.status)
+    }
+
+    @Test
+    fun `BL-22, a gap the stream left is filled from the rows, with their marks`() {
+        // the screen missed the reply's first word while the socket was down, and saw a call after it
+        val mine = bubble("a", admitted = true, reply = "check.\n\nAll good.").copy(status = TypedChatTurn.Status.Complete, tools = listOf(call("t1", "live output")), timeline = listOf(TurnMark(18, toolId = "t1")))
+        val row = TypedChatTurn("Hi", "Let me check.\n\nAll good.", status = TypedChatTurn.Status.Complete, sentAs = "a", tools = listOf(call("t1", null)), timeline = listOf(TurnMark(25, toolId = "t1")))
+        val after = rowsOntoScreen(listOf(mine), rows(listOf(row))) { false }.single()
+        assertEquals("Let me check.\n\nAll good.", after.reply)
+        assertEquals("the mark into that reply", row.timeline, after.timeline)
+        assertEquals(listOf(call("t1", "live output")), after.tools)
+    }
+
+    @Test
+    fun `BL-22, with no mark on either side the longer reply is taken, as before`() {
+        val mine = bubble("a", admitted = true, reply = "Hi ").copy(status = TypedChatTurn.Status.Sending, turnId = "t")
+        val row = TypedChatTurn("Hi", "Hi there", status = TypedChatTurn.Status.Sending, turnId = "t", sentAs = "a")
+        assertEquals("Hi there", rowsOntoScreen(listOf(mine), rows(listOf(row), "a" to "started")) { false }.single().reply)
+    }
+
     @Test
     fun `nothing changes - the same list`() {
         val screen = listOf(old)

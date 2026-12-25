@@ -12,6 +12,7 @@ import com.karga.android.net.TestFrames
 import com.karga.android.ui.chat.ChatOpen
 import com.karga.android.ui.chat.ChatResync
 import com.karga.android.ui.chat.SettingResult
+import com.karga.android.ui.chat.ToolDetail
 import com.karga.android.ui.chat.TypedChatController
 import com.karga.android.ui.chat.TypedChatTurn
 import com.karga.android.ui.chat.TypedChatUpdate
@@ -30,6 +31,7 @@ import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
@@ -2667,7 +2669,9 @@ class GatewayChatWatchTest {
         settle()
         // the piece held before the answer (seq 99) lands inside the answer's segment, at the rows' end: placed, as before
         assertEquals(TypedChatTurn("From the Mac", "Let me check..", TypedChatTurn.Status.Sending, turnId = "joined"), controller.state.value.turns.last().copy(tools = emptyList(), timeline = emptyList()))
-        assertTrue("and no tool is shown: the rows hold none, and nothing was rebuilt", controller.state.value.turns.last().tools.isEmpty())
+        // BL-22: the tool is the rows' alone, done, with the output its row keeps: nothing was rebuilt from the events
+        assertEquals(listOf("tc1"), controller.state.value.turns.last().tools.map { it.id })
+        assertEquals(ToolDetail("Shell", "bash", "shell", "", "ok"), controller.state.value.turns.last().tools.single().detail)
         h.transport.frame(piece("rt-1", 100, "p1", 1, 21, "!"))
         h.transport.frame(piece("rt-1", 102, "p1", 1, 27, " skipped"))
         settle()
@@ -2898,5 +2902,122 @@ class GatewayChatWatchTest {
         // BL-11: the turn followed live is the phone's own message, with its identity, the text that went out and the mark
         // of a turn made here; the one joined came from the rows. Only those differ
         assertEquals("the same turn as followed live, tool and mark in place", live?.copy(turnId = null, submission = null, wire = null, sentAs = null, madeHere = false), joined?.copy(turnId = null))
+    }
+
+    // ── BL-22: a tool row opens its detail ────────────────────────────────────────────────────────
+
+    /** `tool.start` as Hermes sends it: the call's whole input in `args`, an 80-character `context`. */
+    private fun terminalStart(session: String, seq: Long, toolId: String, command: String) =
+        event(session, seq, "tool.start", """{"tool_id":"$toolId","name":"terminal","context":"$command","args":{"command":"$command"}}""")
+
+    /** `tool.complete` as Hermes sends it outside verbose mode: the same `args`, the result as a JSON text in `result`, and no `result_text`. */
+    private fun terminalComplete(session: String, seq: Long, toolId: String, command: String, output: String, seconds: Double = 1.4): String {
+        // the terminal's result as the tool returns it: a JSON text with the output and the exit code; on the wire it is a string of the frame
+        val inner = "{\"output\": " + Json.encodeToString(JsonPrimitive.serializer(), JsonPrimitive(output)) + ", \"exit_code\": 0, \"error\": null}"
+        val result = Json.encodeToString(JsonPrimitive.serializer(), JsonPrimitive(inner))
+        return event(session, seq, "tool.complete", """{"tool_id":"$toolId","name":"terminal","duration_s":$seconds,"is_error":false,"context":"$command","args":{"command":"$command"},"result":$result}""")
+    }
+
+    /**
+     * BL-22: the frames as Hermes sends them end in a row that opens with the call's input and output. Before, the port
+     * passed `result_text` alone, which comes only under /verbose, so no row ever opened.
+     */
+    @Test
+    fun `a call as Hermes sends it ends in a row that opens with its input and its output`() = wired { h ->
+        val controller = launched(h)
+        answerRequest(h, 3, resumed(running = false, "user" to "Hi", "assistant" to "Hello"))
+        answerRequest(h, 2, deferred(running = false))
+        settle()
+        controller.edit("From the Mac")
+        controller.send()
+        runCurrent()
+        h.answerLatest("prompt.submit", """{"status":"streaming","user_row_id":5}""")
+        runCurrent()
+        h.transport.frame(start("rt-1", 80, "t80"))
+        h.transport.frame(terminalStart("rt-1", 81, "tc1", "df -h /var/backups"))
+        settle()
+        val running = controller.state.value.turns.last().tools.single()
+        assertTrue(running.running)
+        assertFalse("a running row does not open", running.opensDetail)
+        assertEquals("the whole input, from the start", "df -h /var/backups", running.detail?.input)
+        h.transport.frame(terminalComplete("rt-1", 82, "tc1", "df -h /var/backups", "Filesystem  Size  Used Avail Use%\n/dev/sdb1   1.8T  1.7T   38G  98%\n"))
+        settle()
+        val turn = controller.state.value.turns.last()
+        assertEquals("one row", listOf("tc1"), turn.tools.map { it.id })
+        val done = turn.tools.single()
+        assertTrue(done.opensDetail)
+        assertEquals(ToolDetail("Shell", "terminal · 1.4 s · exit 0", "shell", "df -h /var/backups", "Filesystem  Size  Used Avail Use%\n/dev/sdb1   1.8T  1.7T   38G  98%"), done.detail)
+        assertEquals("at its place, before any word", listOf(TurnMark(0, toolId = "tc1")), turn.timeline)
+    }
+
+    /**
+     * BL-22: a turn rejoined while it runs, its rows holding a call that ended already (a stored chat's row: the input,
+     * and no output, which the transcript keeps for four tools alone). The call's start comes again live under the same
+     * id: one row, not two, which the live complete fills in.
+     */
+    @Test
+    fun `a call the rows hold already is one row when its start comes again, and the live complete fills its output in`() = wired { h ->
+        val controller = launched(h)
+        answerRequest(
+            h, 3,
+            resumedRows(
+                running = true,
+                """{"role":"user","text":"Hi"},{"role":"assistant","text":"Hello"},{"role":"user","text":"From the Mac"},{"role":"assistant","text":"Let me check."},""" +
+                    """{"role":"tool","name":"terminal","tool_call_id":"tc1","context":"df -h","args":{"command":"df -h"}}""",
+                ""","inflight":{"user":"From the Mac","assistant":"Let me check.","streaming":true}""",
+            ),
+        )
+        answerRequest(h, 2, deferred(running = true, inflightUser = "From the Mac", inflightAssistant = "Let me check."))
+        settle()
+        val turn = controller.state.value.turns.last()
+        assertEquals(listOf("tc1"), turn.tools.map { it.id })
+        assertEquals("df -h", turn.tools.single().detail?.input)
+        assertNull("the transcript keeps no output of it", turn.tools.single().detail?.output)
+        assertTrue(turn.tools.single().detail?.storedWithoutOutput == true)
+        assertEquals(listOf(TurnMark("Let me check.".length, toolId = "tc1")), turn.timeline)
+        // live: the same call starts and ends
+        h.transport.frame(terminalStart("rt-1", 93, "tc1", "df -h"))
+        h.transport.frame(terminalComplete("rt-1", 94, "tc1", "df -h", "ok\n", seconds = 0.9))
+        settle()
+        val after = controller.state.value.turns.last()
+        assertEquals("one row, not two", listOf("tc1"), after.tools.map { it.id })
+        assertEquals(ToolDetail("Shell", "terminal · 0.9 s · exit 0", "shell", "df -h", "ok"), after.tools.single().detail)
+        assertEquals("one mark", listOf(TurnMark(13, toolId = "tc1")), after.timeline)
+    }
+
+    /**
+     * BL-22: the same on the session authority's wire, which sends the raw rows: the call on the assistant row before,
+     * the tool's row with the whole result as `content` and its `tool_name`. The reopened turn shows the call with the
+     * output its row keeps; the follower's held events bring the same call again under its id, and the live complete
+     * fills the detail in: one row.
+     */
+    @Test
+    fun `a resume of a turn that runs with raw rows shows its call with its output, and the live events of the same id make one row`() = wired { h ->
+        val controller = launched(h)
+        answerRequest(
+            h, 3,
+            resumedRows(
+                running = true,
+                """{"role":"user","content":"Hi","row_id":1},{"role":"assistant","content":"Hello","row_id":2},{"role":"user","content":"From the Mac","row_id":3},""" +
+                    """{"role":"assistant","content":"Let me check.","row_id":4},""" +
+                    """{"role":"assistant","content":"","row_id":5,"tool_calls":[{"id":"tc1","type":"function","function":{"name":"terminal","arguments":"{\"command\":\"df -h\"}"}}]},""" +
+                    """{"role":"tool","content":"{\"output\": \"ok\\n\", \"exit_code\": 0, \"error\": null}","tool_call_id":"tc1","tool_name":"terminal","row_id":6}""",
+                ""","inflight":{"user":"From the Mac","assistant":"Let me check.","streaming":true}""",
+            ),
+        )
+        answerRequest(h, 2, deferred(running = true, inflightUser = "From the Mac", inflightAssistant = "Let me check."))
+        settle()
+        val turn = controller.state.value.turns.last()
+        assertEquals(listOf("tc1"), turn.tools.map { it.id })
+        assertEquals("the output the row keeps, read as a terminal's result", ToolDetail("Shell", "terminal · exit 0", "shell", "df -h", "ok"), turn.tools.single().detail)
+        assertEquals(listOf(TurnMark("Let me check.".length, toolId = "tc1")), turn.timeline)
+        // live: the same call starts and ends under its id
+        h.transport.frame(terminalStart("rt-1", 93, "tc1", "df -h"))
+        h.transport.frame(terminalComplete("rt-1", 94, "tc1", "df -h", "ok\n", seconds = 0.9))
+        settle()
+        val after = controller.state.value.turns.last()
+        assertEquals("one row, not two", listOf("tc1"), after.tools.map { it.id })
+        assertEquals(ToolDetail("Shell", "terminal · 0.9 s · exit 0", "shell", "df -h", "ok"), after.tools.single().detail)
+        assertEquals("one mark", listOf(TurnMark(13, toolId = "tc1")), after.timeline)
     }
 }

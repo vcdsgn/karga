@@ -307,6 +307,14 @@ object Gateway {
      *
      * BL-41: the envelope is read [lenient]ly: a part the model cannot read (`todo_state` in other words than the
      * contract's) is left out, and the rows open as they are.
+     *
+     * BL-22: the session authority's wire (0.23.4 to 1.1.0) sends the RAW rows, which the model reads but knows no call
+     * of: a call is on the assistant row before it (`tool_calls`, several in one row), and the tool's row has the whole
+     * result as `content`, its `tool_call_id` and its `tool_name`, and no `name`, `args` or `context`. Each tool row is
+     * filled here, from the element already read: `name` from the row, else its call's, else `tool_name`; `args` from the
+     * row, else its call's `arguments` when they are the text of a JSON object. The calls are remembered by id as their
+     * rows come, before the rows that answer them, and dropped with the decode; nothing of a row is kept twice. The
+     * older wire's display rows carry all three and are left as they are.
      */
     fun decodeSessionResume(response: GatewayFrame.Response): ResumeAnswer {
         response.frame.error?.let { throw RpcException(it.code, it.message, it.data) }
@@ -317,7 +325,11 @@ object Gateway {
             ?: return ResumeAnswer(lenient(SessionResumeResult.serializer(), result), ResumeIds(pendingOf(result), null))
         val rows = ArrayList<TranscriptMessage>(messages.size)
         val rowIds = ArrayList<List<String>>(messages.size)
+        // BL-22: the calls the assistant rows before made, by id, for the tool rows that answer them
+        val calls = HashMap<String, StatedCall>()
         for (element in messages) {
+            val stated = element as? JsonObject
+            if (stated != null) rememberCalls(stated, calls)
             val row = runCatching { GatewayJson.decodeFromJsonElement(TranscriptMessage.serializer(), element) }
                 .recoverCatching { failure ->
                     val stripped = (element as? JsonObject)
@@ -328,7 +340,7 @@ object Gateway {
                 }
                 .getOrNull() // undecodable even stripped: the row is dropped, never the reply
             if (row != null) {
-                rows.add(row)
+                rows.add(if (row.role == "tool" && stated != null) withItsCall(row, stated, calls) else row)
                 // BL-11: whose message the row is, when it is a user's and Hermes says so
                 rowIds += if (row.role == "user") (element as? JsonObject)?.let(::submissionIdsOf).orEmpty() else emptyList()
             }
@@ -337,6 +349,31 @@ object Gateway {
         val decoded = lenient(SessionResumeResult.serializer(), envelope).copy(messages = rows)
         return ResumeAnswer(decoded, ResumeIds(pendingOf(result), rowIds))
     }
+
+    /** BL-22: a call an assistant row makes, as the raw wire states it. [args] is its `arguments` read once, when they are the text of a JSON object; else none. */
+    private class StatedCall(val name: String?, val arguments: String?) {
+        val args: JsonObject? = arguments?.trim()?.takeIf { it.startsWith("{") }?.let { runCatching { GatewayJson.parseToJsonElement(it) }.getOrNull() as? JsonObject }
+    }
+
+    /** BL-22: the calls of an assistant row's `tool_calls`, by id, for the tool rows that answer them. A row the decode drops still made them. */
+    private fun rememberCalls(row: JsonObject, calls: MutableMap<String, StatedCall>) {
+        val toolCalls = row["tool_calls"] as? JsonArray ?: return
+        for (call in toolCalls) {
+            val id = (call as? JsonObject)?.word("id") ?: continue
+            val function = call["function"] as? JsonObject
+            calls[id] = StatedCall(function?.word("name"), function?.word("arguments"))
+        }
+    }
+
+    /** BL-22: a tool row with its call found: the row's own name and arguments where it has them (the older wire's display rows), else its call's, else its `tool_name`. */
+    private fun withItsCall(row: TranscriptMessage, raw: JsonObject, calls: Map<String, StatedCall>): TranscriptMessage {
+        val call = raw.word("tool_call_id")?.let(calls::get)
+        val name = row.name?.takeIf { it.isNotBlank() } ?: call?.name ?: raw.word("tool_name")
+        val args = row.args ?: call?.args
+        return if (name == row.name && args === row.args) row else row.copy(name = name, args = args)
+    }
+
+    private fun JsonObject.word(key: String): String? = (this[key] as? JsonPrimitive)?.takeIf { it.isString }?.content?.takeIf { it.isNotBlank() }
 
     /** BL-11: the `pending` of a resume's answer, each admission as it came; null when the answer lists none. */
     private fun pendingOf(result: JsonObject): List<PendingAdmission>? {

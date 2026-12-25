@@ -80,8 +80,9 @@ enum class KargaMessageAction { Copy, Retry, BranchFromHere, SelectText }
 data class KargaSheetRow(val icon: Int, val label: String, val detail: String? = null, val danger: Boolean = false, val onClick: () -> Unit)
 
 /**
- * Tool detail sheet (Figma `Tool detail sheet`, 37:880), opened from a completed tool row. The input and output
- * are code blocks, each with its own copy. The sheet hugs short content. Long content scrolls inside its own
+ * Tool detail sheet (Figma `Tool detail sheet`, 37:880), opened from a tool row that is done or stopped. The input
+ * and output are code blocks, each with its own copy; a call a stored chat keeps no output of has a line in its
+ * place (BL-22). The sheet hugs short content. Long content scrolls inside its own
  * block: the block is capped at the smaller of [KargaAgentLimits.TOOL_BODY_MAX] and the height left below the
  * status bar, so the header (close) and the navigation space stay on screen.
  *
@@ -107,9 +108,16 @@ internal fun KargaToolDetailSheet(detail: ToolDetail, onCopy: (String) -> Boolea
             ) {
                 BasicText(KargaAgentCopy.INPUT, style = KargaTokenType.captionStrong.copy(color = KargaTokenColors.textSecondary))
                 KargaCodeBlock(label = detail.inputLanguage, text = detail.input, onCopy = onCopy)
-                detail.output?.let { output ->
-                    BasicText(KargaAgentCopy.OUTPUT, style = KargaTokenType.captionStrong.copy(color = KargaTokenColors.textSecondary))
-                    KargaCodeBlock(label = KargaAgentCopy.OUTPUT.lowercase(), text = output, onCopy = onCopy)
+                when {
+                    // BL-22: a stored row that keeps no output (the older wire sends it for four tools alone); the sheet says so
+                    detail.output == null && detail.storedWithoutOutput -> BasicText(
+                        KargaToolCopy.OUTPUT_NOT_SHOWN,
+                        style = KargaTokenType.caption.copy(color = KargaTokenColors.textSecondary),
+                    )
+                    detail.output != null -> {
+                        BasicText(KargaAgentCopy.OUTPUT, style = KargaTokenType.captionStrong.copy(color = KargaTokenColors.textSecondary))
+                        KargaCodeBlock(label = KargaAgentCopy.OUTPUT.lowercase(), text = detail.output, onCopy = onCopy)
+                    }
                 }
             }
         }

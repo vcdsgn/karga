@@ -12,7 +12,7 @@ Karga is intended to be open source and independently installable. Users keep co
 
 - **Released:** 0.1.16 (versionCode 18), a beta. The source is public (K69); the Android app is not on Google Play yet. What each release changed is in [CHANGELOG.md](../CHANGELOG.md).
 - **karga-core and the `karga` TUI (Rust):** setup, pairing, devices, the bridge to Hermes (its 1.0 wire and the one before), several bots (K80), notification modes, dictation. In daily use on V's machine.
-- **Android client:** Flows 00 to 44 are drawn; most are built. Built as screens but not connected to the running app: tool detail (F10.03), background work (Flow 15). The backlog lists them (§6).
+- **Android client:** Flows 00 to 44 are drawn; most are built. Built as screens but not connected to the running app: background work (Flow 15). The backlog lists them (§6).
 - **Speech:** through karga-core (K50), local or the user's own API (K51).
 - **Mac client:** chats, approves and answers one question; no bots and no notifications yet. Desktop and iOS clients are not started.
 - **Not ready for production.** The open work, in order and with its evidence, is the backlog in §6.
@@ -157,7 +157,7 @@ Written 2026-12-22 from a read of the whole repository at `a2ff4516`, the open i
 | Server push | `C/observer.rs` | BL-05 |
 | Chat core | `A/ui/karga/chat/GatewayChatPort.kt`, `A/ui/chat/TypedChat.kt` | BL-61, BL-63, BL-54, BL-57, BL-56, BL-40, BL-31, BL-32 |
 | Notices | `A/notify/`, `A/ClientRuntime.kt`, `A/MainActivity.kt` | BL-14, BL-15, BL-62, BL-35, BL-33 |
-| Screens | `A/ui/chat/KargaChatScreen.kt`, `KargaChatStage.kt`, `KargaChatsHost.kt` | BL-22 to BL-27, then BL-36, BL-37, BL-46 |
+| Screens | `A/ui/chat/KargaChatScreen.kt`, `KargaChatStage.kt`, `KargaChatsHost.kt` | BL-23 to BL-27, then BL-36, BL-37, BL-46 |
 | Mac | `karga-client-macos/` | BL-50, BL-51, BL-52 |
 | Any | tools, CI, single files | BL-17, BL-30, BL-34, BL-38, BL-39, BL-42 to BL-45, BL-47, BL-53, BL-55, BL-60 |
 
@@ -253,17 +253,6 @@ A return to a reply that ended meanwhile, also with a background job that ends a
 
 ### Stage 2: every control does what it says
 
-#### BL-22 A tool row opens its detail
-Lane: screens · Size S · Priority 2 · F10.03 · *Read*
-
-**Why.** `KargaChatScreen` takes `toolDetail`, `onToolOpen`, `onToolDetailClose` and `onCopyToolText`. `KargaChatStage` passes none of them, so a finished tool row looks tappable and opens nothing.
-
-**Change.** Hold the open detail in the stage and wire the four. Show the tools of a stored chat with their output where the transcript has it. Put a bound on the size of the text shown.
-
-**Tests.** A tap opens the sheet, Copy copies the block shown, and Back closes the sheet alone.
-
-**Done.** On a device, a terminal command's output is read and copied.
-
 #### BL-23 The dictation sheets' buttons work
 Lane: screens · Size S · Priority 2 · F08.02, F08.05, F09.03 · *Read*
 
@@ -316,9 +305,9 @@ Lane: screens · Size M · Priority 3 · F17.03 · *Read*
 **Done.** A chat outside the first pages is found on a device.
 
 #### BL-27 A control that is not wired fails the build
-Lane: screens, after BL-22 to BL-25 · Size S · Priority 2 · New
+Lane: screens, after BL-23 to BL-25 · Size S · Priority 2 · New
 
-**Why.** BL-14, sharing into Karga, the actions under a reply and BL-22 to BL-24 are one fault made seven times: a screen built and tested alone, with a do-nothing default for each callback, and never connected. 4,220 tests did not see it, because they test the screen and not the route.
+**Why.** BL-14, sharing into Karga, the actions under a reply, the tool detail and BL-23 to BL-24 are one fault made seven times: a screen built and tested alone, with a do-nothing default for each callback, and never connected. 4,220 tests did not see it, because they test the screen and not the route.
 
 **Change**
 1. Take the do-nothing defaults off the callbacks of `KargaChatScreen`, `KargaChatRoute` and the hosts; previews and tests pass their own.
@@ -351,7 +340,7 @@ Slow frames: 93–95 % while a reply streams (a tenth of them over 61–65 ms), 
 #### BL-31 A long chat opens at its end
 Lane: chat core · Size L · Priority 2 · Needs BL-09, BL-10, BL-30 · *Read*
 
-**Why.** Opening a chat downloads and parses all of it. Hermes 1.0 pages a stored chat without attaching: `session.transcript {order: "latest", limit, cursor}`, announced as `session-transcript-v1`.
+**Why.** Opening a chat downloads and parses all of it. Hermes 1.0 pages a stored chat without attaching: `session.transcript {order: "latest", limit, cursor}`, announced as `session-transcript-v1`. The whole decoded answer, tool results included, is also kept for as long as the chat is open (`transcriptRead` in `GatewayChatPort`), beside the turns made of it.
 
 **Change.** Attach with `omit_messages`, read the newest page, and load older pages as the reader nears the top, keeping the place. Turns that span a page edge are joined by row id. An older gateway keeps the whole read. Every place that compares the screen's rows with the server's (`resync`, `holdsAfter`) works on the loaded window.
 

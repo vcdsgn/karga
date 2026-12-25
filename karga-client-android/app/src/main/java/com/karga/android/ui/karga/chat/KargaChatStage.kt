@@ -45,6 +45,7 @@ import com.karga.android.ui.chat.KargaChatScreen
 import com.karga.android.ui.chat.ModelChoices
 import com.karga.android.ui.chat.ModelSwitch
 import com.karga.android.ui.chat.SettingResult
+import com.karga.android.ui.chat.ToolDetail
 import com.karga.android.ui.chat.TypedChatController
 import com.karga.android.ui.chat.TypedChatState
 import com.karga.android.ui.chat.TypedChatTurn
@@ -183,6 +184,8 @@ internal fun KargaChatStage(
     var review by remember { mutableStateOf(false) }
     // BL-21: the message sheet is open for the reply its More stands under, and every action on it closes the sheet
     var messageSheetFor by remember { mutableStateOf<TypedChatTurn?>(null) }
+    // BL-22: the tool detail sheet (F10.03) is open for the call whose row was tapped, finished or stopped
+    var toolDetail by remember { mutableStateOf<ToolDetail?>(null) }
     // BL-21: Select text, a page over the chat for one reply; [pageText] is what it shows as it leaves
     var selectTextFor by remember { mutableStateOf<String?>(null) }
     var pageText by remember { mutableStateOf("") }
@@ -209,6 +212,7 @@ internal fun KargaChatStage(
         if (sheetsClose > 0) {
             review = false
             messageSheetFor = null
+            toolDetail = null
             selectTextFor = null
             contextSheet = false
             modelSheet = false
@@ -508,6 +512,15 @@ internal fun KargaChatStage(
         messageSheetFor = messageSheetFor,
         onMessageMore = { messageSheetFor = it },
         onMessageSheetClose = { messageSheetFor = null },
+        // BL-22 (F10.03): the detail of the row tapped; Back, the scrim and a tapped notice close it alone. A copy puts
+        // the block as shown on the clipboard and says so to accessibility alone: the sheet stays, no toast
+        toolDetail = toolDetail,
+        onToolOpen = { toolDetail = it.detail },
+        onToolDetailClose = { toolDetail = null },
+        onCopyToolText = { text ->
+            clipboard.setText(AnnotatedString(text))
+            true
+        },
         offersBranch = { turn -> demo != null || (turn.replyRow != null && karga.chat.branchesAtRows()) },
         onCopyText = { text ->
             clipboard.setText(AnnotatedString(text))
