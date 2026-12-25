@@ -865,6 +865,42 @@ def message_actions(phone, args):
 
 
 @check
+def tool_detail(phone, args):
+    """A finished tool row opens what the command was and what it gave, and Copy takes it; reopened, the row is there (BL-22)."""
+    on_test_bot(phone, args)
+    phone.shell("logcat -c")
+    send(phone, "Run this command in the terminal once: echo OUT-$((40+2)); echo LAST-LINE. Then reply with DONE-42 and nothing else")
+    end = time.time() + 120
+    while time.time() < end and not phone.find("DONE-42"):
+        if hit := phone.find("Run"):  # the server may ask first
+            phone.tap(hit)
+        time.sleep(1)
+    settled(phone, "^DONE-42$", 30)
+    phone.tap(re.compile(r"^echo OUT"))
+    phone.wait(re.compile("^OUT-42\nLAST-LINE"), 10)
+    phone.shot("detail")
+    phone.tap("Copy output")
+    phone.wait("Input")  # the sheet stays
+    phone.shell("input keyevent KEYCODE_BACK")
+    phone.wait_gone("Input")
+    phone.tap(phone.field())
+    phone.shell("input keyevent 279")  # paste
+    time.sleep(1)
+    if not (pasted := phone.field()[1].get("text", "")).startswith("OUT-42"):
+        raise Failed(f"Copy output gave {pasted!r}")
+    phone.shell("input keyevent KEYCODE_MOVE_END; input keyevent " + "KEYCODE_DEL " * 24)
+    phone.shell("input keyevent KEYCODE_BACK")
+    phone.stop()
+    phone.start()
+    phone.wait("DONE-42", 60)
+    phone.tap(re.compile(r"^echo OUT"))
+    phone.wait(re.compile("^OUT-42\nLAST-LINE"), 10)  # the transcript has the whole call
+    phone.shot("reopened")
+    phone.shell("input keyevent KEYCODE_BACK")
+    phone.wait_gone("Input")
+
+
+@check
 def screen(phone, args):
     """What is on screen now, as text and a screencap. Taps nothing."""
     phone.shot("screen")
