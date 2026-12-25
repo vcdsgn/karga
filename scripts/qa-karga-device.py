@@ -89,6 +89,7 @@ class Phone:
         out, until = b"", time.time() + 60
         while not out.endswith(f"\n{end}\n".encode()):
             if not select.select([pipe_out], [], [], max(0.0, until - time.time()))[0]:
+                self.session.kill()  # what it still says belongs to no later command
                 raise Failed(f"the phone did not answer {command.split()[0]!r} within a minute")
             piece = os.read(pipe_out.fileno(), 65536)
             if not piece:
@@ -104,7 +105,11 @@ class Phone:
             raise Failed(f"{PACKAGE} is not installed: build with -Pkarga.sideBySide=true")
         self.shell("input keyevent KEYCODE_WAKEUP")
         time.sleep(0.5)
-        if re.search(r"isStatusBarKeyguard=true|mShowingLockscreen=true", self.shell("dumpsys window")):
+        locked = r"isStatusBarKeyguard=true|mShowingLockscreen=true"
+        if re.search(locked, self.shell("dumpsys window")):
+            self.shell("wm dismiss-keyguard")  # a plain swipe screen goes; one with a PIN stays
+            time.sleep(1.5)
+        if re.search(locked, self.shell("dumpsys window")):
             raise Failed("BLOCKED: the lock screen is up")
 
     def start(self):

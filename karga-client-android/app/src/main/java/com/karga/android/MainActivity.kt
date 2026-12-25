@@ -300,6 +300,8 @@ private fun AppGate(runtime: ClientRuntime, onAllowNotifications: () -> Unit) {
                 onCheckDictation = runtime::recheckDictation,
                 media = runtime.mediaDelivery,
                 mediaScope = runtime.backgroundScope,
+                // BL-30: the chat's speed, in VxPaint lines; the demo's route above gets none
+                paint = runtime.paint,
                 dictationPort = remember(runtime) {
                     object : com.karga.android.ui.karga.chat.KargaDictationPort {
                         override val settings = runtime.configStore.stt

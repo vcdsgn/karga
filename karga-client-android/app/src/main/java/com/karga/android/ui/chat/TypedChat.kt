@@ -1955,6 +1955,17 @@ internal open class TypedChatController(
      */
     var refiner: (suspend (String) -> String?)? = null
 
+    /**
+     * BL-30: told as each of the ways a stored chat comes up (F17) — a launch's restore, a chat tapped in the drawer,
+     * a bot's chat — starts, answers or is outrun, after the state is written, so that the time to its first frame is
+     * measured ([PaintTiming]). Null, as in the demo and the tests, is told nothing.
+     */
+    var opensTold: ((ChatOpening) -> Unit)? = null
+
+    private fun tell(opening: ChatOpening) {
+        opensTold?.invoke(opening)
+    }
+
     /** Runs clean-up on the dictated part, and again from "Not refined · Retry" (F09.01, F09.05). */
     fun refine() {
         val run = refiner ?: return
@@ -2267,6 +2278,7 @@ internal open class TypedChatController(
         // a chat that already has turns is left as it is: its rows are read, which settles the chat on the port, and not shown
         val had = mutableState.value.turns.isNotEmpty()
         mutableState.write { if (it.turns.isEmpty()) it.copy(loadingChat = true, openFailed = false) else it }
+        tell(ChatOpening.Started(PaintTiming.Kind.RESTORE))
         open(mine, retry = null, read = { port.history() }, opened = { turns -> if (!had && turns.isNotEmpty()) shown.write { it + 1 } }) { result, live ->
             when {
                 result is ChatOpen.Opened && had -> live.copy(loadingChat = false, openFailed = false)
@@ -2309,6 +2321,7 @@ internal open class TypedChatController(
         // chat on screen from now on (its id marks it in the drawer). The draft stays and can be edited: what is typed
         // and staged from here on is the chat's when it opens
         mutableState.write { TypedChatState(draft = before.draft, draftSource = before.draftSource, loadingChat = true, openId = id) }
+        tell(ChatOpening.Started(PaintTiming.Kind.OPEN))
         // BL-11: the message that waited for the connection is not put back as it was: its send was given up with the
         // open, so the outbox brings it back, and sends it again under its id, with the chat's waiting ones behind it
         val unsent = current.unsent
@@ -2361,10 +2374,13 @@ internal open class TypedChatController(
             opens++
             leaveForNewChat()
             mutableState.write { TypedChatState(draft = draft) }
+            tell(ChatOpening.Started(PaintTiming.Kind.BOT))
+            tell(ChatOpening.Answered(0))
             return
         }
         val mine = ++opens
         mutableState.write { TypedChatState(draft = draft, loadingChat = true, openId = id) }
+        tell(ChatOpening.Started(PaintTiming.Kind.BOT))
         open(
             mine,
             retry = id,
@@ -2419,6 +2435,7 @@ internal open class TypedChatController(
             if (result is ChatOpen.Opened) {
                 failedOpen = null
                 mutableState.write { show(result, it) }
+                tell(ChatOpening.Answered(result.turns.size))
                 opened(result.turns)
                 // BL-11: what the outbox holds for the chat comes back first, oldest first; then what was sent while the
                 // chat loaded goes, as its next turn
@@ -2429,6 +2446,7 @@ internal open class TypedChatController(
                     // BL-11: a chat without a record is a new one: what was sent while it loaded is its, and goes; what was
                     // typed into it before is its too
                     mutableState.write { live -> show(result, live) }
+                    tell(ChatOpening.Answered(0))
                     scope.launch { bringBack(emptyList()); release() }
                     return@launch
                 }
@@ -2436,6 +2454,7 @@ internal open class TypedChatController(
                 // out for it on its own: its entries leave
                 if (held) mutableState.value.waiting.forEach { withdraw(it.id) }
                 mutableState.write { live -> show(result, if (held) live.unsent() else live) }
+                tell(ChatOpening.Answered(null))
                 failed()
             }
         }
@@ -2766,5 +2785,6 @@ internal open class TypedChatController(
         opening?.cancel()
         leaveForNewChat()
         mutableState.write { TypedChatState() }
+        tell(ChatOpening.Left)
     }
 }

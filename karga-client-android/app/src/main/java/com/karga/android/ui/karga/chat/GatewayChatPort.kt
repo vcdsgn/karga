@@ -171,6 +171,12 @@ internal class GatewayChatPort(
      */
     returns: Flow<Unit>? = null,
     /**
+     * BL-30: whether the chat on screen is now as the server has it, as the port comes to say it on a return
+     * ([settleOnReturn]) or on a re-attach ([reattach]): true when it is, or needs nothing; false when it could not be
+     * settled. What the screen's speed is measured from ([com.karga.android.ui.chat.PaintTiming.settled]).
+     */
+    private val settled: (Boolean) -> Unit = {},
+    /**
      * BL-06: where a large answer is read and mapped (a resume's rows, the drawer's pages, the model menu), never on
      * the chat's thread. What is decided from an answer is decided back on the caller's thread, and nothing of the
      * router is touched on [compute]. Empty by default, so a test keeps its own scheduler.
@@ -247,8 +253,8 @@ internal class GatewayChatPort(
         // here read the transcript a second time on a cold start
         if (openingChat == wanted || awaitingOpen == wanted) return
         // as a return settles it: nothing of the chat before is re-attached while the screen is a new one's ([leaveChat])
-        val own = sessions.own()?.takeUnless { leftForNew.value } ?: return
-        val stored = own.storedSessionId ?: return
+        val own = sessions.own()?.takeUnless { leftForNew.value } ?: run { settled(true); return }
+        val stored = own.storedSessionId ?: run { settled(true); return }
         val client = clients.value ?: return
         // asked now: a return to the app right after this asks nothing more for [REATTACH_ONCE_MS]
         lastReattach = android.os.SystemClock.elapsedRealtime()
@@ -322,11 +328,13 @@ internal class GatewayChatPort(
                     events?.forEach { dispatch(scope, client, it, listening = true) }
                 }
                 android.util.Log.i(TAG, "reconnect: chat re-attached running=$running messages=${resumed.result.messages.size}")
+                settled(true)
             }
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (failure: Exception) {
             android.util.Log.w(TAG, "reconnect: re-attach failed: ${failure.javaClass.simpleName}")
+            settled(false)
         }
     }
 
@@ -348,14 +356,15 @@ internal class GatewayChatPort(
         // an open under way, or one awaited, brings the chat's rows and attaches the chat itself: nothing to settle (BL-10 r2)
         if (openingChat == wanted || awaitingOpen == wanted) return
         val now = android.os.SystemClock.elapsedRealtime()
-        if (now - lastReattach < REATTACH_ONCE_MS) return
+        // asked already: the re-attach that just ran settled the chat, or is settling it
+        if (now - lastReattach < REATTACH_ONCE_MS) return settled(true)
         lastReattach = now
         try {
             // under [settling] for both asks, as an open or a re-attach is: the chat is the current one throughout, and
             // a chat opened meanwhile is settled in its turn, with nothing of this one landing on its record
             settling.withLock {
-                val own = sessions.own()?.takeUnless { leftForNew.value } ?: return
-                val stored = own.storedSessionId ?: return
+                val own = sessions.own()?.takeUnless { leftForNew.value } ?: run { settled(true); return }
+                val stored = own.storedSessionId ?: run { settled(true); return }
                 val askedAt = System.nanoTime()
                 val routerRuns = runningTurnId != null || ownRunning
                 val first = client.sessionResume(SessionResumeParams(sessionId = stored, source = "karga", deferHistory = true, omitMessages = true))
@@ -367,6 +376,7 @@ internal class GatewayChatPort(
                 // them (BL-08: an open still waiting, or one that was refused) the transcript is read for what it holds
                 if (!routerRuns && !serverRuns && rowsDelivered) {
                     android.util.Log.i(TAG, "return: chat asked, nothing runs")
+                    settled(true)
                     return
                 }
                 // the reply on screen is the one the server streams: it is left to its stream. A turn of another device whose
@@ -385,6 +395,7 @@ internal class GatewayChatPort(
                 if (sameTurn && rowsDelivered) {
                     resyncWith(first.result, first.ids.takeIf { it.listed }, null, askedAt)
                     android.util.Log.i(TAG, "return: chat asked, the reply on screen runs on")
+                    settled(true)
                     return
                 }
                 // the screen shows a turn the server is not running, or the server runs one the screen never saw start: the
@@ -411,11 +422,13 @@ internal class GatewayChatPort(
                     events?.forEach { dispatch(scope, client, it, listening = true) }
                     android.util.Log.i(TAG, "return: chat settled running=${resumed.result.running == true} messages=${resumed.result.messages.size}")
                 }
+                settled(true)
             }
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (failure: Exception) {
             android.util.Log.w(TAG, "return: chat not settled: ${failure.javaClass.simpleName}")
+            settled(false)
         }
     }
 

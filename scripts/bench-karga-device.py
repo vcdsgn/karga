@@ -87,6 +87,9 @@ def open_from_drawer(phone, title):
 def measure(phone, rig, rows, args):
     """One column of the table: the chat of [rows] rows."""
     title, small = f"Chat of {rows}", "Small chat"
+    phone.start()
+    if phone.find("Search chats"):
+        phone.shell("input keyevent KEYCODE_BACK")  # a run cut short left the drawer open
     out = {}
     openings = []
     for _ in range(args.times):
@@ -112,18 +115,24 @@ def measure(phone, rig, rows, args):
     out["cold start to the composer, ms"] = median(composers)
     out["cold start to the transcript, ms"] = median(transcripts)
 
-    before = bytes_down(rig)
-    phone.home()
-    time.sleep(20 if args.quick else 300)
-    phone.clear_log()
-    phone.start()
-    out[f"return after {'20 s' if args.quick else '5 min'}, ms"] = painted(phone, "return", 40)
-    out["bytes of that return"] = settled_bytes(rig, before)
+    returns = []
+    for _ in range(args.returns):
+        before = bytes_down(rig)
+        phone.home()
+        time.sleep(20 if args.quick else 300)
+        phone.clear_log()
+        phone.start()
+        returns.append(painted(phone, "return", 40))
+        out["bytes of that return"] = settled_bytes(rig, before)
+    out[f"return after {'20 s' if args.quick else '5 min'}, ms"] = median(returns)
     return out
 
 
 def smoothness(phone, rig):
     """The rows that are the same whatever the chat: a long reply that streams, and the drawer's list."""
+    phone.start()
+    if phone.find("Search chats"):
+        phone.shell("input keyevent KEYCODE_BACK")
     phone.tap("New chat")
     phone.wait("Ask anything")
     device.send(phone, "story 80 END-42")
@@ -140,6 +149,18 @@ def smoothness(phone, rig):
     drawer = frames(phone, scroll)
     phone.shell("input keyevent KEYCODE_BACK")
     return {"while a reply streams": reply, "while the drawer scrolls": drawer}
+
+
+def again(taken):
+    """[taken], and once more when the phone did not answer: a slow link stalls now and then in an hour."""
+    for left in (2, 1, 0):
+        try:
+            return taken()
+        except Failed as why:
+            if not left:
+                raise
+            print(f"taken again: {why}", file=sys.stderr, flush=True)
+            time.sleep(20)
 
 
 def table(columns, smooth):
@@ -159,6 +180,7 @@ def main():
     arguments(parser)
     parser.add_argument("--quick", action="store_true", help="one table, and a return after 20 s instead of 5 minutes")
     parser.add_argument("--times", type=int, default=5, help="how often each time is taken; the table shows the middle one")
+    parser.add_argument("--returns", type=int, default=1, help="how often the return is taken: 5 minutes each, for each of the three chats and both tables")
     args = parser.parse_args()
     phone, rig = device.Phone("bench"), None
     try:
@@ -177,8 +199,8 @@ def main():
         build = " ".join(re.findall(r"versionName=\S+|DEBUGGABLE", phone.shell(f"dumpsys package {device.PACKAGE}"))[:2])
         said = [f"{model}, Android {android}, {build}, {time.strftime('%Y-%m-%d')}"]
         for _ in range(1 if args.quick else 2):
-            columns = {rows: measure(phone, rig, rows, args) for rows in SIZES}
-            said.append(table(columns, smoothness(phone, rig)))
+            columns = {rows: again(lambda rows=rows: measure(phone, rig, rows, args)) for rows in SIZES}
+            said.append(table(columns, again(lambda: smoothness(phone, rig))))
             print("\n\n".join(said[-2:] if len(said) == 2 else said[-1:]), "\n", flush=True)
         phone.note("table.txt", "\n\n".join(said))
     except Failed as why:

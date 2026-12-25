@@ -453,6 +453,8 @@ class ClientRuntime(
                 onDefaultBot = { bots.activeName().let { it == null || it == bots.roster.value?.defaultName } },
                 // karga #29: back in the app, the open chat is asked what the server holds now, socket up or not
                 returns = foregroundReturns,
+                // BL-30: when the port has settled the chat on screen, for the screen's `return` line
+                settled = paint::settled,
                 // BL-11: a message is sent once: what waits or went without an answer is kept here and sent again under its id
                 outbox = messageOutbox,
                 server = { activeConfig?.host.orEmpty() },
@@ -467,7 +469,7 @@ class ClientRuntime(
                     }
                 }
             },
-        )
+        ).also { live -> live.chat.opensTold = paint::told }
     }
 
     /** The chat on screen's stored id, as the port last said: the bots' view follows it. */
@@ -750,6 +752,8 @@ class ClientRuntime(
             when {
                 status is com.karga.android.net.TransportStatus.Online -> {
                     logConnect("online")
+                    // BL-30: a chat already on screen is painted at once; one still coming marks the line when it is drawn
+                    if (paint.onScreen()) markPaint("paint")
                     com.karga.android.net.FallbackHalt.mark(appContext, halted = false)
                 }
                 status is com.karga.android.net.TransportStatus.Connecting -> {
@@ -955,7 +959,10 @@ class ClientRuntime(
      * a live turn, a wake's fetch window, a grace — start the foreground service and arm the teardown
      * countdowns. Returns whether the app holds.
      */
-    fun onBackgrounded(): Boolean = hold.onBackgrounded()
+    fun onBackgrounded(): Boolean {
+        paint.backgrounded()
+        return hold.onBackgrounded()
+    }
 
     /** R4c §5b: a wake may never end notification-less — the generic content-free notice stands in when no event
      *  produced one. The push-log entry names the trigger and how the digest ended. */
@@ -1218,8 +1225,24 @@ class ClientRuntime(
     /** When the app last came to the foreground — X1-D's stand-in for the tap. */
     @Volatile private var lastForegroundAtMs = 0L
 
+    /**
+     * BL-30: the chat screen's speed, in `VxPaint` lines under [com.karga.android.ui.chat.PaintTiming.TAG]. The one
+     * instance of the process: the controller tells it of each chat coming up ([com.karga.android.ui.chat.ChatOpening]),
+     * the port of each settling, the activity of the foreground, and the chat route answers its frames. Its frames are
+     * also the connect line's [markPaint].
+     */
+    val paint = com.karga.android.ui.chat.PaintTiming(
+        now = android.os.SystemClock::uptimeMillis,
+        processStart = android.os.Process.getStartUptimeMillis(),
+        line = { android.util.Log.i(com.karga.android.ui.chat.PaintTiming.TAG, it) },
+        painted = { markPaint("paint") },
+    )
+
     init {
-        foregroundTracker.onForegroundGained { lastForegroundAtMs = android.os.SystemClock.uptimeMillis() }
+        foregroundTracker.onForegroundGained {
+            lastForegroundAtMs = android.os.SystemClock.uptimeMillis()
+            paint.returned()
+        }
     }
 
     /**
@@ -1236,10 +1259,12 @@ class ClientRuntime(
     }
 
     /**
-     * The VM's paint hook (X1-D): `paint-cache` is the saved copy on screen — the
-     * first thing V reads; `paint-seed` is the server's transcript landing.
+     * The paint hook (X1-D), as BL-30 wires it: `paint` is the moment a chat — its transcript or its greeting — is on
+     * screen while a connect could still paint. Nothing is marked while none awaits: a mark outside a connect would
+     * re-base the next one's line.
      */
     fun markPaint(phase: String) {
+        if (!connectAwaitingPaint) return
         connectTiming.mark(phase)
         connectPainted = true
         connectAwaitingPaint = false

@@ -3,6 +3,7 @@ package com.karga.android.ui.karga.chat
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -11,11 +12,13 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import com.karga.android.net.DeliveryMode
 import com.karga.android.net.NotificationsHttp
 import com.karga.android.net.ServerNotifications
 import com.karga.android.ui.chat.ConnectionNote
+import com.karga.android.ui.chat.PaintTiming
 import com.karga.android.ui.karga.demo.DemoChat
 import com.karga.android.ui.karga.demo.KargaDemoCopy
 import com.karga.android.ui.karga.demo.KargaDemoSheet
@@ -90,6 +93,11 @@ internal fun KargaChatRoute(
     noticeOpen: kotlinx.coroutines.flow.StateFlow<com.karga.android.notify.NoticeOpen?>? = null,
     /** BL-14: the request was taken, or dropped: nothing opens again from it, whatever composes next. */
     onNoticeOpened: (com.karga.android.notify.NoticeOpen) -> Unit = {},
+    /**
+     * BL-30: the chat screen's speed, told of its frames here ([KargaPaintFrame]); the lines are read by
+     * `scripts/bench-karga-device.py`. Null for the demo, the previews and the tests, which write none.
+     */
+    paint: PaintTiming? = null,
 ) {
     val state by karga.chat.state.collectAsState()
     val ui by karga.host.ui.collectAsState()
@@ -175,6 +183,7 @@ internal fun KargaChatRoute(
         }
     }
     Box(Modifier.fillMaxSize()) {
+        KargaPaintFrame(if (demo == null) paint else null, state.turns.size, state.loadingChat)
         KargaChatStage(
             karga = karga,
             state = state,
@@ -284,5 +293,25 @@ internal fun KargaChatRoute(
                 onDismiss = demo::dismissSheet,
             )
         }
+    }
+}
+
+/**
+ * BL-30: the chat screen's frames to [PaintTiming]. The screen's first frame is the composer's
+ * ([PaintTiming.frame] ends it there), and one is answered after each frame the timing asked for ([PaintTiming.wanted]
+ * moves when a measure's content is on screen). The time is taken after the frame that holds the content —
+ * `withFrameNanos` resumes on the next one — never at composition. Nothing asks for a frame while nothing waits, so
+ * nothing stays behind. Null composes nothing: the demo, the previews and the tests write no lines.
+ */
+@Composable
+private fun KargaPaintFrame(paint: PaintTiming?, turns: Int, loading: Boolean) {
+    if (paint == null) return
+    val wanted by paint.wanted.collectAsState()
+    DisposableEffect(paint) {
+        val here = paint.screenHere()
+        onDispose { paint.screenGone(here) }
+    }
+    LaunchedEffect(paint, wanted) {
+        withFrameNanos { paint.frame(wanted, turns, loading) }
     }
 }

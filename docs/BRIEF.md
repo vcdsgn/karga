@@ -348,17 +348,23 @@ Lane: screens, after BL-20 to BL-25 · Size S · Priority 2 · New
 ### Stage 3: fast on a long chat and a slow link
 
 #### BL-30 Speed is measured before it is changed
-Lane: any, first of this stage · Size M · Priority 1
+Lane: any, first of this stage · Size S · Priority 1 · Needs V10
 
-**Why.** `VxConnect` was built to log when the chat is painted, but nothing calls `ClientRuntime.markPaint` any more, so every connect logs `unpainted=true`. There is no number to hold a change against.
+`scripts/bench-karga-device.py` measures a phone against the fake Hermes; the times are the app's `VxPaint` lines (DESIGN.md §6). The first numbers, 0.1.16 with those lines, minified, on an Android 10 phone, lowest and highest of three tables (each time the middle of five, the return taken once):
 
-`scripts/bench-karga-device.py` measures one phone against the fake Hermes with chats of 50, 500 and 5,000 rows and prints the table twice. Its bytes and its slow frames work; its times are read from lines the app does not write yet.
+| | 50 rows | 500 rows | 5,000 rows |
+| --- | --- | --- | --- |
+| Open a chat, ms | 828–910 | 943–1,487 | 1,358–1,373 |
+| Cold start to the composer, ms | 1,994–2,013 | 1,977–2,012 | 1,971–2,049 |
+| Cold start to the transcript, ms | 2,943–3,088 | 3,140–3,323 | 3,986–4,139 |
+| Return after 5 minutes, ms | 2,751–3,660 | 3,232–3,747 | 3,524–5,320 |
+| Bytes of that return | 17 KB | 130 KB | 1.27 MB |
 
-**Change**
-1. Call `markPaint` where the transcript is drawn: at launch, on opening a chat, on switching bots. The app writes one content-free line per event under the tag `VxPaint`: `composer <ms>` and `launch <ms> turns=<n>` once per process, `open`, `bot` and `return` with the same two numbers.
-2. Put the first numbers, the device and the build into this item. The budgets are set from them, and later items quote before and after. They are taken on the minified build under the side-by-side name (`scripts/throwaway-release.sh --side-by-side <apk>`, K62): a debug build is far slower than what users get.
+Slow frames: 93–95 % while a reply streams (a tenth of them over 61–65 ms), 3–5 % while the drawer scrolls. What stands out: a return after the connection was parked reads the whole chat again (BL-31, BL-32), and hardly a frame is on time while a reply streams (BL-36, BL-37).
 
-**Done.** One command prints the table twice with numbers that agree.
+**Left.** The budgets, set from these numbers (V10); later items quote before and after against them. The return needs `--returns 3` before a change to it is judged: one alone varies by a third.
+
+**Done.** The budgets stand here.
 
 #### BL-31 A long chat opens at its end
 Lane: chat core · Size L · Priority 2 · Needs BL-09, BL-10, BL-30 · *Read*
@@ -471,11 +477,11 @@ Lane: chat core, after stage 1 · Size L · Priority 2 · New · *Read*
 **Done.** No file over 800 lines in the chat's core. The router's tests need no fake socket.
 
 #### BL-42 The scenarios that broke are run before each release
-Lane: any · Size S · Priority 1 · Needs a push, for the workflow
+Lane: any · Size S · Priority 1
 
 `scripts/qa-karga-scenarios.py` plays them on a phone or an emulator against a real karga-core and a fake Hermes. Each of the eleven passes on the current build. Nine fail on the build before their fix (the one for the second bot because that karga-core leaned on the dashboard's relay, which the fake does not have); `away-during-a-reply` passes there too, and `socket-lost-in-a-reply` was not run on an older build.
 
-**Left.** The nightly job (`.github/workflows/scenarios.yml`) has not run on GitHub yet: look at its first runs, and fix what the runner does differently. After ten green nights in a row, run it on pull requests too.
+**Left.** The workflow (`.github/workflows/scenarios.yml`) passes on GitHub since 2026-12-25. After ten green nights in a row, run it on pull requests too.
 
 **Done.** Ten green nights, and a pull request that ran it.
 
@@ -518,13 +524,13 @@ Lane: screens · Size M · Priority 2 · New
 **Done.** Send, answer, approve, switch chat and dictate, all done with TalkBack alone on a device.
 
 #### BL-47 The release build is the build that is tested
-Lane: release · Size S · Priority 1 · Needs a push, for the workflows
+Lane: release · Size S · Priority 1
 
 Both flavours' release builds are built by the gates' workflow, the scenarios run on the minified build on an emulator (`scripts/throwaway-release.sh`, `qa-karga-scenarios.py --release`), and CONTRIBUTING.md has the release's steps, the mapping file among them.
 
-**Left.** The two workflows have not run on GitHub with this yet, and no release was made by the list.
+**Left.** 0.1.16 is the first release made by the list. Its last steps are open: the signed APK installed over the release before, and the release published.
 
-**Done.** One release made by the list.
+**Done.** 0.1.16 is published by the list.
 
 #### BL-53 `karga run` starts the server it was built with
 Lane: any · Size S · Priority 2 · K67 · *Proven*
@@ -626,6 +632,7 @@ V1, V5 and V6 were answered on 2026-12-22: K82, K84 and K83.
 | V4 | May a wake that finds nothing new still post "New activity — open Karga"? | No; only when the check itself failed | BL-15 |
 | V7 | The Mac's code cites a decision K81 (approvals go through `approval.respond`) that this file does not have. | Write it down as K81 | none |
 | V8 | May the app offer "Copy diagnostics": the last connection, push and media lines, no content, on a tap? | Yes; it replaces asking users for `adb logcat` | a new item |
+| V10 | The speed budgets, on the phone and build of BL-30. | Composer 1.5 s, transcript 2 s, opening a chat 0.7 s, a return 1 s and at most 50 KB, each whatever the length of the chat; slow frames under 10 % while a reply streams and under 5 % in the drawer | BL-30, then stage 3 |
 
 ### Not covered by this read
 
