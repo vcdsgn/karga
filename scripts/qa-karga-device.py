@@ -801,6 +801,69 @@ def return_to_reply(phone, args):
     phone.shot("settled")
 
 
+def under(phone, reply, action):
+    """The icon [action] under the reply that says [reply]: a chat has one row of them under each."""
+    seen = phone.nodes()
+    end = max(box[3] for text, box, _ in seen if text == reply)
+    below = [(box, node, text) for text, box, node in seen if text == action and box[1] >= end]
+    if not below:
+        raise Failed(f"no {action} under {reply}")
+    return min(below, key=lambda hit: hit[0][1])
+
+
+@check
+def message_actions(phone, args):
+    """Copy, Select text, Retry and Branch act on the older of two replies, live and after the app was ended (BL-21)."""
+    on_test_bot(phone, args)
+    for word in ("ONE-42", "TWO-42"):
+        send(phone, f"Reply with {word} and nothing else")
+        settled(phone, f"^{word}$", 60)
+    phone.tap(under(phone, "ONE-42", "Copy"))
+    phone.tap(phone.field())
+    phone.shell("input keyevent 279")  # paste
+    time.sleep(1)
+    if (pasted := phone.field()[1].get("text", "")) != "ONE-42":
+        raise Failed(f"Copy under the first reply gave {pasted!r}")
+    phone.shell("input keyevent KEYCODE_MOVE_END; input keyevent " + "KEYCODE_DEL " * 8)
+    phone.shell("input keyevent KEYCODE_BACK")
+    time.sleep(1)
+    phone.tap(under(phone, "ONE-42", "More"))
+    phone.tap("Select text")
+    phone.wait_gone("Branch from here")  # the sheet closes; the page's title is the row's own words
+    phone.wait("Select text")
+    phone.shot("select")
+    phone.shell("input keyevent KEYCODE_BACK")
+    phone.wait_gone("Select text")
+    phone.tap(under(phone, "ONE-42", "Branch"))
+    phone.wait_gone("TWO-42", 40)
+    phone.wait("ONE-42")
+    phone.shot("branched")
+    send(phone, "Which word did you reply with last? That word alone")
+    end = time.time() + 60
+    while time.time() < end and phone.texts().count("ONE-42") < 2:
+        time.sleep(1)
+    if phone.texts().count("ONE-42") < 2:
+        raise Failed("the branch did not go on from the first reply")
+    settled(phone, "^ONE-42$")
+    # the same from rows read again: the ids come from the transcript this time
+    phone.stop()
+    phone.start()
+    phone.wait("ONE-42", 60)
+    phone.tap(under(phone, "Reply with ONE-42 and nothing else", "More"))
+    phone.tap("Branch from here")
+    phone.wait_gone(re.compile("^Which word did you"), 40)
+    phone.wait("ONE-42")
+    phone.shot("branched-from-rows")
+    phone.tap(under(phone, "ONE-42", "Retry"))
+    end = time.time() + 60
+    while time.time() < end and phone.texts().count("Reply with ONE-42 and nothing else") < 2:
+        time.sleep(1)
+    settled(phone, "^ONE-42$", 60)
+    if phone.texts().count("Reply with ONE-42 and nothing else") != 2:
+        raise Failed("Retry did not send the first message once more")
+    phone.shot("retried")
+
+
 @check
 def screen(phone, args):
     """What is on screen now, as text and a screencap. Taps nothing."""
