@@ -110,6 +110,11 @@ class MainActivity : ComponentActivity() {
      * recreate of the activity in the middle of it loses nothing. A redelivered intent shares nothing again, as a
      * tapped notice's does: a recreate hands [onCreate] the intent the activity already had, and a return from the
      * recents list relaunches it with FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY.
+     *
+     * BL-20: the read starts undispatched, so it takes [com.karga.android.ui.attach.ShareIntent]'s lock before this
+     * returns: two shares one after the other are read, and offered, in the order they came. A coroutine started the
+     * usual way reaches that lock only once its dispatcher runs it, and under load the second share's read could
+     * take it first.
      */
     private fun handleShareIntent(runtime: ClientRuntime, intent: android.content.Intent?, redelivered: Boolean) {
         val action = intent?.action ?: return
@@ -117,7 +122,9 @@ class MainActivity : ComponentActivity() {
         intent.action = null // consume: a delivery of this intent again is not a share
         if (redelivered || intent.flags and android.content.Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0) return
         val app = applicationContext
-        runtime.backgroundScope.launch { com.karga.android.ui.attach.ShareIntent.read(app, intent) }
+        runtime.backgroundScope.launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+            com.karga.android.ui.attach.ShareIntent.read(app, intent)
+        }
     }
 
     /**
