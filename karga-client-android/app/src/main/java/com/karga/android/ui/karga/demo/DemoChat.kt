@@ -241,7 +241,7 @@ internal class DemoChatController(
 
     override fun stop() = ask()
 
-    override fun retry() = ask()
+    override fun retry(turn: TypedChatTurn) = ask()
 
     override fun addAttachment(name: String, size: String, kind: KargaAttachKind, mime: String, bytes: ByteArray) = ask()
 

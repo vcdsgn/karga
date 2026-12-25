@@ -142,7 +142,7 @@ class ChatFramesTest {
                 model = "Sonnet 4.5", subtitle = "studio · karga", suggestions = suggestions, dictationOn = true,
                 onDraftChange = {}, onSend = {}, onNewChat = {}, onMenu = {}, onModel = {},
                 onSuggestion = {}, onAttach = {}, onDictate = {},
-                onMessageAction = { if (it == KargaMessageAction.Retry) retried++ },
+                onMessageAction = { action, _ -> if (action == KargaMessageAction.Retry) retried++ },
             )
         }
         compose.onNodeWithText("Why did the nightly backup fail?").assertIsDisplayed()

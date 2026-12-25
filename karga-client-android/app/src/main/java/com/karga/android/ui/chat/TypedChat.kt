@@ -499,6 +499,19 @@ internal fun interface TypedChatPort {
     /** Copies a stored chat on Hermes without switching away from the current chat (F17.04). */
     suspend fun branchChat(parentId: String, requestKey: String): ChatBranchResult = ChatBranchResult.Unsupported
 
+    /**
+     * BL-21: whether the wire can branch a chat at one reply, which is a write on Hermes 1.0's session authority
+     * (`session.mutate`) that names the reply's row. False on the older wire, and until the gateway's first frame is in.
+     */
+    fun branchesAtRows(): Boolean = false
+
+    /**
+     * BL-21: copies the chat up to the reply the server keeps as [row] into a new chat, and answers as [branchChat]
+     * does: the child's id, or why not. [requestKey] names the attempt: one whose answer was lost is sent again word
+     * for word when the person tries again, and the port keeps it until it is answered.
+     */
+    suspend fun branchAt(row: Long, requestKey: String): ChatBranchResult = ChatBranchResult.Unsupported
+
     /** Deletes a stored chat (F17.05). False when it was not deleted. */
     suspend fun deleteChat(id: String): Boolean = false
 
@@ -712,6 +725,12 @@ internal sealed interface TypedChatUpdate {
      * and the text of a turn with commentary beside tool calls is its last part alone.
      */
     data class Reply(val text: String) : TypedChatUpdate
+    /**
+     * BL-21: the server's row of the running turn's reply as its end came in (`message.complete`'s
+     * `persisted_turn.final_assistant_row_id`), before [Complete]. Taken by a running turn only: one that is not
+     * running has its row from the rows, or none.
+     */
+    data class ReplyRow(val row: Long) : TypedChatUpdate
     data object Complete : TypedChatUpdate
     /**
      * The turn ended in an error (karga-dev #13): Hermes gave up retrying its provider, or something else failed.
@@ -944,6 +963,13 @@ internal data class TypedChatTurn(
      * is made and nowhere else: never inferred from what a turn holds.
      */
     val madeHere: Boolean = false,
+    /**
+     * BL-21: the server's row of the reply's last part, which "Branch from here" copies the chat up to. Null when the
+     * server named none: a row without an id, a wire that has no ids. Named by the row as the chat is read, and by the
+     * reply's end while it runs here (`message.complete`'s `persisted_turn`). A turn that writes again loses it until
+     * its new end names one: the row of the part before is not where a branch of the whole reply would end.
+     */
+    val replyRow: Long? = null,
 ) {
     /** karga-dev #24: the bot waits on the person (an approval, a question or a value), so it cannot take a message steered meanwhile. */
     val waitingOnPerson: Boolean get() = (approval != null && approval.answered == null) ||
@@ -1235,6 +1261,8 @@ internal data class TypedChatState(
         if (update is TypedChatUpdate.ComposerNote) return copy(composerNote = update.text)
         // BL-11: the port's word on the message's admission goes to the turn it was sent for, else to the running one
         if (update is TypedChatUpdate.Unsent) return updateRunning { copy(unsent = true) }
+        // BL-21: the row the server gave the reply as its end came in; nothing runs, nothing is named
+        if (update is TypedChatUpdate.ReplyRow) return updateRunning { copy(replyRow = update.row) }
         if (update is TypedChatUpdate.Resent) return updateRunning { copy(submission = Submission(update.id, admitted = false)) }
         if (update is TypedChatUpdate.Admitted) {
             if (!busy) return this
@@ -1269,7 +1297,7 @@ internal data class TypedChatState(
                 is TypedChatUpdate.SecretAsked -> textClosed().copy(secret = update.secret)
                 is TypedChatUpdate.ReviewNotice, is TypedChatUpdate.Withdrawn, is TypedChatUpdate.TurnStarted, is TypedChatUpdate.AnswerRefused,
                 is TypedChatUpdate.ComposerNote, TypedChatUpdate.Unsent, is TypedChatUpdate.Admitted, is TypedChatUpdate.Resent,
-                is TypedChatUpdate.PicturesRefused -> this
+                is TypedChatUpdate.PicturesRefused, is TypedChatUpdate.ReplyRow -> this
                 is TypedChatUpdate.ReasoningDelta ->
                     copy(reasoning = TurnReasoning(TurnReasoningCopy.THINKING, reasoning?.detail.orEmpty() + update.text))
                 is TypedChatUpdate.ReasoningFinished ->
@@ -2509,6 +2537,15 @@ internal open class TypedChatController(
     /** The chats for the drawer (F17). */
     suspend fun chats(): List<ChatSummary> = port.chats()
 
+    /** BL-21: whether the wire can branch the chat on screen at a reply's row. */
+    fun branchesAtRows(): Boolean = port.branchesAtRows()
+
+    /** BL-21: Branch from here for the chat on screen ([TypedChatPort.branchAt]). */
+    open suspend fun branchAt(row: Long, requestKey: String): ChatBranchResult = port.branchAt(row, requestKey)
+
+    /** BL-21: the stored id of the chat on screen as [shows] compares it: the one opened, else the port's. */
+    fun shownChat(): String? = mutableState.value.openId ?: port.storedChat()
+
     open suspend fun renameChat(id: String, title: String, requestKey: String): ChatRenameResult = port.renameChat(id, title, requestKey)
 
     open suspend fun setPinned(chat: ChatSummary, pinned: Boolean, requestKey: String): ChatPinResult = port.setPinned(chat, pinned, requestKey)
@@ -2530,29 +2567,50 @@ internal open class TypedChatController(
      */
     protected open val opensWhileBusy: Boolean get() = false
 
+    /** F06.07 Retry under the last turn: that turn's, as [retry] sends it. */
+    open fun retry() {
+        val last = mutableState.value.turns.lastOrNull() ?: return
+        retry(last)
+    }
+
     /**
-     * Sends the latest prompt again as a new turn (F06.07 Retry). The turn it came from stays above, and any text the
-     * user had typed stays in the composer. Ignored while a reply runs. Decision to confirm: a new turn, not a
-     * replacement of the interrupted one.
+     * Sends a prompt again as a new turn (F06.07 Retry): the turn the action stands under, old or new (BL-21), not only
+     * the last. The new turn goes at the end, whatever place the first had, and the turn it came from stays where it
+     * is; any text the user had typed stays in the composer. While a reply runs, a chat loads or a message waits for
+     * the connection, it waits as the next message, as one typed now would, and goes after: before, it did nothing,
+     * and the banner's Retry under an older interrupted turn sent the newest prompt.
      *
      * BL-12: it is the turn's own message that goes again, with what was staged with it as the turn holds it (pictures
      * on the server by their place, with their bytes while it has them; files by their reference), never what is in the
      * composer by then, which is the next message's: before, the composer's pictures and files went with the old
      * message, under an id Hermes might have under another text. A picture of the turn's that is marked, the server
-     * having lost it with no bytes to put it up again, can go with nothing: the message is the composer's again, to
-     * attach it again, and nothing is sent.
+     * having lost it with no bytes to put it up again, can go with nothing; nor can the tile of a picture in a chat
+     * read from the server's rows, which names no place and holds no bytes (BL-21): the message is the composer's
+     * again with all the turn holds, the picture to attach it again, and nothing is sent. A reference the prompt's
+     * text holds already is not added again ([withReferences]).
      */
-    open fun retry() {
+    open fun retry(turn: TypedChatTurn) {
         val current = mutableState.value
-        val last = current.turns.lastOrNull() ?: return
-        if (current.busy || last.prompt.isBlank()) return
-        if (last.staged.any { it.attachment.state is KargaAttachState.Failed }) {
+        if (current.turns.isEmpty() || turn.prompt.isBlank()) return
+        // BL-12: a picture the server lost, with no bytes left to put it up again, is marked on the turn
+        val lost = turn.staged.any { it.attachment.state is KargaAttachState.Failed }
+        // BL-21: a tile of a picture with no staged picture beside it is one the rows of a stored chat gave: it names no
+        // place on the server and the phone holds no bytes of it, so nothing of it can go again. It was sent: it comes
+        // back as a tile to attach again or remove
+        val fromRows = turn.attachments
+            .takeIf { tiles -> tiles.any { it.kind == KargaAttachKind.Image } && turn.staged.none { it.attachment.kind == KargaAttachKind.Image } }
+            .orEmpty()
+            .map { StagedAttachment(0, it.copy(state = KargaAttachState.Failed(com.karga.android.ui.karga.chat.KargaChatCopy.ATTACH_AGAIN_OR_REMOVE)), ref = null) }
+        if (lost || fromRows.isNotEmpty()) {
             mutableState.write { state ->
                 state.copy(
-                    draft = listOfNotNull(last.prompt, state.draft.takeIf { it.isNotBlank() }).joinToString("\n\n"),
-                    draftSource = last.source,
-                    staged = last.staged.map { it.copy(id = ++attachmentSeq) } + state.staged,
-                    composerNote = com.karga.android.ui.karga.chat.KargaChatCopy.ATTACH_FAILED_NOTE,
+                    draft = listOfNotNull(turn.prompt, state.draft.takeIf { it.isNotBlank() }).joinToString("\n\n"),
+                    draftSource = turn.source,
+                    // all the turn holds comes back, as it holds it, and nothing of it is dropped without a word: a
+                    // picture to attach again as it is marked, a good one Ready where the server keeps it or with its
+                    // bytes, a file Ready by its reference; then the rows' tile
+                    staged = (turn.staged + fromRows).map { it.copy(id = ++attachmentSeq) } + state.staged,
+                    composerNote = if (lost) com.karga.android.ui.karga.chat.KargaChatCopy.ATTACH_FAILED_NOTE else com.karga.android.ui.karga.chat.KargaChatCopy.PICTURE_NOT_ON_PHONE_NOTE,
                 )
             }
             noteShown()
@@ -2562,34 +2620,42 @@ internal open class TypedChatController(
         // out under it (Hermes knows the message by that text; another is refused), where the wire repeats under an id;
         // an admitted one is a new message, and so is every Retry on the older wire, where nothing is admitted and
         // nothing goes again under an id: as before BL-11. A new message keeps no text as gone out: it never did
-        val again = last.submission?.takeIf { !it.admitted }?.id?.takeIf { port.repeatsUnderId() != false }
-        val ready = last.staged.filter { it.attachment.state == KargaAttachState.Ready }
+        val again = turn.submission?.takeIf { !it.admitted }?.id?.takeIf { port.repeatsUnderId() != false }
+        val ready = turn.staged.filter { it.attachment.state == KargaAttachState.Ready }
         val submission = again ?: newSubmission()
-        // the text that went out under the id, as it came; a new message is composed as the first was, with the references
-        val wire = again?.let { last.wire }
-        if (current.loadingChat || current.waiting.isNotEmpty()) {
+        // the text that went out under the id, as it came; a new message is composed as the first was ([withReferences])
+        val wire = again?.let { turn.wire }
+        if (current.busy || current.loadingChat || current.waiting.isNotEmpty()) {
             // as a message typed now: it waits as this chat's, with what the turn held, and goes when the chat is open or nothing runs
-            val message = WaitingMessage(last.prompt, last.source, ready, id = submission, wire = wire)
+            val message = WaitingMessage(turn.prompt, turn.source, ready, id = submission, wire = wire)
             mutableState.write { current.copy(waiting = current.waiting + message) }
             scope.launch { port.keep(message) }
             return
         }
-        val text = wire ?: (listOf(last.prompt) + ready.mapNotNull { it.ref }).joinToString(" ")
+        val text = wire ?: withReferences(turn.prompt, ready)
         val request = ++generation
         // the pictures go with the text; their thumbnails are kept with the row the server gives the message (F19.05)
         val pictures = picturesOf(ready)
         mutableState.write {
-            it.again(last, Submission(submission, admitted = false), text, ready).let { begun ->
+            it.again(turn, Submission(submission, admitted = false), text, ready).let { begun ->
                 begun.copy(turns = begun.turns.dropLast(1) + begun.turns.last().copy(attachments = ready.map { it.attachment }))
             }
         }
         // a new message ends the listening for the previous turn, so its late review summary is not shown here
-        stream(text, request, pictures, submission, kept = WaitingMessage(last.prompt, last.source, ready, id = submission, wire = wire), staged = ready)
+        stream(text, request, pictures, submission, kept = WaitingMessage(turn.prompt, turn.source, ready, id = submission, wire = wire), staged = ready)
     }
 
-    /** The text sent to Hermes: the draft, then the references of the attachments that are ready (F19). */
-    private fun composedPrompt(state: TypedChatState): String =
-        (listOf(state.draft) + state.staged.mapNotNull { it.ref }).joinToString(" ")
+    /** The text sent to Hermes: the draft, with the references of the attachments that are ready (F19), as [withReferences] gives it. */
+    private fun composedPrompt(state: TypedChatState): String = withReferences(state.draft, state.staged)
+
+    /**
+     * The text a message goes out under (F19): its words, then the reference of each file staged with it. A reference
+     * the words hold already is not added again (BL-21): the row of a merged turn keeps the row's text, references and
+     * all, beside what was staged with the message, and a Retry of it goes by this road as every message does, at
+     * once or once what it waited for has ended.
+     */
+    private fun withReferences(text: String, staged: List<StagedAttachment>): String =
+        (listOf(text) + staged.mapNotNull { it.ref }.filter { it !in text }).joinToString(" ")
 
     /** The pictures among what is staged, as they go with a message (F19.05). */
     private fun picturesOf(ready: List<StagedAttachment>): List<SentPicture> = ready.mapNotNull { staged ->

@@ -74,7 +74,8 @@ internal fun rowsOntoScreen(screen: List<TypedChatTurn>, rows: ChatResync, admit
         val id = turn.sentAs
         val kept = when {
             turn.status != TypedChatTurn.Status.Sending -> turn
-            id != null && id == started -> turn.copy(status = TypedChatTurn.Status.Sending, turnId = turn.turnId ?: rows.runningId())
+            // BL-21: it writes still, so the row of the reply it was read with is not where the reply ends
+            id != null && id == started -> turn.copy(status = TypedChatTurn.Status.Sending, turnId = turn.turnId ?: rows.runningId(), replyRow = null)
             id != null && (id in queued || id in held) -> turn.copy(status = TypedChatTurn.Status.Sending, turnId = null, unsent = false)
             // not admitted: the port's still, whatever the rows say
             turn.submission?.admitted != true -> turn.copy(unsent = false)
@@ -124,7 +125,14 @@ private fun merged(row: TypedChatTurn, mine: List<TypedChatTurn>, running: Boole
     val attachments = own.attachments.ifEmpty { row.attachments.ifEmpty { mine.firstOrNull { it.attachments.isNotEmpty() }?.attachments.orEmpty() } }
     // rule b: an end the server sent is final, whatever a snapshot read before it says
     val seen = mine.firstOrNull { it.status == TypedChatTurn.Status.Complete || it.status == TypedChatTurn.Status.Failed }
-    if (seen != null) return seen.copy(reply = reply, sentAs = row.sentAs ?: seen.sentAs, notices = notices, attachments = attachments, madeHere = false).letGoPictures()
+    // BL-21: the reply's row is the row's where it names one (the rows are the base); the screen's while the turn runs and the
+    // row read before its end names none yet; nothing where neither does
+    if (seen != null) {
+        return seen.copy(
+            reply = reply, replyRow = row.replyRow ?: seen.replyRow, sentAs = row.sentAs ?: seen.sentAs, notices = notices, attachments = attachments,
+            madeHere = false,
+        ).letGoPictures()
+    }
     if (!running) {
         // the rows end a turn the screen shows running still: the end is the row's word, and the turn keeps its place and what it holds
         return own.copy(
@@ -132,6 +140,7 @@ private fun merged(row: TypedChatTurn, mine: List<TypedChatTurn>, running: Boole
             status = row.status,
             failure = row.failure,
             reply = reply,
+            replyRow = row.replyRow,
             turnId = own.turnId,
             sentAs = row.sentAs ?: own.sentAs,
             submission = own.submission?.copy(admitted = true),
@@ -147,6 +156,7 @@ private fun merged(row: TypedChatTurn, mine: List<TypedChatTurn>, running: Boole
     return own.copy(
         prompt = row.prompt.ifBlank { own.prompt },
         reply = if (row.reply.length > own.reply.length) row.reply else own.reply,
+        replyRow = row.replyRow ?: own.replyRow,
         status = TypedChatTurn.Status.Sending,
         turnId = own.turnId ?: row.turnId,
         sentAs = row.sentAs ?: own.sentAs,

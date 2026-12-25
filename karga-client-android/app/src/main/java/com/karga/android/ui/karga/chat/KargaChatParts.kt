@@ -101,6 +101,15 @@ internal object KargaChatCopy {
     const val ATTACH_STILL_ON_SERVER = "Removed here. The server still holds that picture, so it goes with the next message."
     /** BL-07: above the composer, when a message went into a new chat because the one it was typed in is no longer on the server. */
     const val CHAT_GONE_NEW_CHAT = "That chat is no longer on the server. This is a new one."
+    /**
+     * BL-21: on the tile of a picture a stored chat's rows gave, which this phone cannot send again. It was sent, so it is
+     * not "not sent": it can be attached again, or removed.
+     */
+    const val ATTACH_AGAIN_OR_REMOVE = "Attach it again, or remove it."
+    /** BL-21: above the composer after a Retry gave the message back for a picture of a stored chat's turn, which this phone cannot send again. */
+    const val PICTURE_NOT_ON_PHONE_NOTE = "The picture is no longer on this phone. The message is back in the composer."
+    /** BL-21 (F10.06): the branch made its chat, but another was opened meanwhile: it is not opened over that one. */
+    const val BRANCHED_ELSEWHERE = "New chat started from that reply"
     /** BL-10: the banner above the composer when a stored chat could not be opened; its action is [RETRY]. */
     const val CHAT_NOT_OPENED = "Couldn’t open this chat."
     const val MENU = "Menu"
@@ -765,6 +774,8 @@ fun KargaAssistantMessage(
     showActions: Boolean = true,
     /** What the reply sends (`MEDIA:` tags): its pictures and files, 14 dp under the prose (Flow 36) and above the action row (A3). */
     mediaBlocks: (@Composable () -> Unit)? = null,
+    /** BL-21: whether Branch can be offered under this reply (it has a row the server keeps, on a wire that branches at rows): else the icon is not drawn. */
+    branch: Boolean = true,
 ) {
     Column(modifier.fillMaxWidth()) {
         // a reply can be selected and copied in part (V, 2026-11-26: "links are not selectable")
@@ -782,7 +793,7 @@ fun KargaAssistantMessage(
             Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 ActionIcon(R.drawable.karga_chat_copy, KargaChatCopy.COPY, onCopy)
                 ActionIcon(R.drawable.karga_chat_retry, KargaChatCopy.RETRY, onRetry)
-                ActionIcon(R.drawable.karga_chat_branch, KargaChatCopy.BRANCH, onBranch)
+                if (branch) ActionIcon(R.drawable.karga_chat_branch, KargaChatCopy.BRANCH, onBranch)
                 ActionIcon(R.drawable.karga_chat_more, KargaChatCopy.MORE, onMore)
             }
         }

@@ -141,7 +141,7 @@ class FailedTurnScreenTest {
                 state = TypedChatState(turns = listOf(turn)), model = "glm-5.3", subtitle = "studio", suggestions = emptyList(),
                 dictationOn = false, onDraftChange = {}, onSend = {}, onNewChat = {}, onMenu = {}, onModel = {},
                 onSuggestion = {}, onAttach = {}, onDictate = {},
-                onMessageAction = { if (it == KargaMessageAction.Retry) onRetry() },
+                onMessageAction = { action, _ -> if (action == KargaMessageAction.Retry) onRetry() },
             )
         }
         compose.mainClock.advanceTimeBy(2_000)

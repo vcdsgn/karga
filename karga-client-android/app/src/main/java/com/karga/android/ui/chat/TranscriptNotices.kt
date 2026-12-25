@@ -93,6 +93,9 @@ internal fun failedTurnReason(message: TranscriptMessage): String? {
  * The pictures a message was sent with are kept on the server as text plumbing (see [promptWithoutPictures]); the
  * turn shows what was typed, and [pictures] gives the pills for the row's pictures by its row id. None when the phone
  * kept none and the row says nothing.
+ *
+ * BL-21: a turn keeps the id of its reply's last row ([TypedChatTurn.replyRow]), which "Branch from here" names. A
+ * last row whose id is unknown leaves none: never the row before it, which is not where the reply ends.
  */
 /**
  * A row's words: its projected `text`, else its raw `content` — a string, or text parts (`text`, `input_text`,
@@ -147,7 +150,8 @@ internal fun transcriptTurns(
                     // Hermes' boundary row: the turn ended without a reply; its reason rides display_metadata
                     last.copy(status = TypedChatTurn.Status.Failed, failure = failedTurnReason(message) ?: text)
                 } else {
-                    last.copy(reply = if (last.reply.isEmpty()) text else last.reply + "\n\n" + text)
+                    // BL-21: the row of the reply's last part with words is where a branch of the chat up to it would end
+                    last.copy(reply = if (last.reply.isEmpty()) text else last.reply + "\n\n" + text, replyRow = message.rowId)
                 }
             }
             else -> Unit

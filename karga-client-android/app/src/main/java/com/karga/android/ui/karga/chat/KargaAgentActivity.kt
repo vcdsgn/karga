@@ -38,6 +38,7 @@ import com.karga.android.theme.KargaShapes
 import com.karga.android.theme.KargaTokenColors
 import com.karga.android.theme.KargaTokenType
 import com.karga.android.ui.chat.ToolDetail
+import com.karga.android.ui.chat.TypedChatTurn
 import com.karga.android.ui.karga.kit.KargaSheetFrame
 import com.karga.android.ui.karga.kit.KargaSheetHeader
 
@@ -68,8 +69,9 @@ internal object KargaAgentLimits {
 internal const val KARGA_TOOL_BODY_TAG = "karga-tool-body"
 
 /**
- * What a message action does. The sheet only reports the tap; the caller performs the action. Undo to here
- * is not offered (design requests, section 17): message history is only ever branched, never truncated.
+ * What a message action does, under the reply it stands on (BL-21: the caller gets the turn with the action). The
+ * sheet only reports the tap; the caller performs the action. Undo to here is not offered (design requests, section
+ * 17): message history is only ever branched, never truncated.
  */
 enum class KargaMessageAction { Copy, Retry, BranchFromHere, SelectText }
 
@@ -181,17 +183,30 @@ fun KargaListSheet(title: String?, rows: List<KargaSheetRow>, onClose: () -> Uni
     }
 }
 
-/** The message actions sheet (F10.04), opened from a reply's More action. Titled "Message". */
+/**
+ * The message actions sheet (F10.04), opened from a reply's More action. Titled "Message".
+ *
+ * BL-21: every row acts on [turn], the reply the sheet was opened under, and only what that reply can be given is a
+ * row: Copy and Select text when it has words; Retry while the turn is not still being sent; Branch from here when the
+ * reply has a row the server keeps and the wire can branch at rows ([canBranch]). No dead row.
+ */
 @Composable
-fun KargaMessageSheet(onAction: (KargaMessageAction) -> Unit, onClose: () -> Unit, modifier: Modifier = Modifier) {
+internal fun KargaMessageSheet(
+    turn: TypedChatTurn,
+    canBranch: Boolean,
+    onAction: (KargaMessageAction, TypedChatTurn) -> Unit,
+    onClose: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val words = turn.reply.isNotBlank()
     KargaListSheet(
         title = KargaAgentCopy.MESSAGE_TITLE,
-        rows = listOf(
-            KargaSheetRow(R.drawable.karga_list_copy, KargaAgentCopy.COPY) { onAction(KargaMessageAction.Copy) },
-            KargaSheetRow(R.drawable.karga_list_retry, KargaChatCopy.RETRY) { onAction(KargaMessageAction.Retry) },
-            KargaSheetRow(R.drawable.karga_list_branch, KargaAgentCopy.BRANCH_FROM_HERE) { onAction(KargaMessageAction.BranchFromHere) },
-            KargaSheetRow(R.drawable.karga_list_select, KargaAgentCopy.SELECT_TEXT) { onAction(KargaMessageAction.SelectText) },
-        ),
+        rows = buildList {
+            if (words) add(KargaSheetRow(R.drawable.karga_list_copy, KargaAgentCopy.COPY) { onAction(KargaMessageAction.Copy, turn) })
+            if (turn.status != TypedChatTurn.Status.Sending) add(KargaSheetRow(R.drawable.karga_list_retry, KargaChatCopy.RETRY) { onAction(KargaMessageAction.Retry, turn) })
+            if (canBranch && turn.replyRow != null) add(KargaSheetRow(R.drawable.karga_list_branch, KargaAgentCopy.BRANCH_FROM_HERE) { onAction(KargaMessageAction.BranchFromHere, turn) })
+            if (words) add(KargaSheetRow(R.drawable.karga_list_select, KargaAgentCopy.SELECT_TEXT) { onAction(KargaMessageAction.SelectText, turn) })
+        },
         onClose = onClose,
         modifier = modifier,
     )

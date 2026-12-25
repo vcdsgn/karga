@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
@@ -36,6 +37,7 @@ import com.karga.android.ui.attach.FileAttachLoader
 import com.karga.android.ui.attach.StageFileResult
 import com.karga.android.ui.attach.refused
 import com.karga.android.ui.karga.demo.DemoChat
+import com.karga.android.domain.MediaTags
 import com.karga.android.ui.chat.ConnectionNote
 import com.karga.android.ui.chat.ContextCompressed
 import com.karga.android.ui.chat.ContextUsage
@@ -45,6 +47,8 @@ import com.karga.android.ui.chat.ModelSwitch
 import com.karga.android.ui.chat.SettingResult
 import com.karga.android.ui.chat.TypedChatController
 import com.karga.android.ui.chat.TypedChatState
+import com.karga.android.ui.chat.TypedChatTurn
+import com.karga.android.ui.karga.kit.KargaPage
 import com.karga.android.ui.karga.kit.KargaScrim
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
@@ -177,7 +181,13 @@ internal fun KargaChatStage(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var review by remember { mutableStateOf(false) }
-    var messageSheet by rememberSaveable { mutableStateOf(false) }
+    // BL-21: the message sheet is open for the reply its More stands under, and every action on it closes the sheet
+    var messageSheetFor by remember { mutableStateOf<TypedChatTurn?>(null) }
+    // BL-21: Select text, a page over the chat for one reply; [pageText] is what it shows as it leaves
+    var selectTextFor by remember { mutableStateOf<String?>(null) }
+    var pageText by remember { mutableStateOf("") }
+    LaunchedEffect(selectTextFor) { selectTextFor?.let { pageText = it } }
+    val branches = remember(karga.chat) { ReplyBranches(karga.chat) }
     // context (F21, DG6 section 28): counters are read when a reply ends; the banner follows the pressure rule
     var usage by remember { mutableStateOf<ContextUsage?>(null) }
     var pressure by remember { mutableStateOf(false) }
@@ -198,7 +208,8 @@ internal fun KargaChatStage(
     LaunchedEffect(sheetsClose) {
         if (sheetsClose > 0) {
             review = false
-            messageSheet = false
+            messageSheetFor = null
+            selectTextFor = null
             contextSheet = false
             modelSheet = false
         }
@@ -449,8 +460,30 @@ internal fun KargaChatStage(
         onDictationDiscard = karga.host::discardTranscription,
         onNotNow = karga.host::discardTranscription,
         onApproval = { karga.chat.answerApproval(it) },
-        // Retry resends the latest prompt (F06.07). Copy, branch and the message sheet are not wired yet.
-        onMessageAction = { action -> if (action == KargaMessageAction.Retry) karga.chat.retry() },
+        // BL-21: each action acts on the reply it stands under, old or new, and closes the sheet first. Retry sends that
+        // turn's prompt again; Copy takes the reply as it reads; Branch from here copies the chat up to that reply into a
+        // new one, opened over this (the demo asks, as it does for what would reach a server)
+        onMessageAction = { action, turn ->
+            messageSheetFor = null
+            when (action) {
+                // as the icon under the reply does: the reply as it reads
+                KargaMessageAction.Copy -> {
+                    clipboard.setText(AnnotatedString(MediaTags.render(turn.reply).trim()))
+                    onToast(KargaRouteCopy.COPIED)
+                }
+                KargaMessageAction.Retry -> karga.chat.retry(turn)
+                KargaMessageAction.BranchFromHere ->
+                    if (live) {
+                        val askedFor = karga.chat.shownChat()
+                        scope.launch {
+                            branches.branch(turn, askedFor, open = { karga.chat.openChat(it, overReply = true) }, say = onToast)
+                        }
+                    } else {
+                        demoAsk()
+                    }
+                KargaMessageAction.SelectText -> selectTextFor = MediaTags.render(turn.reply).trim()
+            }
+        },
         onQuestionAnswer = { karga.chat.answerQuestion(it) },
         onAttachCamera = { if (live) attachments.camera() else demoAsk() },
         onAttachPhotos = { if (live) attachments.photos() else demoAsk() },
@@ -472,9 +505,10 @@ internal fun KargaChatStage(
             if (karga.chat.answerSecret(value) && value.isNotEmpty() && !isPassword) onToast(KargaSecretCopy.SAVED_TOAST)
         },
         onStop = { karga.chat.stop() },
-        messageSheet = messageSheet,
-        onMessageMore = { messageSheet = true },
-        onMessageSheetClose = { messageSheet = false },
+        messageSheetFor = messageSheetFor,
+        onMessageMore = { messageSheetFor = it },
+        onMessageSheetClose = { messageSheetFor = null },
+        offersBranch = { turn -> demo != null || (turn.replyRow != null && karga.chat.branchesAtRows()) },
         onCopyText = { text ->
             clipboard.setText(AnnotatedString(text))
             onToast(KargaRouteCopy.COPIED)
@@ -488,6 +522,11 @@ internal fun KargaChatStage(
     viewer.open?.let { opened ->
         // a dialog has a composition of its own: the viewer keeps its own decoded pages, let go when it closes
         if (media != null) com.karga.android.ui.karga.chat.KargaPictureViewerDialog(opened, media, mediaScope, onDismiss = viewer::close)
+    }
+    // BL-21 (F10.04): Select text, a page over the chat as the drawer's search is; Back closes it alone
+    KargaPage(visible = selectTextFor != null) {
+        BackHandler(onBack = { selectTextFor = null })
+        KargaSelectTextPage(text = selectTextFor ?: pageText, onBack = { selectTextFor = null }, modifier = Modifier.windowInsetsPadding(WindowInsets.systemBars))
     }
     if (contextSheet) {
         BackHandler(onBack = { contextSheet = false })

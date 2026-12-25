@@ -2378,6 +2378,9 @@ internal class GatewayChatPort(
                 // the reply as the server finished it (karga #29): a turn that streamed none of it (one the bot sent as one
                 // final message) shows it from here. The screen takes it only where nothing streamed onto the turn
                 val final = if (failed) null else (done.text as? JsonPrimitive)?.takeIf { it.isString }?.content?.trim()?.takeIf { it.isNotEmpty() }
+                // BL-21: the row the server gave the reply's last part, which Branch from here names; it goes before the end,
+                // which takes the running turn's, and names nothing where the server named none
+                val replyRow = done.persistedTurn?.finalAssistantRowId?.let { TypedChatUpdate.ReplyRow(it) }
                 when {
                     // the phone's own turn that failed: said as Failed on the send's flow, with a prompt of its own steered
                     // into it; the channel then closes, so nothing goes to it after this. Before #13 it was closed with
@@ -2389,6 +2392,7 @@ internal class GatewayChatPort(
                     // the phone's own turn, a steered prompt or not: the channel is out's, and one end is for both
                     ownRunning -> {
                         if (final != null) turnChannel?.send(TypedChatUpdate.Reply(final))
+                        if (replyRow != null) turnChannel?.send(replyRow)
                         turnChannel?.send(TypedChatUpdate.Complete)
                     }
                     failed -> {
@@ -2398,6 +2402,7 @@ internal class GatewayChatPort(
                     }
                     else -> {
                         if (final != null) out?.send(TypedChatUpdate.Reply(final))
+                        if (replyRow != null) out?.send(replyRow)
                         out?.send(TypedChatUpdate.Complete)
                         if (ownFollowsRunning) turnChannel?.send(TypedChatUpdate.Complete)
                     }
@@ -2676,6 +2681,60 @@ internal class GatewayChatPort(
     }
 
     private val renameRpc = StoredChatRenameRpc()
+
+    /** BL-21: Branch from here's writes, each kept under the key the screen gives its attempt. */
+    private val branchRpc = ReplyBranchRpc()
+
+    /** BL-21: Hermes 1.0's session authority, which names each row: the only wire that branches a chat at a reply. */
+    override fun branchesAtRows(): Boolean = clients.value?.isSessionAuthority == true
+
+    /**
+     * BL-21: copies the chat on screen up to its row [row] into a new chat ([ReplyBranchRpc]), on the socket as it is
+     * now. The chat is the record's, by its runtime id: a new chat nothing was sent into has no rows to branch at, and
+     * a chat whose record is gone is not opened anew for it. A wire without the session authority is Unsupported at
+     * once. A lost answer, a socket that went and a chat that will not settle are Unconfirmed: the write stays under
+     * its key, for the next tap.
+     */
+    override suspend fun branchAt(row: Long, requestKey: String): ChatBranchResult {
+        // K37: a wire without the session authority has no such write, and none other is tried; it is not read for a fence either
+        if (clients.value?.isSessionAuthority != true) return ChatBranchResult.Unsupported
+        val client = awaitOnline() ?: return ChatBranchResult.Unconfirmed
+        val own = settledSession() ?: return ChatBranchResult.Unsupported
+        val bound = client.boundRequests() ?: return ChatBranchResult.Unconfirmed
+        val fences = object : ReplyBranchRpc.Fences {
+            override fun fence(sessionId: String): GatewayClient.SessionFence? = client.sessionFence(sessionId)
+
+            override fun learn(sessionId: String, revision: Long, generation: Long) =
+                client.updateSessionFence(sessionId, revision, generation, authoritative = false)
+
+            override suspend fun reread(sessionId: String): String {
+                val snapshot = resumeSnapshot(client, sessions.own()?.storedSessionId ?: sessionId)
+                return snapshot?.get("session_id")?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() } ?: sessionId
+            }
+
+            override suspend fun recover(): String = recoverStaleSession(client)
+        }
+        return try {
+            branchRpc.branch(
+                GatewayClient.BoundRequests(bound.connection) { method, params ->
+                    check(clients.value === client)
+                    bound.request(method, params)
+                },
+                own.runtimeSessionId,
+                row,
+                requestKey,
+                fences,
+            )
+        } catch (timeout: TimeoutCancellationException) {
+            currentCoroutineContext().ensureActive()
+            ChatBranchResult.Unconfirmed
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            android.util.Log.w(TAG, "branchAt: unconfirmed: ${failure.javaClass.simpleName}")
+            ChatBranchResult.Unconfirmed
+        }
+    }
 
     override suspend fun renameChat(id: String, title: String, requestKey: String): ChatRenameResult {
         val client = awaitOnline() ?: return ChatRenameResult.Unconfirmed

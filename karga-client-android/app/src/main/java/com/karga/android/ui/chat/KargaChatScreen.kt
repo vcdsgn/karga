@@ -194,12 +194,19 @@ internal fun KargaChatScreen(
     toolDetail: ToolDetail? = null,
     onToolOpen: (ToolCall) -> Unit = {},
     onToolDetailClose: () -> Unit = {},
-    /** The message actions sheet (F10.04), opened from a reply's More action. */
-    messageSheet: Boolean = false,
-    onMessageMore: () -> Unit = {},
-    onMessageAction: (KargaMessageAction) -> Unit = {},
+    /** The message actions sheet (F10.04), open for the reply [messageSheetFor]; null: none is open. */
+    messageSheetFor: TypedChatTurn? = null,
+    /** BL-21: More under the reply [TypedChatTurn] it stands under; the caller opens the sheet for that turn. */
+    onMessageMore: (TypedChatTurn) -> Unit = {},
+    /** BL-21: an action under the reply it stands on, old or new; the caller performs it on that turn. */
+    onMessageAction: (KargaMessageAction, TypedChatTurn) -> Unit = { _, _ -> },
     onMessageSheetClose: () -> Unit = {},
-    /** Copy from a reply. The caller copies the text and sets the toast. */
+    /**
+     * BL-21: whether Branch from here is offered under [TypedChatTurn]: on a wire that branches at a reply's row, under a
+     * reply that has one; in the demo, under any (the tap asks). Where it is not, neither the icon nor the sheet's row is drawn.
+     */
+    offersBranch: (TypedChatTurn) -> Boolean = { false },
+    /** Copy from a reply, as it reads. The caller copies the text and sets the toast. */
     onCopyText: (String) -> Unit = {},
     /** The user's answer to the approval asked on a turn (F11.01): once, for the session, always, or deny. */
     onApproval: (TurnApprovalAnswer) -> Unit = {},
@@ -457,10 +464,12 @@ internal fun KargaChatScreen(
                                 KargaReplyTail(
                                     tail = tail, sessionId = mediaSessionNow, delivery = media, scope = mediaScope, decoder = pictureDecoder,
                                     complete = turn.status == TypedChatTurn.Status.Complete,
-                                    onCopy = { onCopyText(turn.reply) },
-                                    onRetry = { onMessageAction(KargaMessageAction.Retry) },
-                                    onBranch = { onMessageAction(KargaMessageAction.BranchFromHere) },
-                                    onMore = onMessageMore,
+                                    // BL-21: the reply as it reads, without the tags of what it sends nor the blank lines they leave
+                                    onCopy = { onCopyText(com.karga.android.domain.MediaTags.render(turn.reply).trim()) },
+                                    onRetry = { onMessageAction(KargaMessageAction.Retry, turn) },
+                                    onBranch = { onMessageAction(KargaMessageAction.BranchFromHere, turn) },
+                                    onMore = { onMessageMore(turn) },
+                                    branch = offersBranch(turn),
                                     onOpenPicture = onOpenPicture,
                                 )
                             }
@@ -498,7 +507,8 @@ internal fun KargaChatScreen(
                                 KargaWarningBanner(
                                     text = KargaChatStateCopy.INTERRUPTED,
                                     actionLabel = KargaChatCopy.RETRY,
-                                    onAction = { onMessageAction(KargaMessageAction.Retry) },
+                                    // BL-21: the turn the banner stands under, old or new
+                                    onAction = { onMessageAction(KargaMessageAction.Retry, turn) },
                                 )
                             }
                             // karga-dev #13: a turn Hermes ended with an error is not the user's Stop. Hermes' own account of
@@ -507,7 +517,7 @@ internal fun KargaChatScreen(
                                 KargaWarningBanner(
                                     text = KargaChatStateCopy.failed(turn.failure),
                                     actionLabel = KargaChatCopy.RETRY,
-                                    onAction = { onMessageAction(KargaMessageAction.Retry) },
+                                    onAction = { onMessageAction(KargaMessageAction.Retry, turn) },
                                     tone = com.karga.android.ui.karga.chat.Tone.Danger,
                                 )
                             }
@@ -650,11 +660,12 @@ internal fun KargaChatScreen(
             }
         }
         // F10.04: the message actions sheet over the scrim
-        if (messageSheet) {
+        val sheetFor = messageSheetFor
+        if (sheetFor != null) {
             BackHandler(onBack = onMessageSheetClose)
             KargaScrim(onDismiss = onMessageSheetClose)
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
-                KargaMessageSheet(onAction = onMessageAction, onClose = onMessageSheetClose)
+                KargaMessageSheet(turn = sheetFor, canBranch = offersBranch(sheetFor), onAction = onMessageAction, onClose = onMessageSheetClose)
             }
         }
         // F11.02-F11.03: the More sheet offers Allow for this session and Always allow; Always asks first. Reject with
@@ -797,6 +808,8 @@ private fun KargaReplyTail(
     onCopy: () -> Unit,
     onRetry: () -> Unit,
     onBranch: () -> Unit,
+    /** BL-21: whether the Branch icon is drawn under this reply. */
+    branch: Boolean,
     onMore: () -> Unit,
     onOpenPicture: (String, List<String>, Int) -> Unit,
 ) {
@@ -808,6 +821,7 @@ private fun KargaReplyTail(
         onBranch = onBranch,
         onMore = onMore,
         showActions = complete,
+        branch = branch,
         // a streaming tail may hold half a tag: files and pictures appear once the reply is complete
         mediaBlocks = if (sessionId != null && delivery != null && complete) {
             { com.karga.android.ui.karga.chat.KargaReplyFiles(tail, sessionId, delivery, scope, decoder) { pictures, index -> onOpenPicture(sessionId, pictures, index) } }

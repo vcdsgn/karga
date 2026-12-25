@@ -2,9 +2,11 @@ package com.karga.android.ui.karga.chat
 
 import android.graphics.Bitmap
 import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
@@ -84,8 +86,9 @@ class AgentActivityTest {
         val opened = mutableListOf<ToolCall>()
         val copied = mutableListOf<String>()
         val toolCopied = mutableListOf<String>()
-        val actions = mutableListOf<KargaMessageAction>()
-        var more = 0
+        /** Each action with the turn it stood under. */
+        val actions = mutableListOf<Pair<TypedChatTurn, KargaMessageAction>>()
+        val mores = mutableListOf<TypedChatTurn>()
         var sheetClosed = 0
         var toolClosed = 0
         var expired = 0
@@ -95,8 +98,9 @@ class AgentActivityTest {
         state: TypedChatState,
         taps: Taps = Taps(),
         toolDetail: ToolDetail? = null,
-        messageSheet: Boolean = false,
+        messageSheetFor: TypedChatTurn? = null,
         toast: String? = null,
+        canBranch: Boolean = false,
     ) {
         compose.setContent {
             KargaChatScreen(
@@ -106,11 +110,12 @@ class AgentActivityTest {
                 toolDetail = toolDetail,
                 onToolOpen = { taps.opened.add(it) },
                 onToolDetailClose = { taps.toolClosed++ },
-                messageSheet = messageSheet,
-                onMessageMore = { taps.more++ },
-                onMessageAction = { taps.actions.add(it) },
+                messageSheetFor = messageSheetFor,
+                onMessageMore = { taps.mores.add(it) },
+                onMessageAction = { action, turn -> taps.actions.add(turn to action) },
                 onMessageSheetClose = { taps.sheetClosed++ },
                 onCopyText = { taps.copied.add(it) },
+                offersBranch = { canBranch && it.replyRow != null },
                 onCopyToolText = { taps.toolCopied.add(it); true },
                 toast = toast,
                 onToastExpired = { taps.expired++ },
@@ -196,8 +201,8 @@ class AgentActivityTest {
     @Test
     fun `F10 04 message actions list every action and report the tap`() {
         val taps = Taps()
-        val turn = TypedChatTurn(question, reply = answer, status = TypedChatTurn.Status.Complete, reasoning = reasoning, tools = listOf(readLog, df))
-        screen(TypedChatState(turns = listOf(turn)), taps, messageSheet = true)
+        val turn = TypedChatTurn(question, reply = answer, status = TypedChatTurn.Status.Complete, replyRow = 7, reasoning = reasoning, tools = listOf(readLog, df))
+        screen(TypedChatState(turns = listOf(turn)), taps, messageSheetFor = turn, canBranch = true)
         compose.onNodeWithText(KargaAgentCopy.MESSAGE_TITLE).assertIsDisplayed()
         compose.onNodeWithText(KargaAgentCopy.COPY).assertIsDisplayed()
         compose.onNodeWithText(KargaChatCopy.RETRY).assertIsDisplayed()
@@ -211,9 +216,76 @@ class AgentActivityTest {
         compose.onNodeWithText(KargaAgentCopy.SELECT_TEXT).performClick()
         compose.waitForIdle()
         assertEquals(
-            listOf(KargaMessageAction.Copy, KargaMessageAction.Retry, KargaMessageAction.BranchFromHere, KargaMessageAction.SelectText),
+            listOf(KargaMessageAction.Copy, KargaMessageAction.Retry, KargaMessageAction.BranchFromHere, KargaMessageAction.SelectText).map { turn to it },
             taps.actions,
         )
+    }
+
+    @Test
+    fun `BL-21 the message sheet of a reply without a row to branch at has no Branch row, and its rows act on that reply`() {
+        val taps = Taps()
+        val older = TypedChatTurn("older question", reply = "older answer", status = TypedChatTurn.Status.Complete)
+        val newer = TypedChatTurn(question, reply = answer, status = TypedChatTurn.Status.Complete, replyRow = 7)
+        screen(TypedChatState(turns = listOf(older, newer)), taps, messageSheetFor = older, canBranch = true)
+        compose.onNodeWithText(KargaAgentCopy.MESSAGE_TITLE).assertIsDisplayed()
+        assertEquals(0, countText(KargaAgentCopy.BRANCH_FROM_HERE))
+        compose.onNodeWithText(KargaAgentCopy.SELECT_TEXT).assertIsDisplayed()
+        compose.onNodeWithText(KargaChatCopy.RETRY).assertIsDisplayed()
+        compose.onNodeWithText(KargaAgentCopy.COPY).performClick()
+        compose.waitForIdle()
+        assertEquals(listOf(older to KargaMessageAction.Copy), taps.actions)
+    }
+
+    @Test
+    fun `BL-21 the message sheet of a reply still being sent has no Retry and no Branch, and its words can be taken`() {
+        // nothing to retry while the turn is going, and no row to branch at before its end
+        val taps = Taps()
+        val sending = TypedChatTurn(question, reply = "Half an", status = TypedChatTurn.Status.Sending)
+        screen(TypedChatState(turns = listOf(sending)), taps, messageSheetFor = sending, canBranch = true)
+        compose.onNodeWithText(KargaAgentCopy.COPY).assertIsDisplayed()
+        compose.onNodeWithText(KargaAgentCopy.SELECT_TEXT).assertIsDisplayed()
+        assertEquals(0, countText(KargaAgentCopy.BRANCH_FROM_HERE))
+        assertEquals(0, countText(KargaChatCopy.RETRY))
+        compose.onNodeWithText(KargaAgentCopy.SELECT_TEXT).performClick()
+        compose.waitForIdle()
+        assertEquals(listOf(sending to KargaMessageAction.SelectText), taps.actions)
+    }
+
+    @Test
+    fun `BL-21 the icons under a reply report that reply, old or new, and Branch stands only where the reply has a row`() {
+        val taps = Taps()
+        val older = TypedChatTurn("older question", reply = "older answer", status = TypedChatTurn.Status.Complete)
+        val newer = TypedChatTurn(question, reply = answer, status = TypedChatTurn.Status.Complete, replyRow = 7)
+        val state = TypedChatState(turns = listOf(older, newer))
+        screen(state, taps, canBranch = true)
+        // the older reply's icons are the higher on screen; the list is drawn newest at the bottom
+        fun icon(label: String, older: Boolean): SemanticsNodeInteraction {
+            val all = compose.onAllNodesWithContentDescription(label)
+            val nodes = all.fetchSemanticsNodes()
+            val fromTop = nodes.indices.sortedBy { nodes[it].boundsInRoot.top }
+            return all[if (older) fromTop.first() else fromTop.last()]
+        }
+        icon(KargaChatCopy.MORE, older = true).performClick()
+        icon(KargaChatCopy.MORE, older = false).performClick()
+        icon(KargaChatCopy.COPY, older = true).performClick()
+        icon(KargaChatCopy.RETRY, older = false).performClick()
+        compose.waitForIdle()
+        assertEquals(listOf(older, newer), taps.mores)
+        assertEquals("Copy copies the reply it stands under", listOf("older answer"), taps.copied)
+        assertEquals(listOf(newer to KargaMessageAction.Retry), taps.actions)
+        assertEquals("one Branch icon: under the reply that has a row", 1, compose.onAllNodesWithContentDescription(KargaChatCopy.BRANCH).fetchSemanticsNodes().size)
+        compose.onAllNodesWithContentDescription(KargaChatCopy.BRANCH)[0].performClick()
+        compose.waitForIdle()
+        assertEquals(newer to KargaMessageAction.BranchFromHere, taps.actions.last())
+    }
+
+    @Test
+    fun `BL-21 on a wire that does not branch at rows there is no Branch icon, rows or no rows`() {
+        val older = TypedChatTurn("older question", reply = "older answer", status = TypedChatTurn.Status.Complete)
+        val newer = TypedChatTurn(question, reply = answer, status = TypedChatTurn.Status.Complete, replyRow = 7)
+        screen(TypedChatState(turns = listOf(older, newer)), canBranch = false)
+        assertEquals(0, compose.onAllNodesWithContentDescription(KargaChatCopy.BRANCH).fetchSemanticsNodes().size)
+        assertEquals("the other icons stay", 2, compose.onAllNodesWithContentDescription(KargaChatCopy.MORE).fetchSemanticsNodes().size)
     }
 
     @Test

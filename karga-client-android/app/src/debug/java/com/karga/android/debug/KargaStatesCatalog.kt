@@ -78,6 +78,7 @@ private fun chat(
     sheet: KargaDictationSheet? = null,
     speech: KargaSpeech = KargaSpeech.Ready,
     toolDetail: ToolDetail? = null,
+    /** F10.04: the message actions sheet, open for the last reply. */
     messageSheet: Boolean = false,
     toast: String? = null,
     micPermission: Boolean = false,
@@ -90,7 +91,7 @@ private fun chat(
         dictationOn = dictationOn, onDraftChange = {}, onSend = {}, onNewChat = {}, onMenu = {}, onModel = {},
         onSuggestion = {}, onAttach = {}, onDictate = {},
         voice = voice, dictationReview = review, dictationSheet = sheet, speech = speech,
-        toolDetail = toolDetail, messageSheet = messageSheet, toast = toast,
+        toolDetail = toolDetail, messageSheetFor = state.turns.lastOrNull().takeIf { messageSheet }, toast = toast,
         micPermission = micPermission, serverName = "studio",
     )
 }

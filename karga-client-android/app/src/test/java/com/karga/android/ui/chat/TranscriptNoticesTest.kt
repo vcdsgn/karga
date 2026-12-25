@@ -175,6 +175,39 @@ class TranscriptNoticesTest {
     }
 
     @Test
+    fun `the turn's reply row is the id of its last assistant row with text, commentary rows before it included`() {
+        // BL-21: Branch from here copies the transcript up to a row, so a turn keeps the server's row of its reply
+        val turns = transcriptTurns(
+            listOf(
+                row("check the backups").copy(rowId = 1),
+                reply("Let me look.").copy(rowId = 2),
+                TranscriptMessage(role = "tool", text = "df -h", toolCallId = "call_1", rowId = 3),
+                reply("The disk is fine.").copy(rowId = 4),
+                row("and the logs").copy(rowId = 5),
+                reply("Logs are clean.").copy(rowId = 6),
+            ),
+        )
+        assertEquals(listOf(4L, 6L), turns.map { it.replyRow })
+        assertEquals("Let me look.\n\nThe disk is fine.", turns[0].reply)
+    }
+
+    @Test
+    fun `a failed-turn row does not become the turn's reply row`() {
+        val boundary = TranscriptMessage(role = "assistant", text = "This turn did not complete.", displayKind = "failed_turn", rowId = 8)
+        val turns = transcriptTurns(listOf(row("go").copy(rowId = 5), reply("Half done.").copy(rowId = 6), boundary))
+        assertEquals(TypedChatTurn.Status.Failed, turns.single().status)
+        assertEquals("the last row the model wrote, not the boundary", 6L, turns.single().replyRow)
+    }
+
+    @Test
+    fun `a last assistant row without an id leaves the turn no row to branch at`() {
+        // never at the wrong place: a row whose id is unknown is not the one before it
+        val turns = transcriptTurns(listOf(row("go").copy(rowId = 1), reply("First part.").copy(rowId = 2), reply("Second part.")))
+        assertEquals(null, turns.single().replyRow)
+        assertEquals(listOf<Long?>(null), transcriptTurns(listOf(row("go"), reply("Hi"))).map { it.replyRow })
+    }
+
+    @Test
     fun `a failed-turn row without metadata keeps Hermes' own line as the reason`() {
         val turns = transcriptTurns(listOf(row("go"), reply("Half done."), TranscriptMessage(role = "assistant", text = "This turn did not complete. Some actions may already have run; verify their effects before resending.", displayKind = "failed_turn")))
         val turn = turns.single()

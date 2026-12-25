@@ -227,6 +227,21 @@ class ScreenRowsTest {
     }
 
     @Test
+    fun `BL-21, the turn's reply row is the row's where the row has one, and the screen's where it has none`() {
+        // the row read before the turn's end names no row yet; the end the screen saw does, and it stays
+        val mine = bubble("a", admitted = true).copy(status = TypedChatTurn.Status.Complete, replyRow = 9L)
+        val before = TypedChatTurn("Hi", "Hi there", status = TypedChatTurn.Status.Sending, turnId = "t", sentAs = "a")
+        assertEquals(9L, rowsOntoScreen(listOf(mine), rows(listOf(before), "a" to "started")) { false }.single().replyRow)
+        // a row that names one wins, by every branch: seen (rule b), running, and one the rows end
+        val filed = before.copy(replyRow = 12L)
+        assertEquals(12L, rowsOntoScreen(listOf(mine), rows(listOf(filed), "a" to "started")) { false }.single().replyRow)
+        assertEquals(12L, rowsOntoScreen(listOf(mine), rows(listOf(filed.copy(status = TypedChatTurn.Status.Complete)))) { false }.single().replyRow)
+        val running = bubble("a", admitted = true, reply = "Hi ").copy(replyRow = 9L)
+        assertEquals("kept while it runs, and taken from the row that ends it", 9L, rowsOntoScreen(listOf(running), rows(listOf(before), "a" to "started")) { false }.single().replyRow)
+        assertEquals(12L, rowsOntoScreen(listOf(running), rows(listOf(filed.copy(status = TypedChatTurn.Status.Complete)))) { false }.single().replyRow)
+    }
+
+    @Test
     fun `nothing changes - the same list`() {
         val screen = listOf(old)
         assertSame(screen, rowsOntoScreen(screen, rows(listOf(old))) { false })

@@ -16,6 +16,9 @@ import com.karga.android.ui.karga.chat.KargaAttachment
  * original prompt of a continuation, and either way it belongs to the turn it follows, as its notice row does in the
  * transcript. That turn is shown as writing again; with no turn before it, it is a running turn of no prompt.
  *
+ * BL-21: a turn that runs here lost the row of its reply ([TypedChatTurn.replyRow]): it writes still, and the row the rows named
+ * is not where the reply will end. Its end names it again.
+ *
  * BL-04: which row is the running turn. Hermes files the prompt's row as the turn starts, and tool calls and commentary
  * as they come, so the last turn is the running one whenever it asks what the running turn asks and the rows do not end
  * in a finished reply. While a tool runs, the last row is the assistant's commentary beside its call, and the tool's
@@ -71,12 +74,15 @@ internal fun resumedRows(
         notice && last != null -> {
             turns.removeAt(turns.lastIndex)
             overTurnBefore = true
-            turns += last.copy(status = TypedChatTurn.Status.Sending, turnId = turnId, sentAs = started?.inputId)
+            // BL-21: the turn writes again, and its end is not the row the rows named: that one is let go until the new end says it
+            turns += last.copy(status = TypedChatTurn.Status.Sending, turnId = turnId, sentAs = started?.inputId, replyRow = null)
         }
         // BL-11: a row whose id is `started` runs, also when its reply is filed already: the end is not sent until the turn is done
         runningRow >= 0 -> {
             val row = turns[runningRow]
-            turns[runningRow] = row.copy(status = TypedChatTurn.Status.Sending, turnId = turnId, reply = row.reply.ifEmpty { inflight?.assistant.orEmpty() })
+            turns[runningRow] = row.copy(
+                status = TypedChatTurn.Status.Sending, turnId = turnId, reply = row.reply.ifEmpty { inflight?.assistant.orEmpty() }, replyRow = null,
+            )
         }
         // BL-11: admitted and started, its row not filed yet: the turn is the admission's, by its text
         started != null -> turns += TypedChatTurn(
@@ -97,6 +103,7 @@ internal fun resumedRows(
                 status = TypedChatTurn.Status.Sending,
                 reply = inflight?.assistant?.takeIf { it.isNotEmpty() } ?: row.reply,
                 turnId = turnId,
+                replyRow = null,
             )
         }
         // a turn with no row yet; one of unknown prompt, or a notice turn with no turn before it, has no prompt bubble

@@ -124,6 +124,20 @@ class ResumedTurnsTest {
         assertEquals(listOf(TypedChatTurn("Hi", "Hello", TypedChatTurn.Status.Sending, turnId = "t8")), turns)
     }
 
+    /** BL-21: the turn writes again, so the row of the part before is not where a branch of the whole reply would end. */
+    @Test
+    fun `a turn the bot started on its own loses its reply row until the new end names it`() {
+        val turns = resumedTurns(
+            resumed(
+                row("user", "Check the backups").copy(rowId = 1), row("assistant", "First part.").copy(rowId = 2),
+                inflight = InflightTurn(user = "Check the backups", assistant = "", displayKind = "auto_continue"),
+            ),
+            "t7",
+        )
+        assertEquals(null, turns.single().replyRow)
+        assertEquals("and the same turn, ended, keeps the row of its last part", 2L, resumedTurns(resumed(row("user", "Check the backups").copy(rowId = 1), row("assistant", "First part.").copy(rowId = 2)), "t").single().replyRow)
+    }
+
     /** Another device's turn is its own, even one that asks what the turn before asked: the person may well ask again. */
     @Test
     fun `a turn another device started is its own turn, even when it asks what the turn before asked`() {
