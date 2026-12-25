@@ -51,7 +51,13 @@ jobs:
           tools="$ANDROID_HOME/cmdline-tools/latest/bin"
           yes | "$tools/sdkmanager" --licenses > /dev/null
           "$tools/sdkmanager" emulator platform-tools "$IMAGE" > /dev/null
+          # named, or the emulator looks for the virtual phone in another folder
+          # than the tool that makes it
+          export ANDROID_AVD_HOME="$RUNNER_TEMP/avd"
+          echo "ANDROID_AVD_HOME=$ANDROID_AVD_HOME" >> "$GITHUB_ENV"
+          mkdir -p "$ANDROID_AVD_HOME"
           echo no | "$tools/avdmanager" create avd -n karga -k "$IMAGE" -d pixel_3a
+          "$ANDROID_HOME/emulator/emulator" -list-avds | grep -x karga
       - name: The fake Hermes against itself and karga-core
         run: |-
           (cd karga-core && cargo build --bins)
@@ -63,18 +69,19 @@ jobs:
         env:
           KARGA_EVIDENCE: ${{ runner.temp }}/evidence
         run: |-
+          mkdir -p "$KARGA_EVIDENCE"
+          cp "$RUNNER_TEMP/karga.apk.mapping.txt" "$KARGA_EVIDENCE/"
           "$ANDROID_HOME/emulator/emulator" -avd karga -no-window -no-audio \
             -no-boot-anim -no-snapshot -gpu swiftshader_indirect \
-            > "$RUNNER_TEMP/emulator.log" 2>&1 &
+            > "$KARGA_EVIDENCE/emulator.log" 2>&1 &
           export KARGA_ADB="$ANDROID_HOME/platform-tools/adb"
           timeout 600 "$KARGA_ADB" wait-for-device shell \
-            'while [ "$(getprop sys.boot_completed)" != 1 ]; do sleep 2; done'
+            'while [ "$(getprop sys.boot_completed)" != 1 ]; do sleep 2; done' ||
+            { tail -40 "$KARGA_EVIDENCE/emulator.log"; exit 1; }
           # a script reads the screen when it stands still
           for scale in window_animation transition_animation animator_duration; do
             "$KARGA_ADB" shell settings put global "${scale}_scale" 0
           done
-          mkdir -p "$KARGA_EVIDENCE"
-          cp "$RUNNER_TEMP/karga.apk.mapping.txt" "$KARGA_EVIDENCE/"
           python3 scripts/qa-karga-scenarios.py --release --phone-host 10.0.2.2 \
             --apk "$RUNNER_TEMP/karga.apk"
       # actions/upload-artifact v6.0.0. Screens, logs and calls of a made-up chat.
