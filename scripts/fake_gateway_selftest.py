@@ -613,6 +613,30 @@ def t_mutate(g, tmp):
                                               "operation": "model", "payload": {"model": "m3"}}), 4001, "invalid_params")
     refused(lambda: c.call("session.mutate", {"session_id": sid, "request_id": "m6", "expected_revision": out["revision"],
                                               "operation": "bogus", "payload": {}}), 4001, "invalid_params")
+    # delete: fenced by the revision and the generation, refused while a turn runs or waits, gone once it is done
+    s = c.call("session.resume", {"session_id": sid})
+    refused(lambda: c.call("session.mutate", {"session_id": sid, "request_id": "d1", "expected_revision": s["revision"],
+                                              "operation": "delete", "payload": {}}), 4001, "invalid_params", field="expected_generation")
+    refused(lambda: c.call("session.mutate", {"session_id": sid, "request_id": "d2", "expected_revision": s["revision"],
+                                              "expected_generation": s["execution_generation"] + 1,
+                                              "operation": "delete", "payload": {}}), 4001, "stale_generation")
+    submit(c, sid, "story 8 BUSY", sub="del-1")  # a turn of about two seconds
+    running = c.call("session.resume", {"session_id": sid})
+    refused(lambda: c.call("session.mutate", {"session_id": sid, "request_id": "d3", "expected_revision": running["revision"],
+                                              "expected_generation": running["execution_generation"], "operation": "delete", "payload": {}}),
+           4001, "session_busy")
+    turn_ends(c, sid)
+    s = c.call("session.resume", {"session_id": sid})
+    deleted = c.call("session.mutate", {"session_id": sid, "request_id": "d4", "expected_revision": s["revision"],
+                                        "expected_generation": s["execution_generation"], "operation": "delete", "payload": {}})
+    eq((deleted["operation"], deleted["deleted_ids"], deleted["revision"]), ("delete", [sid], s["revision"] + 1), "deleted")
+    eq(c.call("session.mutate", {"session_id": sid, "request_id": "d4", "expected_revision": s["revision"],
+                                 "expected_generation": s["execution_generation"], "operation": "delete", "payload": {}}),
+       deleted, "an exact retry is answered from the receipt")
+    refused(lambda: c.call("session.resume", {"session_id": sid}), 4001, "not_found")
+    refused(lambda: c.call("session.mutate", {"session_id": sid, "request_id": "d5", "expected_revision": s["revision"],
+                                              "expected_generation": s["execution_generation"], "operation": "delete", "payload": {}}),
+           4001, "not_found")
     c.close()
 
 

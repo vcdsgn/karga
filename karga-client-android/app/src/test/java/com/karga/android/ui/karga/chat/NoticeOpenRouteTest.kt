@@ -141,7 +141,7 @@ class NoticeOpenRouteTest {
         live.chat.edit("hello")
         live.chat.send()
         compose.waitForIdle()
-        assertEquals("busy: the drawer's open is refused", false, live.chat.openChat("stored-9"))
+        assertEquals("a reply runs in the chat on screen", TypedChatTurn.Status.Sending, live.chat.state.value.turns.last().status)
         open.value = NoticeOpen(bot = "karga", storedId = "stored-9")
         compose.waitForIdle()
         assertEquals("the announced chat opens over the running reply", listOf("stored-9"), port.opened)

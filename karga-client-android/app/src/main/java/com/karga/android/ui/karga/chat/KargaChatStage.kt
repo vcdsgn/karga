@@ -509,7 +509,7 @@ internal fun KargaChatStage(
                     if (live) {
                         val askedFor = karga.chat.shownChat()
                         scope.launch {
-                            branches.branch(turn, askedFor, open = { karga.chat.openChat(it, overReply = true) }, say = onToast)
+                            branches.branch(turn, askedFor, open = { karga.chat.openChat(it) }, say = onToast)
                         }
                     } else {
                         demoAsk()

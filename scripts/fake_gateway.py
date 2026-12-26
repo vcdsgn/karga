@@ -734,6 +734,7 @@ class Bot:
                        "fast": False, "yolo": False, "busy": False, "verbose": False, "show_reasoning": True,
                        "service_tier": None, "daybreak": False, "skin": "default", "theme": "auto"}
         self.creates = {}  # request_id -> session id: a retried create is the same chat
+        self.deletes = {}  # (session id, request id) -> the answer: an exact retry of a delete is answered from its receipt
 
     def chat(self, sid):
         s = self.sessions.get(sid)
@@ -926,14 +927,37 @@ class Bot:
                 **({} if running else {"delivered": False})}
 
     def m_session_mutate(self, sock, p):
+        if (p["operation"] if isinstance(p, dict) else None) == "delete" and (p["session_id"], p.get("request_id")) in self.deletes:
+            with self.g.lock:
+                return dict(self.deletes[(p["session_id"], p.get("request_id"))])
         s = self.chat(p["session_id"])
         op, payload = p["operation"], p["payload"]
         if not isinstance(payload, dict):
             raise Refusal("invalid_params", field="payload")
+        if op == "delete" and "expected_generation" not in p:
+            raise Refusal("invalid_params", field="expected_generation")
         with self.g.lock:
             if p["expected_revision"] != s.revision:  # the fresh fences ride on it, for one retry without a re-read
                 raise Refusal("revision_conflict", revision=s.revision, execution_generation=s.generation,
                               field="expected_revision")
+            if op == "delete":
+                # `persistence/sqlite/authority/_mutation.py` and `_runtime_retirement.py`: the generation, then idle
+                # (a turn that runs or waits is `session_busy`); the chat's viewers are told, and it is gone
+                if p["expected_generation"] != s.generation:
+                    raise Refusal("stale_generation", revision=s.revision, execution_generation=s.generation)
+                if s.running is not None or any(a["status"] in ("queued", "started", "unknown") for a in s.queue):
+                    raise Refusal("session_busy")
+                out = {"session_id": s.id, "revision": s.revision + 1, "execution_generation": s.generation,
+                       "operation": "delete", "deleted_ids": [s.id]}
+                self.deletes[(s.id, p.get("request_id"))] = dict(out)
+                s.publish("session.updated", {"operation": "delete", "deleted_ids": [s.id]}, execution=False)
+                for viewer in list(s.subs):
+                    viewer.chats.discard(s.id)
+                    s.subs.pop(viewer, None)
+                self.sessions.pop(s.id, None)
+                self.g.index.pop(s.id, None)
+                self.g.changed(self)
+                return out
             if op == "rename":
                 if not isinstance(payload.get("title"), str):
                     raise Refusal("invalid_params", field="title")

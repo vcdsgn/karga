@@ -359,6 +359,64 @@ def microphone_refused(phone, rig):
     phone.tap("Cancel recording")
 
 
+def drawer_row(phone, title, long=False):
+    """The chat [title] is tapped in the drawer, or held for its actions."""
+    phone.tap("Menu")
+    box = phone.wait(title, 20)[0]
+    x, y = (box[0] + box[2]) // 2, (box[1] + box[3]) // 2
+    phone.shell(f"input swipe {x} {y} {x} {y} 900" if long else f"input tap {x} {y}")
+    time.sleep(1)
+
+
+@scenario("BL-24")
+def drawer_over_a_reply(phone, rig):
+    """Another chat opens from the drawer while a reply runs; back in the first one, that reply is there, whole and once."""
+    new_chat(phone)
+    ask(phone, "say OTHER-42", "OTHER-42")
+    new_chat(phone)
+    device.send(phone, "story 240 END-42")  # a minute
+    phone.wait("Stop", 20)
+    drawer_row(phone, "say OTHER-42")
+    device.settled(phone, r"^OTHER-42\s*$", 20)
+    phone.shot("the-other-chat")
+    if any("END-42" in text for text in phone.texts()):
+        raise Failed("the reply of the first chat is in the second")
+    drawer_row(phone, "story 240 END-42")
+    phone.wait("Stop", 20)  # it runs still
+    device.settled(phone, r"(^|\n)END-42\s*$", 90)
+    phone.shot("back")
+    if not any(text.split("\n")[0] == story_text(240) for text in phone.texts()):
+        phone.note("reply.txt", "\n---\n".join(phone.texts()))
+        raise Failed("the reply is not the text the bot wrote (reply.txt)")
+    ran(rig, BOTS[0], "say OTHER-42", "story 240 END-42")
+
+
+@scenario("BL-24")
+def delete_the_restored_chat(phone, rig):
+    """The chat a launch restored is deleted from the drawer: a new chat is there, and no later connection asks about the old one."""
+    new_chat(phone)
+    ask(phone, "say GONE-42", "GONE-42")
+    phone.stop()
+    phone.start()
+    phone.wait(re.compile("^GONE-42"), 60)
+    drawer_row(phone, "say GONE-42", long=True)
+    phone.tap("Delete")
+    phone.wait("Delete this chat?")
+    phone.tap(max((hit for hit in phone.nodes() if hit[0] == "Delete"), key=lambda hit: hit[1][1])[1:] + ("",))
+    phone.wait_gone(re.compile("GONE-42"), 20)
+    phone.shot("deleted")
+    before = len(rig.gateway.calls())
+    rig.gateway.drop_sockets()
+    time.sleep(6)
+    asked = [method for method, params in rig.gateway.calls()[before:] if params.get("session_id") not in (None, NO_CHAT)]
+    if asked:
+        raise Failed(f"the deleted chat was asked about after a reconnect: {asked}")
+    if phone.find("Search chats"):
+        phone.shell("input keyevent KEYCODE_BACK")
+    ask(phone, "say NEXT-42", "NEXT-42")
+    on_screen(phone, "say NEXT-42", "NEXT-42")
+
+
 def drive_the_release():
     """The scripts drive the app's real name from here on. An emulator's own answer is asked for first: on a phone that
     name is somebody's chat."""

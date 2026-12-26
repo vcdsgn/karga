@@ -14,14 +14,20 @@ import com.karga.android.ui.karga.chat.KargaAttachment
 import com.karga.android.ui.karga.chat.KargaSlashCatalog
 import com.karga.android.ui.karga.chat.picturePreview
 import java.io.IOException
+import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.FlowCollector
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.emptyFlow
@@ -39,6 +45,25 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonPrimitive
 import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.Saver
+
+/** BL-24: the [TypedChatPort.storedChatFlow] of a port that has no chat of its own: none, for good. */
+private val NO_STORED_CHAT = MutableStateFlow<String?>(null)
+
+/**
+ * BL-24: [TypedChatController.chatOnScreen], a [StateFlow] that holds no coroutine of its own: its value is read from
+ * its two sources whenever it is asked, and a collector is given each change as it happens. The controller's scope stays
+ * the caller's to end (a test's `runTest` scope must hold no job that never ends).
+ */
+private class ChatOnScreen(private val state: StateFlow<TypedChatState>, private val stored: StateFlow<String?>) : StateFlow<String?> {
+    override val value: String? get() = state.value.openId ?: stored.value
+    override val replayCache: List<String?> get() = listOf(value)
+
+    /** A [StateFlow] never completes: its sources are StateFlows too, so the line after the collect is not reached. */
+    override suspend fun collect(collector: FlowCollector<String?>): Nothing {
+        combine(state.map { it.openId }.distinctUntilChanged(), stored) { open, own -> open ?: own }.distinctUntilChanged().collect(collector)
+        throw CancellationException("a StateFlow never completes")
+    }
+}
 
 /** One attachment staged for the next prompt (F19): its tile, and the reference the prompt carries once it is ready. */
 internal data class StagedAttachment(
@@ -425,6 +450,19 @@ internal sealed interface ChatRenameResult {
     data object Unconfirmed : ChatRenameResult
 }
 
+/**
+ * BL-24: how the delete of a stored chat ended. [Deleted] is what the server confirmed, or that the chat is not there
+ * any more: the controller leaves the screen on it, and nothing else. [Busy]: Hermes is in the chat (a turn runs or waits
+ * there) and refused; the person can try again. [Rejected]: nothing was written. [Unconfirmed]: the answer was lost; the
+ * same key sends the same write again.
+ */
+internal sealed interface ChatDeleteResult {
+    data object Deleted : ChatDeleteResult
+    data object Busy : ChatDeleteResult
+    data object Rejected : ChatDeleteResult
+    data object Unconfirmed : ChatDeleteResult
+}
+
 internal sealed interface ChatBranchResult {
     data class Created(val storedId: String) : ChatBranchResult
     data object Unsupported : ChatBranchResult
@@ -512,8 +550,12 @@ internal fun interface TypedChatPort {
      */
     suspend fun branchAt(row: Long, requestKey: String): ChatBranchResult = ChatBranchResult.Unsupported
 
-    /** Deletes a stored chat (F17.05). False when it was not deleted. */
-    suspend fun deleteChat(id: String): Boolean = false
+    /**
+     * Deletes a stored chat (F17.05, BL-24) and answers how it ended ([ChatDeleteResult]). [requestKey] names the attempt, as
+     * [renameChat]'s does: one whose answer was lost is sent again word for word under the same key, and the port keeps
+     * it until it is answered. Rejected when the port cannot delete.
+     */
+    suspend fun deleteChat(id: String, requestKey: String): ChatDeleteResult = ChatDeleteResult.Rejected
 
     /** A Hermes setting, read only (Settings, F24). Null when it cannot be read. */
     /**
@@ -668,6 +710,13 @@ internal fun interface TypedChatPort {
      * nothing was sent into): only then does New chat over it lose what waits there.
      */
     fun storedChat(): String? = null
+
+    /**
+     * BL-24: [storedChat] as it changes, for the chat list's mark ([TypedChatController.chatOnScreen]): a chat a launch
+     * restored is on screen with no id of the screen's own, and so is a new chat until its first message gives it one.
+     * A port with a chat of its own overrides this, and [storedChat] reads the same value.
+     */
+    val storedChatFlow: StateFlow<String?> get() = NO_STORED_CHAT
 
     /**
      * BL-11: whether a send goes again under an id on the wire the client has (a session authority: Hermes answers a
@@ -1454,6 +1503,14 @@ internal open class TypedChatController(
 ) {
     private val mutableState = MutableStateFlow(TypedChatState())
     val state = mutableState.asStateFlow()
+
+    /**
+     * BL-24: the chat on screen for the chat list, as [shownChat] compares it: [TypedChatState.openId] while there is
+     * one, so it moves the moment a chat is asked for, else the port's stored chat ([TypedChatPort.storedChatFlow]), the
+     * chat a launch restored or the one this phone's first message started. The screen's own effects stay keyed on
+     * [TypedChatState.openId] and [chatsShown]: a new chat is not read again when its first message gives it an id.
+     */
+    val chatOnScreen: StateFlow<String?> = ChatOnScreen(state, port.storedChatFlow)
     private var active: Job? = null
     private var attachmentSeq = 0
     private var generation = 0L
@@ -2361,25 +2418,25 @@ internal open class TypedChatController(
 
     /**
      * BL-14: whether [id] is the chat on screen, or on its way there. A chat that a launch restored or that was started
-     * here has no [TypedChatState.openId]: the port knows its stored id.
+     * here has no [TypedChatState.openId]: the port knows its stored id. A chat that could not be opened is not the one
+     * on screen: the one before is back, or a new one.
      */
     fun shows(id: String): Boolean = (mutableState.value.openId ?: port.storedChat()) == id
 
     /**
-     * Replaces the chat on screen with a stored one (F17). Ignored while a reply is running, a turn waiting on an
-     * approval or a question included: it returns false, and the caller keeps the current chat as the open one. A
-     * message that waits for the connection (BL-11) runs nothing: the chat opens over it, its send is given up, and
-     * the message stays its own chat's in the outbox. Returns true when the chat is being loaded.
-     *
-     * [overReply] is a tapped notice's (BL-14): the chat opens over a reply that runs in another chat, as a switch of
-     * bots does — that reply goes on in its chat on the server, and its follower here ends, so the chat it ran in is
-     * left as a switch leaves it: when the notice's chat cannot be opened, a new chat is there, never that one half
-     * followed. The drawer's rule stays the one above. The draft rule holds either way.
+     * Replaces the chat on screen with a stored one (F17): from the drawer, the search, a tapped notice (BL-14) or
+     * Branch from here (BL-21). A reply that runs in the chat on screen goes on in its chat on the server, as a switch
+     * of bots leaves it (BL-24): its follower here ends, and the chat it ran in is left as a switch leaves it, so when
+     * the chat asked for cannot be opened, a new chat is there, never that one half followed. A message that waits for
+     * the connection (BL-11) runs nothing: the chat opens over it, its send is given up, and the message stays its own
+     * chat's in the outbox. The chat on screen already ([shows]), or on its way there, is not read again and its reply
+     * is not left: the drawer or the search closes, and that is all; unless the line of a chat that could not be opened
+     * is showing, which goes as any open does. Returns true when the chat asked for is on screen or being loaded.
      */
-    fun openChat(id: String, overReply: Boolean = false): Boolean {
+    fun openChat(id: String): Boolean {
         val current = mutableState.value
-        if (current.busy && !current.unsent && !opensWhileBusy && !overReply) return false
-        val left = overReply && current.busy && !current.unsent
+        if (shows(id) && !current.openFailed) return true
+        val left = current.busy && !current.unsent
         generation++
         if (current.unsent || left) active?.cancel()
         shown.write { it + 1 }
@@ -2539,8 +2596,7 @@ internal open class TypedChatController(
 
     /**
      * Retry on the line of a chat that could not be opened (F17): the same chat is opened again, as [openChat] opens
-     * one, and the chat a launch restores is read again. Nothing while no line is shown, and nothing when a reply is
-     * running and [openChat] refuses.
+     * one, and the chat a launch restores is read again. Nothing while no line is shown.
      */
     fun retryOpen() {
         if (!mutableState.value.openFailed) return
@@ -2571,18 +2627,27 @@ internal open class TypedChatController(
 
     open suspend fun branchChat(parentId: String, requestKey: String): ChatBranchResult = port.branchChat(parentId, requestKey)
 
-    /** Deletes a stored chat (F17.05). False when it was not deleted. */
-    open suspend fun deleteChat(id: String): Boolean = port.deleteChat(id)
+    /** BL-24: the key of the delete of each chat whose answer is not confirmed yet: the same tap again sends the same write. */
+    private val deleteKeys = HashMap<String, String>()
+
+    /**
+     * Deletes a stored chat (F17.05) and answers how it ended ([ChatDeleteResult]). BL-24: on [ChatDeleteResult.Deleted]
+     * the chat deleted is left when it is on screen now ([shows]), as [newChat] leaves one and without its early return: its
+     * follower and its opening end, the port forgets it, and a new chat is there with nothing of it, what waited included
+     * (the port's outbox dropped it with the chat). A chat opened by the person while the delete was on its way stays.
+     * Any other outcome changes nothing here; the key is kept only for one that was not confirmed.
+     */
+    open suspend fun deleteChat(id: String): ChatDeleteResult {
+        val key = deleteKeys[id] ?: UUID.randomUUID().toString().also { deleteKeys[id] = it }
+        val result = port.deleteChat(id, key)
+        if (result != ChatDeleteResult.Unconfirmed) deleteKeys -= id
+        if (result == ChatDeleteResult.Deleted && shows(id)) leaveScreenForNewChat()
+        return result
+    }
 
     /** A Hermes setting, read only (Settings, F24). */
     open suspend fun setApprovalMode(mode: String): Boolean? = port.setApprovalMode(mode)
     suspend fun setting(key: String): String? = port.setting(key)
-
-    /**
-     * Whether a stored chat opens over one whose reply is still running. The chat says no (the reply can be stopped
-     * first); a demo, where the waiting turns are only shown and nothing runs, says yes.
-     */
-    protected open val opensWhileBusy: Boolean get() = false
 
     /** F06.07 Retry under the last turn: that turn's, as [retry] sends it. */
     open fun retry() {
@@ -2884,6 +2949,14 @@ internal open class TypedChatController(
     open fun newChat() {
         val current = mutableState.value
         if ((current.unsent || current.waiting.isNotEmpty()) && port.storedChat() == null) return
+        leaveScreenForNewChat()
+    }
+
+    /**
+     * The chat on screen is left for a new one: by New chat, and by a delete of the chat on screen (BL-24). Nothing runs,
+     * loads or waits for it here from now on, and its record is forgotten; a new chat is on screen at once.
+     */
+    private fun leaveScreenForNewChat() {
         generation++
         opens++
         shown.write { it + 1 }

@@ -104,9 +104,13 @@ internal fun KargaChatRoute(
     val ui by karga.host.ui.collectAsState()
     // the stored chat's earlier turns, once, when the chat opens (F06, after a restart)
     LaunchedEffect(Unit) { karga.chat.loadHistory() }
-    // the chat on screen, so deleting it clears the screen: the controller's own (BL-10), the chat being opened from
-    // the moment it is asked for and the one before again when it could not be, null on a new chat
+    // the chat on screen, so the stage reads each chat's model, level and goal again: the controller's own (BL-10), the
+    // chat being opened from the moment it is asked for and the one before again when it could not be, null on a new chat
     val openId = state.openId
+    // BL-24: the chat on screen for the chat list, the drawer's and the search's mark: the controller's own while there
+    // is one, else the port's stored chat (a chat a launch restored, or one this phone's first message started). The
+    // stage keeps [openId]: a new chat is not read again when its first message gives it an id
+    val shown by karga.chat.chatOnScreen.collectAsState()
     // a word raised over the chat (Copied, a saved secret, a refused model switch). The chat screen draws it, beneath
     // every page; the Servers surfaces raise theirs here too.
     var toast by remember { mutableStateOf<String?>(null) }
@@ -168,7 +172,7 @@ internal fun KargaChatRoute(
                 closeOverlays()
                 if (bot != ui.active) switchBot(bot, ui)
                 val id = request.storedId
-                if (id != null && !(bot == ui.active && karga.chat.shows(id))) karga.chat.openChat(id, overReply = true)
+                if (id != null && !(bot == ui.active && karga.chat.shows(id))) karga.chat.openChat(id)
                 // the chat on screen is this open's doing, not the person's: nothing waits to be dropped by it
                 openIdSeen = karga.chat.state.value.openId
             }
@@ -225,7 +229,7 @@ internal fun KargaChatRoute(
             chat = karga.chat,
             drawer = drawer,
             onDrawer = { drawer = it },
-            openId = openId,
+            openId = shown,
             serverHost = serverHost,
             onOpenAutomations = { automationsOpen = true },
             onOpenCapabilities = {

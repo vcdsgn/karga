@@ -102,8 +102,9 @@ internal object KargaChatsCopy {
 }
 
 /**
- * The chat drawer (Figma `Drawer`, F17.02): a 320 dp panel with the search pill, New chat, Tasks (with its count),
- * Automations and Capabilities, the chats by section, and the server footer with Settings. The open chat is filled.
+ * The chat drawer (Figma `Drawer`, F17.02): a 320 dp panel with the search pill, New chat, Tasks (with its count, only
+ * while [onTasks] is given: K83 hides the row until background work is built), Automations and Capabilities, the chats
+ * by section, and the server footer with Settings. The open chat is filled.
  */
 @Composable
 fun KargaDrawer(
@@ -111,11 +112,12 @@ fun KargaDrawer(
     /** The chat list has not answered yet: placeholder rows hold its place. */
     loading: Boolean = false,
     openId: String?,
-    tasksCount: Int,
+    tasksCount: Int = 0,
     host: String,
     onSearch: () -> Unit,
     onNewChat: () -> Unit,
-    onTasks: () -> Unit,
+    /** K83: null, the default, draws no Tasks row. */
+    onTasks: (() -> Unit)? = null,
     onAutomations: () -> Unit,
     onCapabilities: () -> Unit,
     onChat: (String) -> Unit,
@@ -165,7 +167,7 @@ private fun androidx.compose.foundation.layout.ColumnScope.DrawerContent(
     host: String,
     onSearch: () -> Unit,
     onNewChat: () -> Unit,
-    onTasks: () -> Unit,
+    onTasks: (() -> Unit)?,
     onAutomations: () -> Unit,
     onCapabilities: () -> Unit,
     onChat: (String) -> Unit,
@@ -180,7 +182,7 @@ private fun androidx.compose.foundation.layout.ColumnScope.DrawerContent(
         SearchPill(onClick = onSearch)
         Spacer(Modifier.height(8.dp))
         NavItem(icon = R.drawable.karga_chat_newchat, label = KargaChatsCopy.NEW_CHAT, onClick = onNewChat)
-        NavItem(icon = R.drawable.karga_nav_tasks, label = KargaChatsCopy.TASKS, count = tasksCount.toString(), onClick = onTasks)
+        onTasks?.let { NavItem(icon = R.drawable.karga_nav_tasks, label = KargaChatsCopy.TASKS, count = tasksCount.toString(), onClick = it) }
         NavItem(icon = R.drawable.karga_nav_automations, label = KargaChatsCopy.AUTOMATIONS, onClick = onAutomations)
         NavItem(icon = R.drawable.karga_nav_capabilities, label = KargaChatsCopy.CAPABILITIES, onClick = onCapabilities)
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {

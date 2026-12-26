@@ -618,10 +618,10 @@ class GatewayChatOrderTest {
 
     /** How the screen left the chat, and comes back to it; [other] is what the screen shows meanwhile, when it is not a new chat. */
     private enum class Left(val letter: String, val back: String, val word: String, val other: List<Pair<String, String>>) {
-        /** New chat; the chat is opened again over what runs elsewhere, as a tapped notice opens it. */
+        /** New chat; the chat is opened again over what runs elsewhere, as the drawer opens it. */
         NEW_CHAT("N", "O", "New chat", emptyList()),
 
-        /** Another chat opened in between, over the reply (a tapped notice of that chat); and back the same way. */
+        /** Another chat opened in between, over the reply (a tap in the drawer, a tapped notice of that chat); and back the same way. */
         OTHER_CHAT("n", "o", "another chat opened in between", OTHER_SCREEN),
 
         /** A switch of bot, which opens that bot's chat; and a switch back. */
@@ -729,8 +729,8 @@ class GatewayChatOrderTest {
                     val chat = h.screen!!
                     when (step.way) {
                         Left.NEW_CHAT -> chat.newChat()
-                        // a tapped notice of another chat opens it over the reply that runs here
-                        Left.OTHER_CHAT -> assertTrue("$order at ${step.letter}: the other chat opens over the reply", chat.openChat(OTHER_CHAT, overReply = true))
+                        // a tap in the drawer opens the other chat over the reply that runs here (BL-24), as a tapped notice does
+                        Left.OTHER_CHAT -> assertTrue("$order at ${step.letter}: the other chat opens over the reply", chat.openChat(OTHER_CHAT))
                         Left.BOT -> chat.switchBot(OTHER_CHAT, "")
                     }
                     settle(h, server)
@@ -739,8 +739,8 @@ class GatewayChatOrderTest {
                 }
                 is Step.OpenedAgain -> {
                     val chat = h.screen!!
-                    // a tapped notice opens the chat over what runs elsewhere; a switch back opens it as a switch does
-                    if (step.way == Left.BOT) chat.switchBot(THE_CHAT, "") else assertTrue("$order at ${step.letter}: the chat opens again", chat.openChat(THE_CHAT, overReply = true))
+                    // the drawer or a tapped notice opens the chat over what runs elsewhere; a switch back opens it as a switch does
+                    if (step.way == Left.BOT) chat.switchBot(THE_CHAT, "") else assertTrue("$order at ${step.letter}: the chat opens again", chat.openChat(THE_CHAT))
                     settle(h, server)
                     // the open's answer, its follower's join, and whatever that asks next
                     answerRows(all = true)

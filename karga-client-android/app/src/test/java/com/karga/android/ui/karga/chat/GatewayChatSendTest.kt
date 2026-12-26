@@ -13,6 +13,7 @@ import com.karga.android.net.ScriptedTransport
 import com.karga.android.net.SessionStore
 import com.karga.android.net.TestFrames
 import com.karga.android.net.TransportStatus
+import com.karga.android.ui.chat.ChatDeleteResult
 import com.karga.android.ui.chat.Submission
 import com.karga.android.ui.chat.TypedChatController
 import com.karga.android.ui.chat.TypedChatTurn
@@ -1029,11 +1030,14 @@ class GatewayChatSendTest {
     fun `a deleted chat takes its entries with it`() = wired { h ->
         h.outbox.put(OutboundMessage(id = "old-1", chat = "stored-1", server = "192.0.2.10", bot = "default", shown = "never went", wire = "", state = OutboundMessage.State.Waiting, created = 1L))
         h.outbox.put(OutboundMessage(id = "other-1", chat = "stored-2", server = "192.0.2.10", bot = "default", shown = "another chat's", wire = "", state = OutboundMessage.State.Waiting, created = 1L))
-        val deleted = async { h.port.deleteChat("stored-1") }
+        val deleted = async { h.port.deleteChat("stored-1", "key") }
         runCurrent()
-        h.transport.answerLatest("session.delete", """{"deleted":"stored-1"}""")
+        // the authority's wire: the fences are read, then the fenced write
+        h.transport.answerLatest("session.resume", """{"session_id":"stored-1","stored_session_id":"stored-1","revision":3,"execution_generation":1,"info":{"desktop_protocol":"hermes-gateway-v1"}}""")
         runCurrent()
-        assertTrue(deleted.await())
+        h.transport.answerLatest("session.mutate", """{"session_id":"stored-1","revision":4,"execution_generation":1,"operation":"delete","deleted_ids":["stored-1"]}""")
+        runCurrent()
+        assertEquals(ChatDeleteResult.Deleted, deleted.await())
         assertEquals(listOf("other-1"), h.entries().map { it.id })
     }
 }

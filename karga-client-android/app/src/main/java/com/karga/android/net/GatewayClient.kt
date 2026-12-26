@@ -323,6 +323,19 @@ class GatewayClient(
     suspend fun storedSeqFor(sessionId: String): Long? = watermarks.snapshot().seqs[sessionId]
 
     /**
+     * BL-24: [sessionId]'s chat was deleted on the server: a reconnect asks nothing about it. Its watermark is forgotten,
+     * and an event of it that arrives later stamps none again, so the replay of a chat that is gone is never asked for.
+     */
+    suspend fun forgetReplay(sessionId: String) {
+        forgottenReplays += sessionId
+        seqCache -= sessionId
+        watermarks.removeSeq(sessionId)
+    }
+
+    /** BL-24: the sessions [forgetReplay] forgot, by runtime id: their events watermark nothing. */
+    private val forgottenReplays = ConcurrentHashMap.newKeySet<String>()
+
+    /**
      * X1-A + X1-B: wait for the reconnect catch-up (the per-session replay) to
      * settle, without sending anything and without waiting for the rest of phase 2.
      * The seed decision needs the replay verdict — that verdict is its proof — and
@@ -934,6 +947,7 @@ class GatewayClient(
     /** The seq and its epoch are taken from the same frame (BL-09): a seq stamped in one epoch never counts in another. */
     private fun trackWatermark(frame: GatewayFrame.Event) {
         val sid = frame.frame.params.sessionId ?: return
+        if (sid in forgottenReplays) return
         val seq = frame.frame.params.seq ?: return
         val epoch = frame.replayEpoch
         val latest = seqCache[sid] ?: Long.MIN_VALUE
@@ -1156,9 +1170,11 @@ class GatewayClient(
     }
 
     /**
-     * D8: delete one stored session (`session.delete {session_id}`). R5c:
-     * `profile` selects the store (methods_session.py:1191) — the drawer's
-     * legacy rows ride it. Throws
+     * D8: delete one stored session (`session.delete {session_id}`), for the older wire only. Hermes 1.0's session
+     * authority answers it with -32601: a legacy handler behind the authority would write behind its receipts, so the
+     * fallback is kept out on purpose (`tui_gateway/ws_legacy_fallback.py`); there the delete is
+     * `session.mutate operation=delete` behind the fences (`StoredChatDeleteRpc` sends both, as the port deletes).
+     * R5c: `profile` selects the store (methods_session.py:1191) — the drawer's legacy rows ride it. Throws
      * [com.karga.android.contract.RpcException] — code 4023 = the session is
      * ACTIVE (skip + report), 4007 = not found.
      */

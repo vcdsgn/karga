@@ -901,6 +901,39 @@ def tool_detail(phone, args):
 
 
 @check
+def delete_chat(phone, args):
+    """A chat made for this check is deleted from the drawer after a restart of the app: it leaves the screen and the list (BL-24)."""
+    on_test_bot(phone, args)
+    word = f"GONE-{int(time.time()) % 100000}"
+    prompt = f"Reply with {word} and nothing else"
+    send(phone, prompt)
+    settled(phone, f"^{word}$", 60)
+    phone.stop()
+    phone.start()
+    phone.wait(re.compile(f"^{word}"), 60)
+    phone.tap("Menu")
+    # Hermes may have named it meanwhile: the chat on screen is the marked row
+    time.sleep(3)  # the list is read as the drawer opens
+    # a selected row that is no tab says so to accessibility as checked
+    row = next((box for _, box, node in phone.nodes() if node.get("checked") == "true" and box[2] - box[0] > 300), None)
+    if not row:
+        raise Failed("the chat on screen is not marked in the drawer")
+    x, y = (row[0] + row[2]) // 2, (row[1] + row[3]) // 2
+    title = next(text for text, box, _ in phone.nodes() if text and box[1] >= row[1] and box[3] <= row[3] and box[0] >= row[0])
+    phone.shell(f"input swipe {x} {y} {x} {y} 900")
+    phone.tap("Delete")
+    phone.wait("Delete this chat?")
+    phone.tap(max((hit for hit in phone.nodes() if hit[0] == "Delete"), key=lambda hit: hit[1][1])[1:] + ("",))
+    phone.wait_gone(re.compile(f"^{word}"), 30)
+    if not phone.find("Search chats"):
+        phone.tap("Menu")
+    time.sleep(3)
+    phone.shot("deleted")
+    if phone.find(title):
+        raise Failed(f"the drawer lists the deleted chat still: {title!r}")
+
+
+@check
 def screen(phone, args):
     """What is on screen now, as text and a screencap. Taps nothing."""
     phone.shot("screen")

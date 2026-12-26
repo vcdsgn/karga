@@ -66,6 +66,7 @@ import com.karga.android.ui.chat.resumedRows
 import com.karga.android.ui.chat.isNoticeTurn
 import com.karga.android.ui.chat.sentAttachments
 import com.karga.android.ui.chat.ChatBranchResult
+import com.karga.android.ui.chat.ChatDeleteResult
 import com.karga.android.ui.chat.ChatOpen
 import com.karga.android.ui.chat.ChatRenameResult
 import com.karga.android.ui.chat.ChatSummary
@@ -1010,6 +1011,9 @@ internal class GatewayChatPort(
     /** The port's own chat as the server knows it, by its stored id; null for a new chat nothing was sent into, and after it is left. */
     override fun storedChat(): String? = ownStored.value
 
+    /** BL-24: the same chat as a flow, for the chat list's mark: one truth with [storedChat]. */
+    override val storedChatFlow: StateFlow<String?> get() = ownStored
+
     /**
      * The client's word from its last `gateway.ready`: a client that is waiting to reconnect still knows its wire, so
      * a Retry on the older wire is a new message at once, and goes when the socket is back, as before BL-11.
@@ -1918,6 +1922,8 @@ internal class GatewayChatPort(
 
     /** The server's word on the open chat goes to the screen: the rows when they were read, what runs there, and whose its messages are. */
     private fun resyncWith(resumed: SessionResumeResult, ids: Gateway.ResumeIds?, turns: List<TypedChatTurn>?, askedAt: Long, listed: SessionResumeResult = resumed) {
+        // BL-24: a read that answered after the screen left its chat says nothing on the new one's screen
+        if (leftForNew.value) return
         val running = resumed.running == true
         chatResyncs.tryEmit(
             ChatResync(
@@ -1952,6 +1958,9 @@ internal class GatewayChatPort(
 
     private suspend fun rememberRuntime(resumed: SessionResumeResult?) {
         resumed ?: return
+        // BL-24: an answer that lands after the screen left its chat for a new one (the chat was deleted) names no chat on
+        // screen: none is current until one is opened again ([leftForNew])
+        if (leftForNew.value) return
         openRuntime = resumed.sessionId
         val own = sessions.own() ?: return
         if (own.runtimeSessionId != resumed.sessionId) remember(own.copy(runtimeSessionId = resumed.sessionId))
@@ -2683,6 +2692,7 @@ internal class GatewayChatPort(
     }
 
     private val renameRpc = StoredChatRenameRpc()
+    private val deleteRpc = StoredChatDeleteRpc()
 
     /** BL-21: Branch from here's writes, each kept under the key the screen gives its attempt. */
     private val branchRpc = ReplyBranchRpc()
@@ -2853,6 +2863,10 @@ internal class GatewayChatPort(
                 ownStored.value = openChat.value
                 openingKey.value = null
                 openRuntime = resumed.result.sessionId
+                // BL-24: a send of the chat before, opened over as its reply runs, keeps running in its own chat: its session
+                // is the chat on screen's no more, whatever runs in the chat opened, so nothing of it is routed or marked
+                // as on screen from here
+                if (runningSession != null && runningSession != resumed.result.sessionId) runningSession = null
                 // the chat's turn that runs is shown from these rows: a piece that streams next continues from their end
                 if (resumed.result.running == true) positionStream(resumed.result.inflight?.assistant)
                 rowsDelivered = true
@@ -3983,30 +3997,51 @@ internal class GatewayChatPort(
         }
     }
 
-    /** Deletes a Karga chat on the server (F17.05). Clears the saved session when it was the one deleted. */
-    override suspend fun deleteChat(id: String): Boolean {
-        val client = awaitOnline() ?: return false
-        return try {
-            val deleted = client.sessionDelete(id).isNotBlank()
-            if (deleted) outbox?.removeChat(id)
-            if (deleted && sessions.own()?.let { it.storedSessionId == id || it.runtimeSessionId == id } == true) sessions.clear()
-            deleted
+    /**
+     * Deletes a Karga chat on the server (F17.05) and answers how it ended ([ChatDeleteResult]; BL-24): on the session
+     * authority's wire a fenced `session.mutate operation=delete`, on an older one `session.delete` by the key
+     * ([StoredChatDeleteRpc]); the attempt's key makes a lost answer repeat the same write. Once the chat is gone, the
+     * saved session is cleared when it was the one deleted, and nothing of it is asked for again: the fences' resume
+     * attached this socket to the chat, so its replay is forgotten after it, and a reconnect replays none of its events.
+     * What waited for it in the outbox goes with it.
+     */
+    override suspend fun deleteChat(id: String, requestKey: String): ChatDeleteResult {
+        val client = awaitOnline() ?: return ChatDeleteResult.Unconfirmed
+        val bound = client.boundRequests() ?: return ChatDeleteResult.Unconfirmed
+        val result = try {
+            deleteRpc.delete(GatewayClient.BoundRequests(bound.connection) { method, params ->
+                check(clients.value === client)
+                bound.request(method, params)
+            }, id, requestKey)
+        } catch (timeout: TimeoutCancellationException) {
+            currentCoroutineContext().ensureActive()
+            ChatDeleteResult.Unconfirmed
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (failure: Exception) {
             android.util.Log.w(TAG, "deleteChat: failed: ${failure.javaClass.simpleName}")
-            false
+            ChatDeleteResult.Unconfirmed
         }
+        if (result != ChatDeleteResult.Deleted) return result
+        outbox?.removeChat(id)
+        val own = sessions.own()?.takeIf { it.storedSessionId == id || it.runtimeSessionId == id }
+        // the chat on screen, or one opened earlier: the client may know either
+        client.forgetReplay(id)
+        own?.let { client.forgetReplay(it.runtimeSessionId) }
+        if (own != null) sessions.clear()
+        return result
     }
 
     override fun leaveChat() {
         wanted++
         leftForNew.value = true
-        // no chat is followed from here until one is opened again: the follower of the chat before ends with its asks and holds
+        // no chat is followed from here until one is opened again: the follower of the chat before ends with its asks and holds.
+        // BL-24: a reply of the chat before that goes on there names no session on screen from here, so it is no mark's to leave out
         openChat.value = null
         ownStored.value = null
         openingKey.value = null
         openRuntime = null
+        runningSession = null
         rowsDelivered = false
     }
 

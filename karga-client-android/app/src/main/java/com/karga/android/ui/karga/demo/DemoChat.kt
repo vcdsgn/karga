@@ -7,6 +7,7 @@ import com.karga.android.net.MediaClaim
 import com.karga.android.net.SttSettings
 import com.karga.android.stt.SttController
 import com.karga.android.ui.chat.ChatBranchResult
+import com.karga.android.ui.chat.ChatDeleteResult
 import com.karga.android.ui.chat.ChatOpen
 import com.karga.android.ui.chat.ChatExportResult
 import com.karga.android.ui.chat.ChatPinResult
@@ -181,7 +182,7 @@ internal class DemoChatPort(private val ask: () -> Unit) : TypedChatPort {
 
     override suspend fun branchChat(parentId: String, requestKey: String): ChatBranchResult = refused(ChatBranchResult.Unsupported)
 
-    override suspend fun deleteChat(id: String): Boolean = refused(false)
+    override suspend fun deleteChat(id: String, requestKey: String): ChatDeleteResult = refused(ChatDeleteResult.Rejected)
 
     override suspend fun setApprovalMode(mode: String): Boolean? = refused(null)
 
@@ -226,9 +227,6 @@ internal class DemoChatController(
     private val ask: () -> Unit,
     onOwnThread: () -> Boolean = { true },
 ) : TypedChatController(port, scope, onOwnThread = onOwnThread) {
-    /** Nothing runs in the demo, and the waiting turns are only shown: every conversation opens from any other. */
-    override val opensWhileBusy = true
-
     override fun send() = ask()
 
     override fun submit(message: String, display: String): Boolean = refused(false)
@@ -255,7 +253,7 @@ internal class DemoChatController(
 
     override suspend fun branchChat(parentId: String, requestKey: String): ChatBranchResult = refused(ChatBranchResult.Unsupported)
 
-    override suspend fun deleteChat(id: String): Boolean = refused(false)
+    override suspend fun deleteChat(id: String): ChatDeleteResult = refused(ChatDeleteResult.Rejected)
 
     override suspend fun setApprovalMode(mode: String): Boolean? = refused(null)
 

@@ -26,6 +26,7 @@ import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import com.karga.android.ui.chat.ChatBranchResult
+import com.karga.android.ui.chat.ChatDeleteResult
 import com.karga.android.ui.chat.ChatExportResult
 import com.karga.android.ui.chat.ChatPinResult
 import com.karga.android.ui.chat.ChatRenameResult
@@ -82,7 +83,7 @@ internal fun KargaChatsHost(
     /** Flow 17: the drawer is open over the chat. */
     drawer: Boolean,
     onDrawer: (Boolean) -> Unit,
-    /** The chat on screen, the controller's (BL-10), so the drawer marks it and deleting it clears the screen. */
+    /** The chat on screen, the controller's ([TypedChatController.chatOnScreen], BL-24), so the drawer and the search mark it. */
     openId: String?,
     /** The paired server address, shown in the drawer. */
     serverHost: String,
@@ -169,7 +170,6 @@ internal fun KargaChatsHost(
                 sections = chatSections(chatRows, System.currentTimeMillis() / 1000.0),
                 loading = !chatsLoaded,
                 openId = openId,
-                tasksCount = 0,
                 host = serverHost,
                 // K58: with no server there is no connection for the footer's status line to report
                 hostStatus = when {
@@ -182,8 +182,9 @@ internal fun KargaChatsHost(
                 bots = bots,
                 onSwitchBot = onSwitchBot,
                 onBotMenu = onBotMenu,
-                // K58 (V, 2026-11-26): with no server, the destinations that would open empty raise the call-to-action
-                // sheet instead. The chats themselves are real to the eye and open; Tasks is not wired in either chat.
+                // K58: with no server, the destinations that would open empty raise the call-to-action sheet instead.
+                // The chats themselves are real to the eye and open. K83: the Tasks row is drawn nowhere until background
+                // work is built, in the demo as in the app.
                 onSearch = {
                     onDrawer(false)
                     if (demo != null) {
@@ -198,7 +199,6 @@ internal fun KargaChatsHost(
                     chat.newChat()
                     onDrawer(false)
                 },
-                onTasks = {},
                 onAutomations = {
                     onDrawer(false)
                     if (demo != null) {
@@ -420,9 +420,11 @@ internal fun KargaChatsHost(
                 onConfirm = {
                     deleteFor = null
                     scope.launch {
-                        if (chat.deleteChat(deleteChat.id)) {
-                            if (openId == deleteChat.id) chat.newChat()
-                            chatRows = chat.chats()
+                        // BL-24: the controller leaves a chat on screen that was deleted; the list is read again. A chat Hermes
+                        // is still in, a refused delete and one not confirmed change nothing here: the lines are BL-25's.
+                        when (chat.deleteChat(deleteChat.id)) {
+                            ChatDeleteResult.Deleted -> chatRows = chat.chats()
+                            ChatDeleteResult.Busy, ChatDeleteResult.Rejected, ChatDeleteResult.Unconfirmed -> Unit
                         }
                     }
                 },
