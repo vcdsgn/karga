@@ -191,6 +191,9 @@ internal fun KargaChatRoute(
             else -> KargaBotsCopy.topBar(topBarStatusLabel(connection), ui.active)
         }
     }
+    // BL-23: the dictation sheets and the microphone question name the server: as the bots name it, else by its
+    // paired address. The demo has no server to name
+    val serverName = if (demo == null) botsUi?.server?.takeIf { it.isNotBlank() } ?: serverHost else null
     Box(Modifier.fillMaxSize()) {
         KargaPaintFrame(if (demo == null) paint else null, state.turns.size, state.loadingChat)
         KargaChatStage(
@@ -200,6 +203,7 @@ internal fun KargaChatRoute(
             connection = connection,
             dictationOn = dictationOn,
             serverHost = serverHost,
+            serverName = serverName,
             serverProfile = botsUi?.active ?: serverProfile,
             defaultBot = botsUi?.defaultName,
             media = media,

@@ -13,6 +13,7 @@ import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.setMain
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -80,6 +81,13 @@ class SttControllerTest {
     )
 
     private fun pump() = scope.runCurrent()
+
+    /** The microphone-off notice, as the state says it (BL-23): a failure for the microphone, with nothing to retry. */
+    private fun micOffNotice(controller: SttController): SttController.VoiceState.Failed {
+        val state = controller.state.value
+        assertTrue("Android's no is the microphone-off notice, was $state", state is SttController.VoiceState.Failed && state.reason == SttFailureReason.Mic)
+        return state as SttController.VoiceState.Failed
+    }
 
     @Test
     fun `lifecycle idle to recording to transcribing to done`() {
@@ -217,7 +225,8 @@ class SttControllerTest {
     }
 
     @Test
-    fun `permission denial parks in needs permission without touching the mic`() {
+    fun `a refusal by Android is the microphone-off notice, and the mic is never touched`() {
+        // BL-23: Android's own no used to leave the question up for good, over the whole chat
         val controller = controller(permission = false)
         val events = mutableListOf<SttController.Event>()
         scope.launch { controller.events.collect { events.add(it) } }
@@ -230,12 +239,89 @@ class SttControllerTest {
         assertEquals("no capture attempted", 0, capture.starts)
 
         controller.onPermissionResult(false)
-        assertEquals(SttController.VoiceState.NeedsPermission, controller.state.value)
+        val failed = micOffNotice(controller)
+        assertFalse("nothing to retry: the permission is what is missing", failed.canRetry)
+        assertEquals("no capture attempted", 0, capture.starts)
+        // Android answered by itself: the question is not put again
+        assertEquals(1, events.size)
+    }
 
-        controller.retryAfterPermissionDenied()
+    @Test
+    fun `our own Don't allow puts the question away, and the next tap asks again`() {
+        val controller = controller(permission = false)
+        val events = mutableListOf<SttController.Event>()
+        scope.launch { controller.events.collect { events.add(it) } }
+        pump()
+
+        controller.begin()
         pump()
         assertEquals(SttController.VoiceState.NeedsPermission, controller.state.value)
-        assertEquals("re-request fired", 2, events.size)
+
+        controller.declinePermission()
+        assertEquals("no notice: the question simply goes", SttController.VoiceState.Idle, controller.state.value)
+        assertEquals(1, events.size)
+        assertEquals(0, capture.starts)
+
+        controller.begin()
+        pump()
+        assertEquals(SttController.VoiceState.NeedsPermission, controller.state.value)
+        assertEquals("asked again", 2, events.size)
+    }
+
+    @Test
+    fun `a microphone allowed later in Android's settings is seen on the next tap in the same process`() {
+        // BL-23: a no used to be kept for the life of the process, so a later yes was never seen
+        var androidAllows = false
+        val controller = SttController(capture, engine, scope, hasMicrophonePermission = { androidAllows }, now = { 0L })
+        controller.begin()
+        controller.onPermissionResult(false)
+        micOffNotice(controller)
+
+        // Not now on the notice, and the microphone allowed in Android's settings meanwhile
+        controller.dismissFailure()
+        androidAllows = true
+        controller.begin()
+        pump()
+        assertTrue("the take starts: no question, no notice", controller.state.value is SttController.VoiceState.Recording)
+        assertEquals(1, capture.starts)
+    }
+
+    @Test
+    fun `still without the microphone, the next tap asks again and Android's no is the notice again`() {
+        val controller = controller(permission = false)
+        controller.begin()
+        controller.onPermissionResult(false)
+        micOffNotice(controller)
+
+        controller.dismissFailure()
+        controller.begin()
+        assertEquals(SttController.VoiceState.NeedsPermission, controller.state.value)
+        controller.onPermissionResult(false)
+        micOffNotice(controller)
+    }
+
+    @Test
+    fun `back in the app with the microphone allowed, the notice closes and nothing records`() {
+        var androidAllows = false
+        val controller = SttController(capture, engine, scope, hasMicrophonePermission = { androidAllows }, now = { 0L })
+        controller.begin()
+        controller.onPermissionResult(false)
+
+        androidAllows = true
+        controller.recheckPermission()
+        assertEquals(SttController.VoiceState.Idle, controller.state.value)
+        assertEquals("the next tap on the mic records, not the return itself", 0, capture.starts)
+    }
+
+    @Test
+    fun `back in the app without the microphone, the notice stays`() {
+        val controller = controller(permission = false)
+        controller.begin()
+        controller.onPermissionResult(false)
+
+        controller.recheckPermission()
+        micOffNotice(controller)
+        assertEquals(0, capture.starts)
     }
 
     @Test

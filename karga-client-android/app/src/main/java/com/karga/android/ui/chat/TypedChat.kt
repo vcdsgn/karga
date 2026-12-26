@@ -1995,6 +1995,11 @@ internal open class TypedChatController(
         mutableState.write { it.useOriginal() }
     }
 
+    /** "Use refined" (F08.05): the dictated part becomes the cleaned-up text again, when there is one. */
+    fun useRefined() {
+        mutableState.write { it.useRefined() }
+    }
+
     /**
      * A settled transcription (F07.07, [TypedChatState.acceptDictation]): it joins the draft after any typed
      * text, raw ("Not refined") until clean-up answers; with a [refiner] it is cleaned up at once. It never sends.

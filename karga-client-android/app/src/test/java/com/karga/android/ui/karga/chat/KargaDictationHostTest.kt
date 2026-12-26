@@ -45,6 +45,8 @@ class KargaDictationHostTest {
         var permission: Boolean? = null
         var retries = 0
         var discards = 0
+        var declines = 0
+        var rechecks = 0
         override fun begin() {
             begins++
         }
@@ -62,6 +64,12 @@ class KargaDictationHostTest {
         }
         override fun discardFailure() {
             discards++
+        }
+        override fun declinePermission() {
+            declines++
+        }
+        override fun recheckPermission() {
+            rechecks++
         }
         suspend fun settle(text: String) = eventFlow.emit(SttController.Event.FinalText(text))
     }
@@ -107,6 +115,28 @@ class KargaDictationHostTest {
         assertTrue(host.ui.value.micPermission)
         host.microphonePermissionAnswered(granted = true)
         assertEquals(true, speech.permission)
+    }
+
+    @Test
+    fun `Android's no over the microphone is the microphone-off notice, and the question is gone with it`() = runTest {
+        // BL-23: the notice (F09.03) is drawn for a failure of the microphone, whichever way it came
+        val (speech, _, host) = setUp()
+        speech.voice.value = SttController.VoiceState.NeedsPermission
+        advanceUntilIdle()
+        assertTrue(host.ui.value.micPermission)
+        speech.voice.value = SttController.VoiceState.Failed("the microphone was refused", reason = SttFailureReason.Mic, canRetry = false)
+        advanceUntilIdle()
+        assertEquals(KargaDictationSheet.MicDenied, host.ui.value.sheet)
+        assertFalse("the question is not left up under the notice", host.ui.value.micPermission)
+    }
+
+    @Test
+    fun `Don't allow on our own question and a return to the app reach the speech source`() = runTest {
+        val (speech, _, host) = setUp()
+        host.microphonePermissionDeclined()
+        host.recheckMicrophonePermission()
+        assertEquals(1, speech.declines)
+        assertEquals(1, speech.rechecks)
     }
 
     @Test

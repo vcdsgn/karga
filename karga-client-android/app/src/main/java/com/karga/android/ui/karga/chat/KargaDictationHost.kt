@@ -27,10 +27,10 @@ internal data class KargaDictationUi(
 
 /**
  * Maps the speech controller's state to the Karga composer. Pure, so every state the recorder can be in has a
- * test. A capture failure ([SttFailureReason.Mic]) is the microphone-off notice (F09.03). An endpoint that never
- * answered ([SttFailureReason.Connect]) makes speech unavailable (F09.04): the host records that in its availability,
- * and only a confirmed Retry clears it. Every other failure is a transcription failure with Retry (F09.02), and the
- * composer stays inactive behind the notice.
+ * test. A microphone that Android refused, or a capture that could not start for it ([SttFailureReason.Mic]), is
+ * the microphone-off notice (F09.03). An endpoint that never answered ([SttFailureReason.Connect]) makes speech
+ * unavailable (F09.04): the host records that in its availability, and only a confirmed Retry clears it. Every other
+ * failure is a transcription failure with Retry (F09.02), and the composer stays inactive behind the notice.
  */
 internal fun SttController.VoiceState.toKargaDictationUi(currentSpeech: KargaSpeech): KargaDictationUi = when (this) {
     SttController.VoiceState.Idle, SttController.VoiceState.Done -> KargaDictationUi(speech = currentSpeech)
@@ -73,7 +73,12 @@ internal interface DictationSpeechSource {
     fun begin()
     fun finish()
     fun cancel()
+    /** Android's answer to its own dialog (F07.02). */
     fun permissionAnswered(granted: Boolean)
+    /** "Don't allow" or Back on Karga's own question (F07.02): not Android's refusal. */
+    fun declinePermission()
+    /** The app is back (ON_RESUME): the microphone is looked at again. */
+    fun recheckPermission()
     fun retry()
     fun discardFailure()
 }
@@ -86,6 +91,8 @@ internal class SttDictationSource(private val stt: SttController) : DictationSpe
     override fun finish() = stt.end()
     override fun cancel() = stt.cancel()
     override fun permissionAnswered(granted: Boolean) = stt.onPermissionResult(granted)
+    override fun declinePermission() = stt.declinePermission()
+    override fun recheckPermission() = stt.recheckPermission()
     override fun retry() = stt.retry()
     override fun discardFailure() = stt.dismissFailure()
 }
@@ -162,6 +169,15 @@ internal class KargaDictationHost(
     fun cancelRecording() = speech.cancel()
 
     fun microphonePermissionAnswered(granted: Boolean) = speech.permissionAnswered(granted)
+
+    /** "Don't allow" or Back on Karga's own question (F07.02): the question goes away, and no notice comes. */
+    fun microphonePermissionDeclined() = speech.declinePermission()
+
+    /**
+     * The app is back (ON_RESUME), as from Android's settings: a microphone allowed meanwhile closes the microphone-off
+     * notice (F09.03). Nothing records by itself.
+     */
+    fun recheckMicrophonePermission() = speech.recheckPermission()
 
     fun retryTranscription() = speech.retry()
 

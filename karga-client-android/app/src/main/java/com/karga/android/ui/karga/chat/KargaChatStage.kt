@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
@@ -27,9 +28,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.AnnotatedString
 import androidx.core.content.FileProvider
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import com.karga.android.BuildConfig
 import com.karga.android.domain.MediaDelivery
 import com.karga.android.domain.SlashCommands
@@ -51,6 +55,7 @@ import com.karga.android.ui.chat.TypedChatState
 import com.karga.android.ui.chat.TypedChatTurn
 import com.karga.android.ui.karga.kit.KargaPage
 import com.karga.android.ui.karga.kit.KargaScrim
+import com.karga.android.ui.karga.kit.openAppSettings
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 import java.io.File
@@ -151,6 +156,8 @@ internal fun KargaChatStage(
     dictationOn: Boolean,
     /** The paired server address, shown in the model sheet. */
     serverHost: String,
+    /** The server's name as the dictation sheets and the microphone question say it (BL-23); null reads "this server". */
+    serverName: String? = null,
     /** The profile the chat's sessions bind to, named by the model sheet and its default dialog. */
     serverProfile: String,
     /** The server's default bot (A2), to tell whether the bot on screen is it (karga-dev #27); null when the server named none. */
@@ -200,6 +207,14 @@ internal fun KargaChatStage(
         mutableStateOf<ContextCompressed?>(if (demo == null) null else demo.compressedFor(openId))
     }
     val attachments = rememberKargaAttachments(karga)
+    // F09.03: back in the app, as from Android's settings, the microphone is looked at again: allowed now, the
+    // microphone-off notice closes. Nothing records by itself; the next tap on the mic does
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner, karga.host) {
+        val observer = LifecycleEventObserver { _, event -> if (event == Lifecycle.Event.ON_RESUME) karga.host.recheckMicrophonePermission() }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
     // K58: in the demo, what would reach a server opens the call-to-action sheet instead; `live` is a paired server
     val live = demo == null
     val demoAsk: () -> Unit = demo?.ask ?: {}
@@ -448,13 +463,25 @@ internal fun KargaChatStage(
         onVoiceCancel = karga.host::cancelRecording,
         onVoiceFinish = karga.host::finishRecording,
         micPermission = ui.micPermission,
+        serverName = serverName,
+        // F07.02: "While using the app" asks Android; "Don't allow" and Back only put the question away
         onMicAllow = { attachments.microphone() },
-        onMicDeny = { karga.host.microphonePermissionAnswered(false) },
+        onMicDeny = karga.host::microphonePermissionDeclined,
         onDictationChip = { review = true },
         // F09.01 → F09.05: Retry runs the clean-up again on the raw words
         onRetryRefinement = karga.chat::refine,
+        // F08.02 / F08.05: Keep only closes the review; Use switches the draft and closes it, and the chip says which
+        // version is there
         dictationReview = review,
-        onUseOriginal = karga.chat::useOriginal,
+        onUseOriginal = {
+            karga.chat.useOriginal()
+            review = false
+        },
+        onUseRefined = {
+            karga.chat.useRefined()
+            review = false
+        },
+        onKeepRefined = { review = false },
         onReviewClose = { review = false },
         // the demo shows the mic (its settings are not a server's), and a tap opens the sheet
         speech = if (live) speechForRoute(dictationOn, ui.speech) else KargaSpeech.Ready,
@@ -462,6 +489,8 @@ internal fun KargaChatStage(
         dictationSheet = ui.sheet,
         onDictationRetry = karga.host::retryTranscription,
         onDictationDiscard = karga.host::discardTranscription,
+        // F09.03: the app's page in Android's settings; the notice stays under it, and a return looks at the mic again
+        onOpenSettings = { context.openAppSettings() },
         onNotNow = karga.host::discardTranscription,
         onApproval = { karga.chat.answerApproval(it) },
         // BL-21: each action acts on the reply it stands under, old or new, and closes the sheet first. Retry sends that

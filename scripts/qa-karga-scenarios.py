@@ -313,6 +313,52 @@ def shared_file_refused(phone, rig):
         raise Failed("a share was sent by itself")
 
 
+@scenario("BL-23")
+def microphone_refused(phone, rig):
+    """The microphone is refused twice, by Karga's question and by Android's: typing goes on, and a yes in the settings is seen without a restart."""
+    rig.offer_dictation()
+    phone.stop()  # the next start reads it as it connects
+    new_chat(phone)
+    question, off = "Allow Karga to record audio?", "Microphone is off for Karga"
+    phone.tap("Dictate")
+    phone.wait(question)
+    phone.tap("Don't allow")
+    phone.wait_gone(question)
+    phone.type("typed")
+    phone.wait("typed")
+    phone.shell("input keyevent " + "KEYCODE_DEL " * 6)
+    phone.tap("Dictate")
+    phone.tap("While using the app")
+    phone.tap(re.compile("^(Deny|Don.t allow)$", re.I))  # Android's own dialog
+    phone.wait(off)
+    phone.shot("microphone-off")
+    running = phone.pid()
+    phone.tap("Open settings")
+    # the switches of that page, not `pm grant`: that one leaves Android's audio service refusing
+    permissions = re.compile("^(App )?permissions$", re.I)
+    for _ in range(4):
+        if phone.find(permissions):
+            break
+        phone.shell("input swipe 540 1500 540 900 400")
+        time.sleep(1)
+    phone.tap(permissions)
+    phone.tap(re.compile("^Microphone$", re.I))
+    phone.tap(re.compile("^(Allow|Allow only while using the app|While using the app)$"))
+    for _ in range(8):  # back out of the pages, to Karga or to the home screen, as the phone has it
+        if re.search(rf"launcher|{re.escape(device.PACKAGE)}/", phone.shell("dumpsys window | grep mCurrentFocus")):
+            break
+        phone.shell("input keyevent KEYCODE_BACK")
+        time.sleep(1.5)
+    phone.start()
+    phone.wait_gone(off)
+    if phone.pid() != running:
+        raise Failed("the app was started anew, so this proves nothing")
+    phone.tap("Dictate")
+    phone.wait("Cancel recording")
+    phone.shot("recording")
+    phone.tap("Cancel recording")
+
+
 def drive_the_release():
     """The scripts drive the app's real name from here on. An emulator's own answer is asked for first: on a phone that
     name is somebody's chat."""

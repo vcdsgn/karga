@@ -3,10 +3,7 @@ package com.karga.android.ui.onboarding
 import android.Manifest
 import android.app.Activity
 import android.content.Context
-import android.content.Intent
 import android.content.pm.PackageManager
-import android.net.Uri
-import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.Composable
@@ -21,6 +18,7 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.LifecycleOwner
+import com.karga.android.ui.karga.kit.openAppSettings
 import com.karga.android.ui.karga.pairing.CameraFeed
 import com.karga.android.ui.karga.pairing.FEED_START_TIMEOUT_MS
 import com.karga.android.ui.karga.pairing.KargaCameraBlockedScreen
@@ -59,7 +57,7 @@ internal fun KargaCameraStage(
         if ((context as? Activity)?.shouldShowRequestPermissionRationale(Manifest.permission.CAMERA) == true) {
             askForCamera()
         } else {
-            openAppSettings(context)
+            context.openAppSettings()
         }
     }
 
@@ -102,9 +100,3 @@ internal fun KargaCameraStage(
 
 private fun isCameraGranted(context: Context): Boolean =
     ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
-
-private fun openAppSettings(context: Context) {
-    val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", context.packageName, null))
-        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-    context.startActivity(intent)
-}

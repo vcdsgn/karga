@@ -753,6 +753,8 @@ internal fun KargaChatScreen(
             }
         }
         if (micPermission) {
+            // BL-23: Back is "Don't allow": the question goes away, and nothing else shows
+            BackHandler(onBack = onMicDeny)
             KargaPermissionOverlay(
                 title = KargaVoiceScreenCopy.MIC_TITLE,
                 body = KargaVoiceScreenCopy.MIC_BODY.format(serverName ?: "this server"),

@@ -157,7 +157,7 @@ Written 2026-12-22 from a read of the whole repository at `a2ff4516`, the open i
 | Server push | `C/observer.rs` | BL-05 |
 | Chat core | `A/ui/karga/chat/GatewayChatPort.kt`, `A/ui/chat/TypedChat.kt` | BL-61, BL-63, BL-54, BL-57, BL-56, BL-40, BL-31, BL-32 |
 | Notices | `A/notify/`, `A/ClientRuntime.kt`, `A/MainActivity.kt` | BL-14, BL-15, BL-62, BL-35, BL-33 |
-| Screens | `A/ui/chat/KargaChatScreen.kt`, `KargaChatStage.kt`, `KargaChatsHost.kt` | BL-23 to BL-27, then BL-36, BL-37, BL-46 |
+| Screens | `A/ui/chat/KargaChatScreen.kt`, `KargaChatStage.kt`, `KargaChatsHost.kt` | BL-24 to BL-27, BL-64, then BL-36, BL-37, BL-46 |
 | Mac | `karga-client-macos/` | BL-50, BL-51, BL-52 |
 | Any | tools, CI, single files | BL-17, BL-30, BL-34, BL-38, BL-39, BL-42 to BL-45, BL-47, BL-53, BL-55, BL-60 |
 
@@ -253,17 +253,6 @@ A return to a reply that ended meanwhile, also with a background job that ends a
 
 ### Stage 2: every control does what it says
 
-#### BL-23 The dictation sheets' buttons work
-Lane: screens · Size S · Priority 2 · F08.02, F08.05, F09.03 · *Read*
-
-**Why.** Unwired in `KargaChatStage`: "Open settings" on the microphone-off sheet, "Keep" in the review, "Use refined" in the review of an original draft, and the server's name in all of them.
-
-**Change.** Open settings goes to the app's page in Android's settings, and the microphone is checked again on return. Keep closes the review. Use refined calls `chat.useRefined()`. Pass the server's name.
-
-**Tests.** One per button, through the stage and not the screen alone.
-
-**Done.** Microphone refused, then allowed from the sheet, on a device: dictation works without a restart.
-
 #### BL-24 The drawer does what a tap asks
 Lane: screens · Size M · Priority 1 · F17 · *Read*
 
@@ -304,10 +293,21 @@ Lane: screens · Size M · Priority 3 · F17.03 · *Read*
 
 **Done.** A chat outside the first pages is found on a device.
 
-#### BL-27 A control that is not wired fails the build
-Lane: screens, after BL-23 to BL-25 · Size S · Priority 2 · New
+#### BL-64 Sentences name the server and the reason they mean
+Lane: screens · Size S · Priority 2 · New · *Read*
 
-**Why.** BL-14, sharing into Karga, the actions under a reply, the tool detail and BL-23 to BL-24 are one fault made seven times: a screen built and tested alone, with a do-nothing default for each callback, and never connected. 4,220 tests did not see it, because they test the screen and not the route.
+**Why.** Some sentences still carry the frames' sample server: "removed from studio" (`KargaChatsCopy.deleteBody`), "on studio" in `KargaSecretCopy.SECRET_HELPER`, `PASSWORD_HELPER` and `SAVED_TOAST`, `KargaApprovalCopy.ALWAYS_DETAIL` and `KargaSettings`' `CLEAN_UP_DETAIL`. An answered approval says "this server" where its dialog names it. Two more say what may not be true: a recording that cannot start for another reason than the permission (another app holds the microphone) reads "Microphone is off for Karga"; and the microphone question says "Audio goes only to <server> for transcription." also where that server sends it on to the user's own speech API (K51).
+
+**Change.** Pass the server's name, as the dictation sheets have it. A capture that failed with the permission there says so ("The microphone is in use by another app."). With an outside API the question reads "Audio goes to <server>, which sends it to your speech API." New copy is a draft until it is approved.
+
+**Tests.** Each sentence with a server of another name; a source check that no copy says "studio".
+
+**Done.** No sentence on a device names a server the phone is not paired with.
+
+#### BL-27 A control that is not wired fails the build
+Lane: screens, after BL-24 and BL-25 · Size S · Priority 2 · New
+
+**Why.** BL-14, sharing into Karga, the actions under a reply, the tool detail, the dictation sheets and BL-24 are one fault made seven times: a screen built and tested alone, with a do-nothing default for each callback, and never connected. 4,220 tests did not see it, because they test the screen and not the route.
 
 **Change**
 1. Take the do-nothing defaults off the callbacks of `KargaChatScreen`, `KargaChatRoute` and the hosts; previews and tests pass their own.

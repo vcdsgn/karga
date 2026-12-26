@@ -10,6 +10,7 @@ import contextlib
 import importlib.util
 import os
 import re
+import secrets
 import shutil
 import subprocess
 import sys
@@ -95,6 +96,17 @@ class Rig:
                 self.process.kill()
                 self.process.wait()
             self.process = None
+
+    def offer_dictation(self):
+        """The server has dictation set up, over a speech API that is never asked: the microphone is on screen, and no
+        recording has anywhere to go. The phone reads this as it connects."""
+        self.stop_core()
+        secret = self.folder / "dictation.secret"
+        secret.write_text(secrets.token_hex(32))
+        secret.chmod(0o600)
+        with open(self.config, "a") as config:
+            config.write(f'\n[dictation]\nprovider = "api"\nurl = "https://192.0.2.1/v1"\nmodel = "none"\nsecret_file = "{secret}"\n')
+        self.start_core()
 
     def restart(self, seconds_down=2.0):
         """The whole server goes and comes back: karga-core, and Hermes as a new process."""

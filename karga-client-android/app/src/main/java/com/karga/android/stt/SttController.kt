@@ -27,7 +27,10 @@ import kotlin.random.Random
  *     │                │                  │
  *     │                └────cancel────────┴──▶ idle (partial discarded, no Final)
  *     │
- *     └──begin w/o permission──▶ needsPermission ──granted──▶ recording
+ *     └──begin w/o permission──▶ needsPermission ──Android's yes──▶ recording
+ *                                     │
+ *                                     ├──our "Don't allow" / Back──▶ idle, nothing else shown
+ *                                     └──Android's own no──▶ failed(Mic): the microphone-off notice (F09.03)
  *
  * Errors (engine/capture/timeout) land in [VoiceState.Failed] and clear on
  * the next begin. Partials are cumulative; the Final text is emitted once
@@ -228,7 +231,10 @@ class SttController(
      */
     private var settleSignal: CompletableDeferred<Unit>? = null
 
-    /** Activity permission result overrides the ambient check until the next query cycle. */
+    /**
+     * A yes from Android's own dialog, kept for the take it starts. A no is never kept: the microphone is Android's
+     * to give later, in its settings.
+     */
     private var permissionOverride: Boolean? = null
 
     /** B0: whether the engine can transcribe — drives mic availability downstream. */
@@ -594,14 +600,38 @@ class SttController(
         _state.value = VoiceState.Idle // discard — no FinalText event
     }
 
+    /**
+     * Android's answer to its own dialog (F07.02 "While using the app"). A yes starts the take. A no is the
+     * microphone-off notice (F09.03): [VoiceState.Failed] for the microphone, with nothing to retry. A no is never
+     * remembered, so the next tap on the mic asks Android's own state again, and a microphone allowed meanwhile in
+     * Android's settings is seen then.
+     */
     fun onPermissionResult(granted: Boolean) {
-        permissionOverride = granted
+        permissionOverride = if (granted) true else null
         if (_state.value != VoiceState.NeedsPermission) return
         if (granted) {
             begin()
         } else {
-            // stay in NeedsPermission: the card explains + offers retry
+            _state.value = VoiceState.Failed(MICROPHONE_REFUSED_MESSAGE, SttFailureReason.Mic, canRetry = false)
         }
+    }
+
+    /**
+     * "Don't allow" or Back on Karga's own question (F07.02): the person's, not Android's refusal. The question goes
+     * away and nothing else shows; the next tap on the mic asks again.
+     */
+    fun declinePermission() {
+        if (_state.value == VoiceState.NeedsPermission) _state.value = VoiceState.Idle
+    }
+
+    /**
+     * The app is back (ON_RESUME), as from Android's settings: the microphone is looked at again. The microphone-off
+     * notice (F09.03) closes when the permission is there now; not there, it stays. Nothing records by itself: the
+     * next tap on the mic does.
+     */
+    fun recheckPermission() {
+        val current = _state.value
+        if (current is VoiceState.Failed && current.reason == SttFailureReason.Mic && permitted()) _state.value = VoiceState.Idle
     }
 
     fun retryAfterPermissionDenied() {
@@ -850,6 +880,9 @@ class SttController(
 
         private const val TAKE_ID_LENGTH = 8
         private const val TAKE_ID_ALPHABET = "abcdefghijklmnopqrstuvwxyz0123456789"
+
+        /** The failure's message for a microphone Android refused; the composer draws the notice (F09.03) from the reason alone. */
+        private const val MICROPHONE_REFUSED_MESSAGE = "the microphone was not allowed"
 
         /** The idle meter window — a flat row the composer can render as soon as a take starts. */
         val EMPTY_LEVELS: List<Float> = List(VoiceLevelMeter.WINDOW) { 0f }
