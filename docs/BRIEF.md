@@ -157,7 +157,7 @@ Written 2026-12-22 from a read of the whole repository at `a2ff4516`, the open i
 | Server push | `C/observer.rs` | BL-05 |
 | Chat core | `A/ui/karga/chat/GatewayChatPort.kt`, `A/ui/chat/TypedChat.kt` | BL-61, BL-63, BL-54, BL-57, BL-56, BL-40, BL-31, BL-32 |
 | Notices | `A/notify/`, `A/ClientRuntime.kt`, `A/MainActivity.kt` | BL-14, BL-15, BL-62, BL-35, BL-33 |
-| Screens | `A/ui/chat/KargaChatScreen.kt`, `KargaChatStage.kt`, `KargaChatsHost.kt` | BL-65, BL-64, then BL-36, BL-37, BL-46 |
+| Screens | `A/ui/chat/KargaChatScreen.kt`, `KargaChatStage.kt`, `KargaChatsHost.kt` | BL-65, BL-64, BL-66, then BL-36, BL-37, BL-46 |
 | Mac | `karga-client-macos/` | BL-50, BL-51, BL-52 |
 | Any | tools, CI, single files | BL-17, BL-30, BL-34, BL-38, BL-39, BL-42 to BL-45, BL-47, BL-53, BL-55, BL-60 |
 
@@ -169,6 +169,8 @@ Written 2026-12-22 from a read of the whole repository at `a2ff4516`, the open i
 Lane: server push · Size M · Priority 1 · New · Built; the device step is open
 
 The wake watcher rings at once, and once per prompt, for the events and the requests by which Hermes asks, for a prompt that already waits when it attaches to a chat, and for a chat it does not hold (DESIGN.md, Notifications).
+
+**Left.** Not run: a server in Instant mode that a test phone is paired with.
 
 **Done.** On a device in Instant mode, with the app closed: a command that needs approval brings a notice, and the tap opens the card (BL-14).
 
@@ -183,6 +185,8 @@ A tap on a reply's or a question's notice opens its chat, over another one and f
 Lane: notices · Size S · Priority 2 · D4 · Built; the device step is open
 
 A wake whose news was skipped by choice is served (DESIGN.md, Notifications). What a wake that finds nothing for this user does is V's open question (§6, decision V4).
+
+**Left.** Not run: a server in Instant mode that a test phone is paired with.
 
 **Done.** On a device in Instant mode with one bot muted, a finished turn there leaves the shade empty.
 
@@ -276,6 +280,19 @@ Lane: screens · Size S · Priority 1 · New · *Read*
 **Done.** A long test chat is compressed on a device, and the counters fall.
 
 ### Stage 3: fast on a long chat and a slow link
+
+#### BL-66 A stored chat comes up as fast as before its tools were drawn
+Lane: screens · Size M · Priority 2 · New · *Measured*, the cause not proven
+
+**Why.** Two tables of `scripts/bench-karga-device.py --quick` on the build of 2026-12-26, against the three of BL-30 on the same phone, for the chat of 5,000 rows: opening it took 1,891 and 2,110 ms (1,358 to 1,373 before), a cold start to its transcript 4,928 and 4,757 ms (3,986 to 4,139 before). With 50 rows the cold start was 3,725 and 4,085 ms (2,943 to 3,088 before). The time to the composer did not change (about 2,000 ms), so the phone was not slower as a whole. Slow frames while the drawer scrolls were 11.9 % and 5.6 % (3 to 5 % before). The older build could not be measured beside it on the same day: the link to the phone failed at pairing each time.
+
+What changed for a stored chat in between is that each tool call is a row with its input and output (F10.03), made for the whole transcript as it is read, though one screen of it is drawn.
+
+**Change.** Measure both builds on one day first. If it holds, make a call's detail when its row is tapped, not when the transcript is read, and look at what the first frame draws. BL-31 shortens what is read at all.
+
+**Tests.** The bench before and after; a unit test that reading a transcript makes no detail.
+
+**Done.** The numbers for 5,000 rows are within BL-30's.
 
 #### BL-30 Speed is measured before it is changed
 Lane: any, first of this stage · Size S · Priority 1 · Needs V10
