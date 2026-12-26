@@ -46,6 +46,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -343,11 +344,14 @@ class KargaShareRouteTest {
         runReply()
         val picture = files.add("p.jpg", byteArrayOf(1), name = "p.jpg")
         val file = files.add("notes.txt", byteArrayOf(1), name = "notes.txt", mime = "text/plain")
+        // every line said, as it comes: it goes by itself, and a slow decode of the picture can outlast it
+        val said = mutableListOf<String>()
+        scope.launch { live.chat.state.collect { state -> state.composerNote?.let(said::add) } }
         share(intent(picture, file, type = "*/*"))
         assertEquals(listOf("p.jpg"), state().staged.map { it.attachment.name })
         ready()
         assertTrue("the file still waits", ShareIntake.pending.value.single() is Shared.Attachment)
-        compose.waitUntil(10_000) { state().composerNote == WHEN_CONNECTED }
+        compose.waitUntil(10_000) { WHEN_CONNECTED in said }
     }
 
     @Test
