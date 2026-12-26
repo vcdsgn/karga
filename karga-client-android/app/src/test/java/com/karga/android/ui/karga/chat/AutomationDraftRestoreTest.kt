@@ -33,6 +33,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import com.karga.android.debug.KargaChatRoutePreview
 
 /**
  * A theme change recreates the activity, every evening at sunset when the system switches to dark. Found on the
@@ -71,7 +72,7 @@ class AutomationDraftRestoreTest {
         val live = KargaLiveChat(scope, SttController(mic, StubEngine(), scope, hasMicrophonePermission = { false }), { SttSettings() }, port)
         // the tester owns setContent: that is how it captures and replays the saved state
         val restoration = StateRestorationTester(compose)
-        restoration.setContent { KargaChatRoute(live, dictationOn = false, serverHost = "studio") }
+        restoration.setContent { KargaChatRoutePreview(live, dictationOn = false, serverHost = "studio") }
         compose.onNodeWithContentDescription("Menu").performClick()
         compose.onNodeWithText("Automations").performClick()
         compose.onNodeWithText("Disk check").assertIsDisplayed()

@@ -16,7 +16,6 @@ import com.karga.android.ui.karga.chat.KargaApprovalState
 import com.karga.android.ui.karga.chat.KargaDictationSheet
 import com.karga.android.ui.karga.chat.KargaToolStatus
 import com.karga.android.ui.karga.chat.KargaSpeech
-import com.karga.android.ui.karga.chat.KargaSuggestion
 import com.karga.android.ui.karga.chat.KargaVoiceState
 import com.karga.android.ui.karga.pairing.CameraFeed
 import com.karga.android.ui.karga.pairing.KargaCameraBlockedScreen
@@ -30,6 +29,7 @@ import com.karga.android.ui.karga.pairing.KargaPasteLinkScreen
 import com.karga.android.ui.karga.pairing.KargaPermissionScreen
 import com.karga.android.ui.karga.pairing.KargaUnreachableScreen
 import com.karga.android.ui.onboarding.SplashScreen
+import com.karga.android.debug.KargaChatScreenPreview
 
 /** One state from the approved Figma frames, with fixed sample data. Debug builds only. */
 internal class DebugState(val group: String, val name: String, val render: @Composable () -> Unit)
@@ -41,12 +41,6 @@ private const val RAW = "uh check why the the nightly backup failed and uh tell 
 private const val APPENDED = "Check the nightly backup. Also check the photo sync job."
 private const val APPENDED_RAW = "uh check the nightly backup also the photo sync job"
 
-private val suggestions = listOf(
-    KargaSuggestion("Check my server", "disk, services, backups"),
-    KargaSuggestion("Summarize my inbox", "since yesterday"),
-    KargaSuggestion("Continue the NAS plan", "from Tuesday"),
-    KargaSuggestion("What runs tonight?", "scheduled automations"),
-)
 private val reasoning = TurnReasoning("Thought for 6s", "The job log ends with \"No space left on device\". Check disk usage first, then list old snapshots before proposing deletion.")
 private val readLog = ToolCall(
     ToolCall.Kind.File, "Read log", "/var/log/backup/nightly.log", running = false,
@@ -82,14 +76,13 @@ private fun chat(
     messageSheet: Boolean = false,
     toast: String? = null,
     micPermission: Boolean = false,
-    suggestionList: List<KargaSuggestion> = emptyList(),
     // the frames say "Good evening" (F05.03): fixed here, so a capture does not change with the hour it is taken in
     greeting: String = "Good evening",
 ): @Composable () -> Unit = {
-    KargaChatScreen(
-        state = state, model = "Sonnet 4.5", subtitle = "studio · karga", suggestions = suggestionList, greeting = greeting,
+    KargaChatScreenPreview(
+        state = state, model = "Sonnet 4.5", subtitle = "studio · karga", greeting = greeting,
         dictationOn = dictationOn, onDraftChange = {}, onSend = {}, onNewChat = {}, onMenu = {}, onModel = {},
-        onSuggestion = {}, onAttach = {}, onDictate = {},
+        onDictate = {},
         voice = voice, dictationReview = review, dictationSheet = sheet, speech = speech,
         toolDetail = toolDetail, messageSheetFor = state.turns.lastOrNull().takeIf { messageSheet }, toast = toast,
         micPermission = micPermission, serverName = "studio",
@@ -99,8 +92,8 @@ private fun chat(
 internal fun karga_states(): List<DebugState> = listOf(
     // The one state a paired phone never reaches on its own: the first-run splash.
     DebugState("First run F00", "F00.01 splash", { SplashScreen(onDone = {}) }),
-    DebugState("Chat F05–F06", "F05.03 home, dictation off", chat(TypedChatState(), dictationOn = false, suggestionList = suggestions)),
-    DebugState("Chat F05–F06", "F06.01 home, dictation on", chat(TypedChatState(), suggestionList = suggestions)),
+    DebugState("Chat F05–F06", "F05.03 home, dictation off", chat(TypedChatState(), dictationOn = false)),
+    DebugState("Chat F05–F06", "F06.01 home, dictation on", chat(TypedChatState())),
     DebugState("Chat F05–F06", "F06.02 typing", chat(TypedChatState(draft = PROMPT))),
     DebugState("Chat F05–F06", "F06.03 thinking", chat(TypedChatState(turns = listOf(TypedChatTurn(QUESTION, status = TypedChatTurn.Status.Sending))))),
     DebugState("Chat F05–F06", "F06.04 working", chat(TypedChatState(turns = listOf(TypedChatTurn(QUESTION, status = TypedChatTurn.Status.Sending, reasoning = TurnReasoning("Thinking"), tools = listOf(readLog, runningDf)))))),

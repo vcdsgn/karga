@@ -13,6 +13,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import com.karga.android.debug.KargaChatScreenPreview
 
 /**
  * The agent is still working (V, 2026-11-26: the dots vanished after the first token or tool, and a quiet agent
@@ -28,10 +29,10 @@ class WorkingLineTest {
 
     private fun shown(turn: TypedChatTurn): Int {
         compose.setContent {
-            KargaChatScreen(
-                state = TypedChatState(turns = listOf(turn)), model = "glm-5.3", subtitle = "studio", suggestions = emptyList(),
+            KargaChatScreenPreview(
+                state = TypedChatState(turns = listOf(turn)), model = "glm-5.3", subtitle = "studio",
                 dictationOn = false, onDraftChange = {}, onSend = {}, onNewChat = {}, onMenu = {}, onModel = {},
-                onSuggestion = {}, onAttach = {}, onDictate = {},
+                onDictate = {},
             )
         }
         // past the quiet stretch after the last text, and past the fade

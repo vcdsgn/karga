@@ -24,6 +24,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import com.karga.android.debug.KargaChatScreenPreview
 
 /**
  * A turn that failed is not the user's Stop (karga-dev #13). Hermes ends it with `status: "error"` and its own
@@ -137,10 +138,10 @@ class FailedTurnScreenTest {
 
     private fun show(turn: TypedChatTurn, onRetry: () -> Unit = {}) {
         compose.setContent {
-            KargaChatScreen(
-                state = TypedChatState(turns = listOf(turn)), model = "glm-5.3", subtitle = "studio", suggestions = emptyList(),
+            KargaChatScreenPreview(
+                state = TypedChatState(turns = listOf(turn)), model = "glm-5.3", subtitle = "studio",
                 dictationOn = false, onDraftChange = {}, onSend = {}, onNewChat = {}, onMenu = {}, onModel = {},
-                onSuggestion = {}, onAttach = {}, onDictate = {},
+                onDictate = {},
                 onMessageAction = { action, _ -> if (action == KargaMessageAction.Retry) onRetry() },
             )
         }

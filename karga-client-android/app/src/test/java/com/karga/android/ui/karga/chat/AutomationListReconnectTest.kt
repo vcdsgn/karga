@@ -31,6 +31,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import com.karga.android.debug.KargaChatRoutePreview
 
 /**
  * A list that could not be fetched while reconnecting keeps its old rows without a word. Found on the S9 after an
@@ -83,7 +84,7 @@ class AutomationListReconnectTest {
             override fun stop() = Unit
         }
         val live = KargaLiveChat(scope, SttController(mic, StubEngine(), scope, hasMicrophonePermission = { false }), { SttSettings() }, port)
-        compose.setContent { KargaChatRoute(live, dictationOn = false, serverHost = "studio") }
+        compose.setContent { KargaChatRoutePreview(live, dictationOn = false, serverHost = "studio") }
         compose.onNodeWithContentDescription("Menu").performClick()
         compose.onNodeWithText("Automations").performClick()
     }

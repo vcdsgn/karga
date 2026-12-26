@@ -28,6 +28,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import com.karga.android.debug.KargaChatRoutePreview
 
 /**
  * A sheet opened from the top bar puts the keyboard away. Found on the S9: the model sheet opened behind the keys
@@ -58,7 +59,7 @@ class ModelSheetKeyboardTest {
             override fun stop() = Unit
         }
         val live = KargaLiveChat(scope, SttController(mic, StubEngine(), scope, hasMicrophonePermission = { false }), { SttSettings() }, Port)
-        compose.setContent { KargaChatRoute(live, dictationOn = false, serverHost = "studio") }
+        compose.setContent { KargaChatRoutePreview(live, dictationOn = false, serverHost = "studio") }
 
         val composer = compose.onAllNodes(hasSetTextAction()).onFirst()
         composer.performClick()

@@ -25,6 +25,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import com.karga.android.debug.KargaChatScreenPreview
 
 /** Flow 07–08 dictated text: F07.05 / F08.01 refined draft, F08.02 review, F08.03 original, F07.06 / F08.04 sent. */
 @RunWith(RobolectricTestRunner::class)
@@ -53,10 +54,10 @@ class DictationStatesTest {
         dictationReview: Boolean = false,
     ) {
         compose.setContent {
-            KargaChatScreen(
-                state = state, model = "Sonnet 4.5", subtitle = "studio · karga", suggestions = emptyList(),
+            KargaChatScreenPreview(
+                state = state, model = "Sonnet 4.5", subtitle = "studio · karga",
                 dictationOn = true, onDraftChange = {}, onSend = {}, onNewChat = {}, onMenu = {}, onModel = {},
-                onSuggestion = {}, onAttach = {}, onDictate = {},
+                onDictate = {},
                 onDictationChip = { taps.chip++ },
                 dictationReview = dictationReview,
                 serverName = "studio",

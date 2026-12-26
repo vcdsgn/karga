@@ -25,6 +25,7 @@ import java.util.Locale
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import org.json.JSONObject
+import com.karga.android.debug.KargaChatScreenPreview
 
 /**
  * DEBUG ONLY: a reply replayed into the real chat screen at a fixed delta cadence, and what it costs. Nothing here
@@ -53,19 +54,16 @@ class KargaReplayActivity : ComponentActivity() {
         val text = ReplayText.forScenario(scenario, chars)
         setContent {
             val state by chat.collectAsState()
-            KargaChatScreen(
+            KargaChatScreenPreview(
                 state = state,
                 model = "replay",
                 subtitle = "karga · replay (debug)",
-                suggestions = emptyList(),
                 dictationOn = false,
                 onDraftChange = {},
                 onSend = {},
                 onNewChat = {},
                 onMenu = {},
                 onModel = null,
-                onSuggestion = {},
-                onAttach = {},
                 onDictate = {},
             )
             LaunchedEffect(Unit) { replay(scenario, text, delta, intervalMs) }

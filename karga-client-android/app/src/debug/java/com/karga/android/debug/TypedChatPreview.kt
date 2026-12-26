@@ -13,16 +13,10 @@ import com.karga.android.ui.chat.TypedChatState
 import com.karga.android.ui.chat.TypedChatTurn
 import com.karga.android.ui.chat.ToolCall
 import com.karga.android.ui.chat.TypedChatUpdate
-import com.karga.android.ui.karga.chat.KargaSuggestion
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.flow
+import com.karga.android.debug.KargaChatScreenPreview
 
-private val suggestions = listOf(
-    KargaSuggestion("Check my server", "disk, services, backups"),
-    KargaSuggestion("Summarize my inbox", "since yesterday"),
-    KargaSuggestion("Continue the NAS plan", "from Tuesday"),
-    KargaSuggestion("What runs tonight?", "scheduled automations"),
-)
 
 private const val PreviewSubtitle = "studio · karga"
 private const val PreviewModel = "Sonnet 4.5"
@@ -42,19 +36,16 @@ internal fun FixtureTypedChat(port: TypedChatPort = fixtureChatPort, dictationOn
     val scope = rememberCoroutineScope()
     val controller = remember(port, scope) { TypedChatController(port, scope) }
     val state by controller.state.collectAsState()
-    KargaChatScreen(
+    KargaChatScreenPreview(
         state = state,
         model = PreviewModel,
         subtitle = PreviewSubtitle,
-        suggestions = suggestions,
         dictationOn = dictationOn,
         onDraftChange = controller::edit,
         onSend = controller::send,
         onNewChat = controller::newChat,
         onMenu = {},
         onModel = {},
-        onSuggestion = { controller.edit(it.title) },
-        onAttach = {},
         onDictate = {},
     )
 }
@@ -65,18 +56,15 @@ private fun ChatHomePreview() = FixtureTypedChat(dictationOn = false)
 
 @Preview(name = "F06.06 done · dictation on", widthDp = 412, heightDp = 915)
 @Composable
-private fun ChatDonePreview() = KargaChatScreen(
+private fun ChatDonePreview() = KargaChatScreenPreview(
     state = TypedChatState(turns = listOf(TypedChatTurn("Why did the nightly backup fail?", FixtureReply, TypedChatTurn.Status.Complete))),
     model = PreviewModel,
     subtitle = PreviewSubtitle,
-    suggestions = suggestions,
     dictationOn = true,
     onDraftChange = {},
     onSend = {},
     onNewChat = {},
     onMenu = {},
     onModel = {},
-    onSuggestion = {},
-    onAttach = {},
     onDictate = {},
 )

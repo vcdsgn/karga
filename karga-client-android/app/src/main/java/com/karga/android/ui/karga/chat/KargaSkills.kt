@@ -81,11 +81,12 @@ internal fun KargaCapabilitiesScreen(
                     com.karga.android.ui.karga.kit.KargaSkeletonList(count = 6, rowHeight = 56.dp, subtitle = tab != 0, leading = true, modifier = Modifier.padding(horizontal = 12.dp))
                 }
             } else when (tab) {
+                // Skills, MCP and memory are lists, not menus (F23): no page opens from a row, so a row takes no tap
                 0 -> groups.forEach { group ->
                     KargaSettingsGroup(label = group.category) {
                         group.names.forEach { name ->
                             // the row glyph is a decision to confirm (requests section 30): the generic bulb
-                            KargaSettingsRow(icon = R.drawable.karga_chat_bulb, label = name, end = KargaSettingEnd.None, onClick = {})
+                            KargaSettingsRow(icon = R.drawable.karga_chat_bulb, label = name, end = KargaSettingEnd.None)
                         }
                     }
                 }
@@ -117,7 +118,6 @@ internal fun KargaCapabilitiesScreen(
                             label = server.name,
                             detail = mcpStatusLine(server.connected, server.needsAuth, server.disabled),
                             end = KargaSettingEnd.Value(server.transport),
-                            onClick = {},
                         )
                     }
                 }
@@ -129,7 +129,6 @@ internal fun KargaCapabilitiesScreen(
                             label = if (memory.active.isBlank()) "Built-in memory" else memoryProviderTitle(memory.active),
                             detail = active?.description?.ifBlank { null },
                             end = active?.let { KargaSettingEnd.Value(memoryStatusLabel(it.status)) } ?: KargaSettingEnd.None,
-                            onClick = {},
                         )
                     }
                     KargaSettingsGroup(label = "Built-in memory") {
@@ -138,7 +137,6 @@ internal fun KargaCapabilitiesScreen(
                                 icon = R.drawable.karga_chat_bulb,
                                 label = builtinFileLabel(key),
                                 end = KargaSettingEnd.Value(attachmentSizeLabel(bytes)),
-                                onClick = {},
                             )
                         }
                     }
@@ -149,7 +147,6 @@ internal fun KargaCapabilitiesScreen(
                                 label = memoryProviderTitle(provider.name),
                                 detail = provider.description.ifBlank { null },
                                 end = KargaSettingEnd.Value(memoryStatusLabel(provider.status)),
-                                onClick = {},
                             )
                         }
                     }

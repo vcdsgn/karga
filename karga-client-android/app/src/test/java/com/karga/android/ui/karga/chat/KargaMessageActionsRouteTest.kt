@@ -43,6 +43,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import com.karga.android.debug.KargaChatRoutePreview
 
 /**
  * The actions under a reply act on the reply they stand under, old or new (BL-21, F10.04), through the real route over a
@@ -122,7 +123,7 @@ class KargaMessageActionsRouteTest {
     private fun show(port: Port, bots: KargaBotsPort = KargaBotsPort.None, withNotice: Boolean = false) {
         live = KargaLiveChat(scope, SttController(mic(), StubEngine(), scope, hasMicrophonePermission = { false }), { SttSettings() }, port)
         compose.setContent {
-            KargaChatRoute(
+            KargaChatRoutePreview(
                 live,
                 dictationOn = false,
                 serverHost = "studio",

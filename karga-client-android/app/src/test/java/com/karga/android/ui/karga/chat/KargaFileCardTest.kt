@@ -8,6 +8,7 @@ import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import com.karga.android.BuildConfig
+import com.karga.android.FileProviderRoots
 import com.karga.android.debug.FrameHostActivity
 import com.karga.android.domain.MediaDelivery
 import com.karga.android.domain.MediaKind
@@ -47,6 +48,8 @@ class KargaFileCardTest {
     fun attachLog() {
         outcomes.clear()
         MediaLog.attach { _, status, _ -> outcomes += status }
+        // the card shares the file through Android's provider, whose roots another test in this worker may have kept
+        FileProviderRoots.forget()
     }
 
     @After

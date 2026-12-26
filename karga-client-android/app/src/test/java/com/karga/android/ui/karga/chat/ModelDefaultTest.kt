@@ -43,6 +43,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import com.karga.android.debug.KargaChatRoutePreview
 
 /** The default for new chats (K54): the rules that need no view. */
 class ModelDefaultRulesTest {
@@ -192,7 +193,7 @@ class ModelSwitchFlowTest {
             override fun stop() = Unit
         }
         val live = KargaLiveChat(scope, SttController(mic, StubEngine(), scope, hasMicrophonePermission = { false }), { SttSettings() }, port)
-        compose.setContent { KargaChatRoute(live, dictationOn = false, serverHost = "studio", serverProfile = bot(), bots = bots, noticeOpen = opens, onNoticeOpened = { opens?.value = null }) }
+        compose.setContent { KargaChatRoutePreview(live, dictationOn = false, serverHost = "studio", serverProfile = bot(), bots = bots, noticeOpen = opens, onNoticeOpened = { opens?.value = null }) }
     }
 
     private fun await(text: String) {

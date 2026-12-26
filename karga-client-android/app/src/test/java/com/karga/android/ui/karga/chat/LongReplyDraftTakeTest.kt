@@ -32,6 +32,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import com.karga.android.debug.KargaChatScreenPreview
 
 /** Flow 31 (read a long reply), Flow 32 (recover a dictation take) and Flow 33 (full-screen composer). */
 @RunWith(RobolectricTestRunner::class)
@@ -58,10 +59,10 @@ class LongReplyDraftTakeTest {
         current = { state }
         replace = { state = it }
         compose.setContent {
-            KargaChatScreen(
-                state = state, model = "Sonnet 4.5", subtitle = "studio · karga", suggestions = emptyList(),
+            KargaChatScreenPreview(
+                state = state, model = "Sonnet 4.5", subtitle = "studio · karga",
                 dictationOn = true, onDraftChange = { state = state.copy(draft = it) }, onSend = { sends++ },
-                onNewChat = {}, onMenu = {}, onModel = {}, onSuggestion = {}, onAttach = {}, onDictate = {},
+                onNewChat = {}, onMenu = {}, onModel = {}, onDictate = {},
                 voice = voice, takeNotice = notice, dictationSheet = sheet, serverName = "studio",
                 greeting = "What should Hermes do?",
             )
@@ -211,10 +212,10 @@ class LongReplyDraftTakeTest {
         var voice by mutableStateOf<KargaVoiceState>(KargaVoiceState.Idle)
         var state by mutableStateOf(TypedChatState(draft = longDraft))
         compose.setContent {
-            KargaChatScreen(
-                state = state, model = "Sonnet 4.5", subtitle = "studio · karga", suggestions = emptyList(),
+            KargaChatScreenPreview(
+                state = state, model = "Sonnet 4.5", subtitle = "studio · karga",
                 dictationOn = true, onDraftChange = { state = state.copy(draft = it) }, onSend = {},
-                onNewChat = {}, onMenu = {}, onModel = {}, onSuggestion = {}, onAttach = {}, onDictate = { dictate++ },
+                onNewChat = {}, onMenu = {}, onModel = {}, onDictate = { dictate++ },
                 voice = voice, serverName = "studio", greeting = "What should Hermes do?",
             )
         }

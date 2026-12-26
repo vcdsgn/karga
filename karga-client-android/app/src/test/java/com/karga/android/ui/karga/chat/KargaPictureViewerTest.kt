@@ -64,6 +64,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import org.robolectric.shadows.ShadowDialog
+import com.karga.android.debug.KargaChatScreenPreview
 
 /**
  * The viewer (Flow 36: F36.03 fit, F36.04 immersive, F36.05 zoomed, F36.07 and F36.08 first and second of two; A1 a
@@ -469,11 +470,11 @@ class KargaPictureViewerTest {
         compose.setContent {
             val viewerState = rememberKargaViewer()
             Box(Modifier.fillMaxSize()) {
-                KargaChatScreen(
+                KargaChatScreenPreview(
                     state = TypedChatState(turns = (1..12).map { TypedChatTurn("Note $it", "Seen $it.", TypedChatTurn.Status.Complete) } +
                         TypedChatTurn("Make a landscape print of the valley.", "The valley at sundown.\n\nMEDIA:$valley", TypedChatTurn.Status.Complete)),
-                    model = "Sonnet 4.5", subtitle = "studio · karga", suggestions = emptyList(), dictationOn = false,
-                    onDraftChange = {}, onSend = {}, onNewChat = {}, onMenu = {}, onModel = {}, onSuggestion = {}, onAttach = {}, onDictate = {},
+                    model = "Sonnet 4.5", subtitle = "studio · karga", dictationOn = false,
+                    onDraftChange = {}, onSend = {}, onNewChat = {}, onMenu = {}, onModel = {}, onDictate = {},
                     media = media, mediaSession = { "s" }, mediaScope = scope, pictureDecoder = decoder,
                     onOpenPicture = viewerState::show,
                 )

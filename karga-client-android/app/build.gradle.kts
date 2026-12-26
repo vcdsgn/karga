@@ -180,6 +180,9 @@ android {
 
     testOptions {
         unitTests {
+            // EveryControlDoesSomethingTest composes the whole route once per scene, some sixty of them: Gradle's
+            // default of 512 MB for a test process is not enough beside the other classes
+            all { it.maxHeapSize = "1536m" }
             // Roborazzi/Robolectric need resources + assets (fonts, drawables)
             // to render the Compose states on the JVM.
             isIncludeAndroidResources = true

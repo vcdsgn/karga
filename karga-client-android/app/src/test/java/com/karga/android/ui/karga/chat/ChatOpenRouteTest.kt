@@ -29,6 +29,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import com.karga.android.debug.KargaChatRoutePreview
 
 /**
  * A stored chat opening through the real route (BL-10, BL-11): what waits is the outbox's, kept when it is typed, and
@@ -93,7 +94,7 @@ class ChatOpenRouteTest {
         }
         val live = KargaLiveChat(scope, SttController(mic, StubEngine(), scope, hasMicrophonePermission = { false }), { SttSettings() }, port)
         port.kept += WaitingMessage("kept while away", id = "kept-1")
-        compose.setContent { KargaChatRoute(live, dictationOn = false, serverHost = "studio") }
+        compose.setContent { KargaChatRoutePreview(live, dictationOn = false, serverHost = "studio") }
         compose.waitForIdle()
         assertTrue("nothing waits before the chat opens", live.chat.state.value.waiting.isEmpty())
 
@@ -124,7 +125,7 @@ class ChatOpenRouteTest {
             override fun stop() = Unit
         }
         val live = KargaLiveChat(scope, SttController(mic, StubEngine(), scope, hasMicrophonePermission = { false }), { SttSettings() }, port)
-        compose.setContent { KargaChatRoute(live, dictationOn = false, serverHost = "studio") }
+        compose.setContent { KargaChatRoutePreview(live, dictationOn = false, serverHost = "studio") }
         compose.waitForIdle()
         port.answers = false
         live.chat.submit("hello", "hello")

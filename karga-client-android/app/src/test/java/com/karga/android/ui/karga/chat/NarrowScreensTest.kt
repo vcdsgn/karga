@@ -19,6 +19,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import com.karga.android.debug.KargaChatScreenPreview
 
 /**
  * The main chat screens on the reported 360 × 740 dp phone. Each state is drawn at the narrow size, and the
@@ -43,10 +44,10 @@ class NarrowScreensTest {
         toolDetail: ToolDetail? = null,
     ) {
         compose.setContent {
-            KargaChatScreen(
-                state = state, model = "Sonnet 4.5", subtitle = "studio · karga", suggestions = emptyList(),
+            KargaChatScreenPreview(
+                state = state, model = "Sonnet 4.5", subtitle = "studio · karga",
                 dictationOn = true, onDraftChange = {}, onSend = {}, onNewChat = {}, onMenu = {}, onModel = {},
-                onSuggestion = {}, onAttach = {}, onDictate = {},
+                onDictate = {},
                 voice = voice,
                 serverName = "studio",
                 dictationReview = dictationReview,

@@ -109,6 +109,7 @@ class SecretFramesTest {
                 onPrimary = { saved++ },
                 onSkip = { skipped++ },
                 onClose = {},
+                onRemask = {},
             )
         }
         compose.onNodeWithTag(SECRET_FIELD_TAG).performTextInput("sk-test-0001")

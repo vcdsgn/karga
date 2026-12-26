@@ -51,6 +51,7 @@ import androidx.compose.ui.unit.dp
 import java.io.File
 import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowDialog
+import com.karga.android.debug.KargaChatRoutePreview
 
 /**
  * K58, on screen: "Try Demo" only where it is offered; the call-to-action sheet's copy and its two ways out; and the
@@ -124,7 +125,7 @@ class KargaDemoUiTest {
 
     private fun showChat() {
         compose.setContent {
-            KargaChatRoute(
+            KargaChatRoutePreview(
                 karga = demo.live,
                 dictationOn = true,
                 serverHost = KargaDemoCopy.STATUS,

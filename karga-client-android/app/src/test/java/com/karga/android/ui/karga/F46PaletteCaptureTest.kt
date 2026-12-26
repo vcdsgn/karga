@@ -27,6 +27,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import com.karga.android.debug.KargaChatScreenPreview
 
 /** Repeatable static captures. Never starts the app runtime or pairs a device. */
 @RunWith(RobolectricTestRunner::class)
@@ -108,11 +109,11 @@ class F46PaletteCaptureTest {
             "F05.01" to { confirm("Not set up") },
             "F05.02" to { paired(false) },
             "F05.04" to {
-                KargaChatScreen(
+                KargaChatScreenPreview(
                     state = TypedChatState(draft = "What changed on the server since Friday?"),
-                    model = "Sonnet 4.5", subtitle = "studio · karga", suggestions = emptyList(), dictationOn = false,
+                    model = "Sonnet 4.5", subtitle = "studio · karga", dictationOn = false,
                     onDraftChange = {}, onSend = {}, onNewChat = {}, onMenu = {}, onModel = {},
-                    onSuggestion = {}, onAttach = {}, onDictate = {},
+                    onDictate = {},
                 )
             },
         )

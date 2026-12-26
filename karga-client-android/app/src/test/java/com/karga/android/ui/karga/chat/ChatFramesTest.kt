@@ -29,6 +29,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import com.karga.android.debug.KargaChatScreenPreview
 
 /** F05.03 (home, dictation off) and F06.06 (done, dictation on): copy, composer variants, callbacks, renders. */
 @RunWith(RobolectricTestRunner::class)
@@ -38,13 +39,6 @@ class ChatFramesTest {
 
     @get:Rule
     val compose = createAndroidComposeRule<FrameHostActivity>()
-
-    private val suggestions = listOf(
-        KargaSuggestion("Check my server", "disk, services, backups"),
-        KargaSuggestion("Summarize my inbox", "since yesterday"),
-        KargaSuggestion("Continue the NAS plan", "from Tuesday"),
-        KargaSuggestion("What runs tonight?", "scheduled automations"),
-    )
 
     private fun save(name: String) {
         compose.waitForIdle()
@@ -56,22 +50,18 @@ class ChatFramesTest {
 
     @Test
     fun `F05 03 home shows the greeting and a send-first composer`() {
-        var picked: KargaSuggestion? = null
         compose.setContent {
             var draft by remember { mutableStateOf("") }
-            KargaChatScreen(
+            KargaChatScreenPreview(
                 state = TypedChatState(draft = draft),
                 model = "Sonnet 4.5",
                 subtitle = "studio · karga",
-                suggestions = suggestions,
                 dictationOn = false,
                 onDraftChange = { draft = it },
                 onSend = {},
                 onNewChat = {},
                 onMenu = {},
                 onModel = {},
-                onSuggestion = { picked = it },
-                onAttach = {},
                 onDictate = {},
             )
         }
@@ -90,11 +80,11 @@ class ChatFramesTest {
         var sent = 0
         compose.setContent {
             var draft by remember { mutableStateOf("") }
-            KargaChatScreen(
+            KargaChatScreenPreview(
                 state = TypedChatState(draft = draft),
-                model = "Sonnet 4.5", subtitle = "studio · karga", suggestions = suggestions, dictationOn = false,
+                model = "Sonnet 4.5", subtitle = "studio · karga", dictationOn = false,
                 onDraftChange = { draft = it }, onSend = { sent++ }, onNewChat = {}, onMenu = {}, onModel = {},
-                onSuggestion = {}, onAttach = {}, onDictate = {},
+                onDictate = {},
             )
         }
         compose.onNodeWithContentDescription("Ask anything").performTextInput("hello")
@@ -106,7 +96,7 @@ class ChatFramesTest {
     fun `F06 06 done shows the user turn, the prose answer and the dictation composer`() {
         var dictated = 0
         compose.setContent {
-            KargaChatScreen(
+            KargaChatScreenPreview(
                 state = TypedChatState(
                     turns = listOf(
                         TypedChatTurn(
@@ -116,9 +106,9 @@ class ChatFramesTest {
                         ),
                     ),
                 ),
-                model = "Sonnet 4.5", subtitle = "studio · karga", suggestions = suggestions, dictationOn = true,
+                model = "Sonnet 4.5", subtitle = "studio · karga", dictationOn = true,
                 onDraftChange = {}, onSend = {}, onNewChat = {}, onMenu = {}, onModel = {},
-                onSuggestion = {}, onAttach = {}, onDictate = { dictated++ },
+                onDictate = { dictated++ },
             )
         }
         compose.onNodeWithText("Why did the nightly backup fail?").assertIsDisplayed()
@@ -135,13 +125,13 @@ class ChatFramesTest {
         var retried = 0
         val partial = "The backup stopped at 03:12: the disk was full. /var/backups is at 98%"
         compose.setContent {
-            KargaChatScreen(
+            KargaChatScreenPreview(
                 state = TypedChatState(
                     turns = listOf(TypedChatTurn("Why did the nightly backup fail?", partial, TypedChatTurn.Status.Interrupted)),
                 ),
-                model = "Sonnet 4.5", subtitle = "studio · karga", suggestions = suggestions, dictationOn = true,
+                model = "Sonnet 4.5", subtitle = "studio · karga", dictationOn = true,
                 onDraftChange = {}, onSend = {}, onNewChat = {}, onMenu = {}, onModel = {},
-                onSuggestion = {}, onAttach = {}, onDictate = {},
+                onDictate = {},
                 onMessageAction = { action, _ -> if (action == KargaMessageAction.Retry) retried++ },
             )
         }

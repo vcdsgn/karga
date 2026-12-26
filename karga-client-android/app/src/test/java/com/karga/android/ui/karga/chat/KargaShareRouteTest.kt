@@ -60,6 +60,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import com.karga.android.debug.KargaChatRoutePreview
 
 /**
  * A share from another app stands in the composer (BL-20), through the real route over a fake port: text, pictures,
@@ -154,7 +155,7 @@ class KargaShareRouteTest {
     private fun show(port: Port, bots: KargaBotsPort = KargaBotsPort.None, withNotice: Boolean = false) {
         live = KargaLiveChat(scope, voice(), { SttSettings() }, port)
         compose.setContent {
-            KargaChatRoute(
+            KargaChatRoutePreview(
                 live,
                 dictationOn = false,
                 serverHost = "studio",
@@ -174,9 +175,9 @@ class KargaShareRouteTest {
         live = KargaLiveChat(scope, voice(), { SttSettings() }, port)
         compose.setContent {
             if (inDemo) {
-                KargaChatRoute(demo.live, dictationOn = true, serverHost = KargaDemoCopy.STATUS, media = demo.media, demo = demo, bots = demo.bots, onQuitDemo = { inDemo = false })
+                KargaChatRoutePreview(demo.live, dictationOn = true, serverHost = KargaDemoCopy.STATUS, media = demo.media, demo = demo, bots = demo.bots, onQuitDemo = { inDemo = false })
             } else {
-                KargaChatRoute(live, dictationOn = false, serverHost = "studio")
+                KargaChatRoutePreview(live, dictationOn = false, serverHost = "studio")
             }
         }
         compose.waitForIdle()

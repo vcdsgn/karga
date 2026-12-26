@@ -46,6 +46,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import com.karga.android.debug.KargaChatRoutePreview
 
 /**
  * BL-26, through the real route over a port the test holds: the search filters the chats loaded at once, asks the
@@ -143,7 +144,7 @@ class ChatSearchRouteTest {
 
     private fun show(port: Port) {
         val live = KargaLiveChat(scope, voice(), { SttSettings() }, port)
-        compose.setContent { KargaChatRoute(live, dictationOn = false, serverHost = "studio") }
+        compose.setContent { KargaChatRoutePreview(live, dictationOn = false, serverHost = "studio") }
         compose.waitForIdle()
     }
 

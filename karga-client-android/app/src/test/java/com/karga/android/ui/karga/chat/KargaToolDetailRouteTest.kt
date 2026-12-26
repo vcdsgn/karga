@@ -43,6 +43,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import java.io.File
+import com.karga.android.debug.KargaChatRoutePreview
 
 /**
  * A finished tool row opens its detail (BL-22, F10.03) through the real route: over a fake port, the tap opens the sheet
@@ -125,7 +126,7 @@ class KargaToolDetailRouteTest {
     private fun show(port: Port, bots: KargaBotsPort = KargaBotsPort.None, withNotice: Boolean = false) {
         live = KargaLiveChat(scope, SttController(mic(), StubEngine(), scope, hasMicrophonePermission = { false }), { SttSettings() }, port)
         compose.setContent {
-            KargaChatRoute(
+            KargaChatRoutePreview(
                 live,
                 dictationOn = false,
                 serverHost = "studio",
@@ -144,7 +145,7 @@ class KargaToolDetailRouteTest {
     private fun showDemo(): DemoChat {
         val demo = DemoChat(scope, SttController(mic(), StubEngine(), scope, hasMicrophonePermission = { false }), temp)
         compose.setContent {
-            KargaChatRoute(demo.live, dictationOn = true, serverHost = KargaDemoCopy.STATUS, media = demo.media, demo = demo, bots = demo.bots, onQuitDemo = {})
+            KargaChatRoutePreview(demo.live, dictationOn = true, serverHost = KargaDemoCopy.STATUS, media = demo.media, demo = demo, bots = demo.bots, onQuitDemo = {})
         }
         compose.waitUntil(10_000) { demo.live.chat.state.value.turns.isNotEmpty() }
         compose.waitForIdle()

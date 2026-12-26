@@ -112,15 +112,15 @@ internal fun KargaChatsHost(
     /** K58: the demo, when there is no server. Null for a paired server. */
     demo: DemoChat? = null,
     /** The demo's way out, from the drawer's last line. */
-    onQuitDemo: () -> Unit = {},
+    onQuitDemo: () -> Unit,
     /** Flows 37–43: the bots; null draws the drawer as before bots. */
     bots: KargaBotsUi? = null,
-    onSwitchBot: (String) -> Unit = {},
-    onBotMenu: (String) -> Unit = {},
+    onSwitchBot: (String) -> Unit,
+    onBotMenu: (String) -> Unit,
     /** BL-25: the connection as the chat shows it. The footer names it; without it the list's line comes after 2 s, not the read's 15. */
     connection: ConnectionNote = ConnectionNote.Online,
     /** BL-25: a result of the chat actions that comes when neither the drawer nor the search is open, said over the chat. */
-    onToast: (String?) -> Unit = {},
+    onToast: (String?) -> Unit,
 ) {
     val scope = rememberCoroutineScope()
     val context = LocalContext.current

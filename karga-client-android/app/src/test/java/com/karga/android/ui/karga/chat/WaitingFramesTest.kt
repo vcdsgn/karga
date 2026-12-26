@@ -36,6 +36,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import com.karga.android.debug.KargaChatScreenPreview
 
 /**
  * Flow 44 (F44.01–F44.08), a message that waits, on the 412 × 915 canvas (karga-dev #24, #21): the waiting line and its
@@ -221,10 +222,10 @@ class WaitingFramesTest {
 
     private fun screen(state: TypedChatState, onEditQueued: (Int) -> Unit = {}, onEditUnsent: () -> Unit = {}) {
         compose.setContent {
-            KargaChatScreen(
-                state = state, model = "Sonnet 4.5", subtitle = "studio · karga", suggestions = emptyList(),
+            KargaChatScreenPreview(
+                state = state, model = "Sonnet 4.5", subtitle = "studio · karga",
                 dictationOn = true, onDraftChange = {}, onSend = {}, onNewChat = {}, onMenu = {}, onModel = {},
-                onSuggestion = {}, onAttach = {}, onDictate = {}, onEditQueued = onEditQueued, onEditUnsent = onEditUnsent,
+                onDictate = {}, onEditQueued = onEditQueued, onEditUnsent = onEditUnsent,
             )
         }
     }

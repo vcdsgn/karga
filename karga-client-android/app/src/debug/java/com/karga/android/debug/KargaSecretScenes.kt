@@ -99,6 +99,7 @@ internal fun SecretFlowScene(frame: SecretFrame, revealed: Boolean = false) {
                         onPrimary = {},
                         onSkip = {},
                         onClose = {},
+                        onRemask = {},
                     )
                 } else {
                     KargaSecretSheet(
@@ -114,7 +115,9 @@ internal fun SecretFlowScene(frame: SecretFrame, revealed: Boolean = false) {
                         onPrimary = {},
                         onSkip = {},
                         onClose = {},
+                        onRemask = {},
                         command = SUDO_COMMAND,
+                        onCopyCommand = {},
                     )
                 }
             }

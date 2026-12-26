@@ -26,6 +26,8 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import com.karga.android.debug.KargaDrawerPreview
+import com.karga.android.debug.KargaChatSearchPreview
 
 /** DG6 §22–§25 rules that need no view: the notification copy and the plural counts. */
 class DG6PureRulesTest {
@@ -87,7 +89,7 @@ class DG6ViewRulesTest {
     fun `the trailing More button opens the actions, and the open chat is selected`() {
         var actions: String? = null
         compose.setContent {
-            KargaChatSearch(
+            KargaChatSearchPreview(
                 query = "backup",
                 results = listOf(KargaChatSearchResult("first", "Nightly backup failure"), KargaChatSearchResult("second", "Nightly backup failure")),
                 openId = "first",
@@ -119,7 +121,7 @@ class DG6ViewRulesTest {
         compose.setContent {
             KargaSecretSheet(
                 title = "Hermes needs a secret", subtitle = "OPENWEATHER_API_KEY", label = "Value", value = "abc", revealed = false,
-                helper = "helper", primaryLabel = "Save secret", onValueChange = {}, onToggleReveal = {}, onPrimary = {}, onSkip = {}, onClose = {},
+                helper = "helper", primaryLabel = "Save secret", onValueChange = {}, onToggleReveal = {}, onPrimary = {}, onSkip = {}, onClose = {}, onRemask = {},
             )
         }
         compose.onNodeWithContentDescription("Show value").assertIsDisplayed()
@@ -203,7 +205,7 @@ class DG6BatchDViewTest {
     fun `the server footer is one card that opens Settings, with no switching in the drawer`() {
         var settings = 0
         compose.setContent {
-            KargaDrawer(
+            KargaDrawerPreview(
                 sections = listOf(KargaChatSection("Today", listOf(KargaChatSearchResult("backup", "Nightly backup failure")))),
                 openId = null, tasksCount = 0, host = "studio",
                 onSearch = {}, onNewChat = {}, onTasks = {}, onAutomations = {}, onCapabilities = {},

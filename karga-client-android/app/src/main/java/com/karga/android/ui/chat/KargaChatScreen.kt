@@ -74,7 +74,6 @@ import com.karga.android.ui.karga.chat.KargaDictationChip
 import com.karga.android.ui.karga.chat.KargaChatEmpty
 import com.karga.android.ui.karga.chat.KargaChatTopBar
 import com.karga.android.ui.karga.chat.KargaComposer
-import com.karga.android.ui.karga.chat.KargaSuggestion
 import com.karga.android.ui.karga.chat.KargaVoiceComposer
 import com.karga.android.ui.karga.chat.KargaVoiceState
 import com.karga.android.ui.karga.kit.KargaCanvas
@@ -130,45 +129,42 @@ internal fun KargaChatScreen(
     statusDot: Color? = null,
     /** F39.01: another bot needs you — an 8 dp warning badge on the menu button. */
     menuBadge: Boolean = false,
-    suggestions: List<KargaSuggestion>,
     dictationOn: Boolean,
     onDraftChange: (String) -> Unit,
     onSend: () -> Unit,
     onNewChat: () -> Unit,
     onMenu: () -> Unit,
     onModel: (() -> Unit)?,
-    onSuggestion: (KargaSuggestion) -> Unit,
-    onAttach: () -> Unit,
     onDictate: () -> Unit,
     modifier: Modifier = Modifier,
-    onStop: () -> Unit = {},
+    onStop: () -> Unit,
     /** Voice in progress (F07.03 recording, F07.04 transcribing) replaces the composer. */
     voice: KargaVoiceState = KargaVoiceState.Idle,
     /** F32.02 / F32.03: the banner above the composer for a take recorded through a lost connection. */
     takeNotice: com.karga.android.ui.karga.chat.KargaTakeNotice? = null,
     /** Files and pictures Hermes sends (`MEDIA:` tags): the delivery engine, the session they are claimed under, the viewer (Flow 36). */
     media: com.karga.android.domain.MediaDelivery? = null,
-    mediaSession: suspend () -> String? = { null },
+    mediaSession: suspend () -> String?,
     /** Where downloads run: the app's scope, so a card scrolled away never stalls one. */
     mediaScope: kotlinx.coroutines.CoroutineScope = kotlinx.coroutines.GlobalScope,
     /** What decodes the reply's pictures, off the main thread; the chat keeps what it decoded. */
     pictureDecoder: com.karga.android.ui.karga.chat.PictureDecoder = com.karga.android.ui.karga.chat.rememberChatPictureDecoder(),
     /** A picture in a reply was tapped: the reply's pictures, in the order of their tags, and the one tapped. */
-    onOpenPicture: (sessionId: String, pictures: List<String>, index: Int) -> Unit = { _, _, _ -> },
-    onVoiceCancel: () -> Unit = {},
-    onVoiceFinish: () -> Unit = {},
+    onOpenPicture: (sessionId: String, pictures: List<String>, index: Int) -> Unit,
+    onVoiceCancel: () -> Unit,
+    onVoiceFinish: () -> Unit,
     /** Microphone permission request over the chat (F07.02). */
     micPermission: Boolean = false,
     serverName: String? = null,
-    onMicAllow: () -> Unit = {},
-    onMicDeny: () -> Unit = {},
+    onMicAllow: () -> Unit,
+    onMicDeny: () -> Unit,
     /** Opens the review sheet from the refined dictation chip (F08.01 → F08.02). */
     onDictationChip: (() -> Unit)? = null,
     /** The review sheet over the chat (F08.02). The caller opens it from [onDictationChip]. */
     dictationReview: Boolean = false,
-    onUseOriginal: () -> Unit = {},
-    onKeepRefined: () -> Unit = {},
-    onReviewClose: () -> Unit = {},
+    onUseOriginal: () -> Unit,
+    onKeepRefined: () -> Unit,
+    onReviewClose: () -> Unit,
     /**
      * An app-local line shown after the newest turn: a slash command's own output as Hermes answered it (F20.03).
      * Not a server message: never sent, never replayed. An effort change leaves nothing here (K74).
@@ -176,66 +172,66 @@ internal fun KargaChatScreen(
     localNotice: String? = null,
     localNoticeDetail: String? = null,
     /** Cleanup failed on the dictated draft; the warning chip retries (F09.01). */
-    onRetryRefinement: () -> Unit = {},
+    onRetryRefinement: () -> Unit,
     /** Speech availability: the banner shows and the composer has no mic until it is confirmed ready (F09.04, F09.06). */
     speech: KargaSpeech = KargaSpeech.Ready,
-    onRetrySpeech: () -> Unit = {},
+    onRetrySpeech: () -> Unit,
     /** "Use refined" from the review opened on an original draft (F08.05). */
-    onUseRefined: () -> Unit = {},
+    onUseRefined: () -> Unit,
     /** The dictation notice sheet over the chat: transcription failed (F09.02) or mic off (F09.03). */
     dictationSheet: KargaDictationSheet? = null,
-    onDictationRetry: () -> Unit = {},
-    onDictationDiscard: () -> Unit = {},
-    onOpenSettings: () -> Unit = {},
-    onNotNow: () -> Unit = {},
+    onDictationRetry: () -> Unit,
+    onDictationDiscard: () -> Unit,
+    onOpenSettings: () -> Unit,
+    onNotNow: () -> Unit,
     /** The empty chat's greeting for the time of day. The live chat reads the clock; the frames and their captures pass the frame's own line. */
     greeting: String = com.karga.android.ui.karga.chat.rememberKargaGreeting(),
     /** The tool detail sheet over the chat (F10.03), opened from a tool row that has a detail. */
     toolDetail: ToolDetail? = null,
-    onToolOpen: (ToolCall) -> Unit = {},
-    onToolDetailClose: () -> Unit = {},
+    onToolOpen: (ToolCall) -> Unit,
+    onToolDetailClose: () -> Unit,
     /** The message actions sheet (F10.04), open for the reply [messageSheetFor]; null: none is open. */
     messageSheetFor: TypedChatTurn? = null,
     /** BL-21: More under the reply [TypedChatTurn] it stands under; the caller opens the sheet for that turn. */
-    onMessageMore: (TypedChatTurn) -> Unit = {},
+    onMessageMore: (TypedChatTurn) -> Unit,
     /** BL-21: an action under the reply it stands on, old or new; the caller performs it on that turn. */
-    onMessageAction: (KargaMessageAction, TypedChatTurn) -> Unit = { _, _ -> },
-    onMessageSheetClose: () -> Unit = {},
+    onMessageAction: (KargaMessageAction, TypedChatTurn) -> Unit,
+    onMessageSheetClose: () -> Unit,
     /**
      * BL-21: whether Branch from here is offered under [TypedChatTurn]: on a wire that branches at a reply's row, under a
      * reply that has one; in the demo, under any (the tap asks). Where it is not, neither the icon nor the sheet's row is drawn.
      */
-    offersBranch: (TypedChatTurn) -> Boolean = { false },
+    offersBranch: (TypedChatTurn) -> Boolean,
     /** Copy from a reply, as it reads. The caller copies the text and sets the toast. */
-    onCopyText: (String) -> Unit = {},
+    onCopyText: (String) -> Unit,
     /** The user's answer to the approval asked on a turn (F11.01): once, for the session, always, or deny. */
-    onApproval: (TurnApprovalAnswer) -> Unit = {},
+    onApproval: (TurnApprovalAnswer) -> Unit,
     /** The user's answer to the question Hermes asked on a turn (F12). An empty answer skips it. */
-    onQuestionAnswer: (String) -> Unit = {},
+    onQuestionAnswer: (String) -> Unit,
     /** The value for a secret or password Hermes asked for (F13), and whether it was a password. Empty declines. */
-    onSecretAnswer: (String, Boolean) -> Unit = { _, _ -> },
-    /** The attach sheet's three sources (F19.01); the caller opens the picker or the camera. */
-    onAttachCamera: () -> Unit = {},
-    onAttachPhotos: () -> Unit = {},
-    onAttachFiles: () -> Unit = {},
+    onSecretAnswer: (String, Boolean) -> Unit,
+    /** The attach sheet's three sources (F19.01); the caller opens the picker or the camera. The sheet is the screen's own. */
+    onAttachCamera: () -> Unit,
+    onAttachPhotos: () -> Unit,
+    onAttachFiles: () -> Unit,
     /** Removes a staged attachment from the draft (F19.04). */
-    onAttachmentRemove: (Int) -> Unit = {},
+    onAttachmentRemove: (Int) -> Unit,
     /** karga-dev #24, #21 (F44.06): Edit on a waiting message puts it back in the composer, its pictures to the strip. */
-    onEditQueued: (Int) -> Unit = {},
+    onEditQueued: (Int) -> Unit,
     /** BL-11 (F44, W8): Edit on the message that waits for the connection puts it back in the composer; nothing goes out for it then. */
-    onEditUnsent: () -> Unit = {},
+    onEditUnsent: () -> Unit,
     /** The connection as the chat shows it (todo #134): a notice above the composer while it is not online. */
     connection: ConnectionNote = ConnectionNote.Online,
     /** The context banner text when the chat is near its limit (F21, DG6 section 28); null hides it. */
     contextBanner: String? = null,
-    onContextDetails: () -> Unit = {},
+    onContextDetails: () -> Unit,
     /**
      * The chat's goal as Hermes reports it (F20.04); null hides the banner. Pause and Resume run Hermes' own
      * `/goal pause` and `/goal resume`.
      */
     goal: KargaGoal? = null,
-    onGoalPause: () -> Unit = {},
-    onGoalResume: () -> Unit = {},
+    onGoalPause: () -> Unit,
+    onGoalResume: () -> Unit,
     /** The compression result row at the top of the chat (F21.04): token counts before and after. */
     compressedBefore: String? = null,
     compressedAfter: String? = null,
@@ -246,13 +242,13 @@ internal fun KargaChatScreen(
      * Copy from a tool block inside the tool detail sheet (F10.03). The caller copies the displayed text and
      * returns true on success. No toast: the sheet stays open and announces "Copied" (design requests, section 17).
      */
-    onCopyToolText: (String) -> Boolean = { false },
+    onCopyToolText: (String) -> Boolean,
     /** A transient confirmation above the composer (F10.05, F10.06). It clears itself after 4 s. */
     toast: String? = null,
-    onToastExpired: () -> Unit = {},
+    onToastExpired: () -> Unit,
     /** BL-10: a stored chat could not be opened: the chat before stays on screen, a banner above the composer says so, and its Retry opens the chat again. */
     openFailed: Boolean = false,
-    onRetryOpen: () -> Unit = {},
+    onRetryOpen: () -> Unit,
 ) {
     val metrics = rememberKargaMetrics()
     // open reasoning rows, keyed by turn index, so an open row stays open while the list scrolls
@@ -603,7 +599,6 @@ internal fun KargaChatScreen(
                             // the keyboard would cover the sheet, so focus leaves the field first
                             focus.clearFocus()
                             attachSheet = true
-                            onAttach()
                         },
                         // BL-11: nothing runs that Stop could stop while the message waits for the connection
                         busy = state.busy && !state.unsent,
@@ -684,7 +679,6 @@ internal fun KargaChatScreen(
                         approvalSheet = false
                         alwaysAsk = true
                     },
-                    onRejectWithReason = {},
                     onClose = { approvalSheet = false },
                 )
             }
@@ -726,7 +720,7 @@ internal fun KargaChatScreen(
                 )
             }
         }
-        // F13: a secret or password Hermes asked for. It stays until Save or Send, or Skip; Back and a tap outside do nothing.
+        // F13: a secret or password Hermes asked for. It stays until Save or Send, or Skip (its Close too, DG6 §20: close cancels as skip does); Back and a tap outside do nothing.
         val pendingSecret = state.turns.lastOrNull()?.secret
         if (pendingSecret != null) {
             val isPassword = pendingSecret.kind == TurnSecretKind.Sudo
@@ -748,7 +742,9 @@ internal fun KargaChatScreen(
                     onToggleReveal = { secretRevealed = !secretRevealed },
                     onPrimary = { onSecretAnswer(typed, isPassword) },
                     onSkip = { onSecretAnswer("", isPassword) },
-                    onClose = {},
+                    onClose = { onSecretAnswer("", isPassword) },
+                    // DG6 §20: the value is masked again whenever the app leaves the screen
+                    onRemask = { secretRevealed = false },
                 )
             }
         }

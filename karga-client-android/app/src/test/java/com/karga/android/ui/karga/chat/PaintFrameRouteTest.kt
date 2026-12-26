@@ -25,6 +25,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import com.karga.android.debug.KargaChatRoutePreview
 
 /**
  * BL-30: the chat screen's frames through the real route. A line is written after the frame that holds the content,
@@ -68,7 +69,7 @@ class PaintFrameRouteTest {
         // the runtime's wiring: the controller tells, the route draws
         live.chat.opensTold = timing::told
 
-        compose.setContent { KargaChatRoute(live, dictationOn = false, serverHost = "example", paint = timing) }
+        compose.setContent { KargaChatRoutePreview(live, dictationOn = false, serverHost = "example", paint = timing) }
         compose.waitForIdle()
         assertEquals(
             "the composer's frame, then the frame with the restored chat's greeting",
@@ -93,7 +94,7 @@ class PaintFrameRouteTest {
     @Test
     fun `without a timing the route draws as before`() {
         val live = live(Port())
-        compose.setContent { KargaChatRoute(live, dictationOn = false, serverHost = "example") }
+        compose.setContent { KargaChatRoutePreview(live, dictationOn = false, serverHost = "example") }
         compose.waitForIdle()
         live.chat.openChat("stored-9")
         compose.waitForIdle()

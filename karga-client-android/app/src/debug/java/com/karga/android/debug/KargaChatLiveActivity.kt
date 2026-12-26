@@ -14,6 +14,7 @@ import com.karga.android.KargaApplication
 import com.karga.android.ui.chat.KargaChatScreen
 import com.karga.android.ui.karga.chat.KargaLiveChat
 import kotlinx.coroutines.launch
+import com.karga.android.debug.KargaChatScreenPreview
 
 /**
  * DEBUG ONLY (todo #82): the Karga chat rendered from the live host, so dictation can be tried on the device. The
@@ -45,19 +46,16 @@ private fun KargaChatLiveScreen(live: KargaLiveChat) {
     val microphone = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         live.host.microphonePermissionAnswered(granted)
     }
-    KargaChatScreen(
+    KargaChatScreenPreview(
         state = state,
         model = "Sonnet 4.5",
         subtitle = "karga · live dictation (debug)",
-        suggestions = emptyList(),
         dictationOn = true,
         onDraftChange = live.chat::edit,
         onSend = live.chat::send,
         onNewChat = live.chat::newChat,
         onMenu = {},
         onModel = {},
-        onSuggestion = {},
-        onAttach = {},
         onDictate = live.host::micTapped,
         voice = ui.voice,
         micPermission = ui.micPermission,

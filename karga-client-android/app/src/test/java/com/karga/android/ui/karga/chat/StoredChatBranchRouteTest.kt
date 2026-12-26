@@ -31,6 +31,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import com.karga.android.debug.KargaChatRoutePreview
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], application = android.app.Application::class, qualifiers = "w412dp-h915dp-xxhdpi")
@@ -69,7 +70,7 @@ class StoredChatBranchRouteTest {
         val voice = SttController(mic, StubEngine(), scope, hasMicrophonePermission = { false })
         val live = KargaLiveChat(scope, voice, { SttSettings() }, port)
         live.chat.edit("Unsent draft")
-        compose.setContent { KargaChatRoute(live, dictationOn = false, serverHost = "studio") }
+        compose.setContent { KargaChatRoutePreview(live, dictationOn = false, serverHost = "studio") }
         compose.onNodeWithContentDescription("Menu").performClick()
         compose.onNodeWithText("Search chats").performClick()
 

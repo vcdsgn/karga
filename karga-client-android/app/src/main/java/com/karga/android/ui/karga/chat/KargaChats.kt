@@ -131,7 +131,7 @@ fun KargaDrawer(
     onCapabilities: () -> Unit,
     onChat: (String) -> Unit,
     onSettings: () -> Unit,
-    onChatActions: (String) -> Unit = {},
+    onChatActions: (String) -> Unit,
     /** K58: the demo's way out, one line above the server footer. Null for a paired server. */
     onQuitDemo: (() -> Unit)? = null,
     /** The line under the address in the footer. Null hides it: the demo has no connection to report (K58). */
@@ -139,13 +139,13 @@ fun KargaDrawer(
     modifier: Modifier = Modifier,
     /** Flows 37–43: the bots, for the rail at the drawer's edge. Null draws the drawer as it was before bots. */
     bots: KargaBotsUi? = null,
-    onSwitchBot: (String) -> Unit = {},
-    onBotMenu: (String) -> Unit = {},
+    onSwitchBot: (String) -> Unit,
+    onBotMenu: (String) -> Unit,
     /** The footer's dot: the connection's green, or neutral for the demo (K58). */
     hostDot: androidx.compose.ui.graphics.Color? = null,
     /** BL-25: the line of a list that could not be read, at the top of the chats; its action reads again. Null draws none. */
     listLine: String? = null,
-    onRetryList: () -> Unit = {},
+    onRetryList: () -> Unit,
 ) {
     if (bots == null) {
         Column(
@@ -241,7 +241,7 @@ fun KargaChatSearch(
     onBack: (() -> Unit)? = null,
     /** BL-25: the line of a list that could not be read, under the field; its action reads again. Null draws none. */
     listLine: String? = null,
-    onRetryList: () -> Unit = {},
+    onRetryList: () -> Unit,
 ) {
     val focus = remember { FocusRequester() }
     val keyboard = LocalSoftwareKeyboardController.current

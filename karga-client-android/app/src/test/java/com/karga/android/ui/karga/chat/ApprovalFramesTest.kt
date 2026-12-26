@@ -94,12 +94,11 @@ class ApprovalFramesTest {
     fun `F11 02 more approval options lists the answers with their rules, and hides reject with a reason`() {
         var session = 0
         var always = 0
-        var reject = 0
         compose.setContent {
             ApprovalFlowScene(
                 state = KargaApprovalState.Pending, tool = KargaToolStatus.Waiting, cardFirst = false, busy = true,
                 overlay = ApprovalOverlay.Options,
-                onAllowSession = { session++ }, onAlwaysAllow = { always++ }, onRejectWithReason = { reject++ },
+                onAllowSession = { session++ }, onAlwaysAllow = { always++ },
             )
         }
         compose.onNodeWithText("Don't ask again for this command until the chat ends.").assertIsDisplayed()
@@ -108,7 +107,7 @@ class ApprovalFramesTest {
         compose.onAllNodesWithText("Reject with a reason").assertCountEquals(0)
         compose.onNodeWithText("Allow this session").performClick()
         compose.onNodeWithText("Always allow…").performClick()
-        assertEquals(listOf(1, 1, 0), listOf(session, always, reject))
+        assertEquals(listOf(1, 1), listOf(session, always))
         save("F11.02-more-options")
     }
 

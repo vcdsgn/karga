@@ -12,6 +12,8 @@ import com.karga.android.ui.karga.chat.KargaChatSection
 import com.karga.android.ui.karga.chat.KargaDeleteChatDialog
 import com.karga.android.ui.karga.chat.KargaDrawer
 import com.karga.android.ui.karga.kit.KargaScrim
+import com.karga.android.debug.KargaDrawerPreview
+import com.karga.android.debug.KargaChatSearchPreview
 
 /** The Flow 17 frames: the chat, the drawer over it, search, the chat actions, and the delete confirm. */
 internal enum class ChatsFrame { Chat, Drawer, Search, Actions, Delete }
@@ -38,7 +40,7 @@ internal fun ChatsFlowScene(frame: ChatsFrame) {
         ChatsFrame.Drawer -> Box(Modifier.fillMaxSize()) {
             ModelFlowScene(ModelFrame.Chat)
             KargaScrim(onDismiss = null)
-            KargaDrawer(
+            KargaDrawerPreview(
                 sections = CHAT_SECTIONS,
                 openId = "today-0",
                 tasksCount = 2,
@@ -52,9 +54,9 @@ internal fun ChatsFlowScene(frame: ChatsFrame) {
                 onSettings = {},
             )
         }
-        ChatsFrame.Search -> KargaChatSearch(query = SEARCH_QUERY, results = SEARCH_RESULTS, openId = "chat-0", onOpen = {}, onActions = {})
+        ChatsFrame.Search -> KargaChatSearchPreview(query = SEARCH_QUERY, results = SEARCH_RESULTS, openId = "chat-0", onOpen = {}, onActions = {})
         ChatsFrame.Actions -> Box(Modifier.fillMaxSize()) {
-            KargaChatSearch(query = SEARCH_QUERY, results = SEARCH_RESULTS, onOpen = {}, onActions = {})
+            KargaChatSearchPreview(query = SEARCH_QUERY, results = SEARCH_RESULTS, onOpen = {}, onActions = {})
             KargaScrim(onDismiss = null)
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
                 KargaChatActionsSheet(
@@ -69,7 +71,7 @@ internal fun ChatsFlowScene(frame: ChatsFrame) {
             }
         }
         ChatsFrame.Delete -> Box(Modifier.fillMaxSize()) {
-            KargaChatSearch(query = SEARCH_QUERY, results = SEARCH_RESULTS, onOpen = {}, onActions = {})
+            KargaChatSearchPreview(query = SEARCH_QUERY, results = SEARCH_RESULTS, onOpen = {}, onActions = {})
             KargaScrim(onDismiss = null)
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 KargaDeleteChatDialog(title = CHAT_OPEN, onConfirm = {}, onCancel = {})

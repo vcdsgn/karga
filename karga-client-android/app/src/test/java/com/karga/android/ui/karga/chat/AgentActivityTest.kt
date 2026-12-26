@@ -30,6 +30,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import com.karga.android.debug.KargaChatScreenPreview
 
 /** Flow 10, see what the agent is doing: F10.01 working through F10.06 branched. */
 @RunWith(RobolectricTestRunner::class)
@@ -103,10 +104,10 @@ class AgentActivityTest {
         canBranch: Boolean = false,
     ) {
         compose.setContent {
-            KargaChatScreen(
-                state = state, model = "Sonnet 4.5", subtitle = "studio · karga", suggestions = emptyList(),
+            KargaChatScreenPreview(
+                state = state, model = "Sonnet 4.5", subtitle = "studio · karga",
                 dictationOn = true, onDraftChange = {}, onSend = {}, onNewChat = {}, onMenu = {}, onModel = {},
-                onSuggestion = {}, onAttach = {}, onDictate = {},
+                onDictate = {},
                 toolDetail = toolDetail,
                 onToolOpen = { taps.opened.add(it) },
                 onToolDetailClose = { taps.toolClosed++ },

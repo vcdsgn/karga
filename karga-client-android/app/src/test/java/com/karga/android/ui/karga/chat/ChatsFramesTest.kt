@@ -31,6 +31,8 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import com.karga.android.debug.KargaDrawerPreview
+import com.karga.android.debug.KargaChatSearchPreview
 
 /** Flow 17 (F17.01–F17.05) on the 412 × 915 canvas: the frames, the callbacks, and the renders. */
 @RunWith(RobolectricTestRunner::class)
@@ -113,7 +115,7 @@ class ChatsFramesTest {
         var opened: String? = null
         var newChat = 0
         compose.setContent {
-            KargaDrawer(
+            KargaDrawerPreview(
                 sections = CHAT_SECTIONS, openId = null, tasksCount = 2, host = CHATS_HOST,
                 onSearch = {}, onNewChat = { newChat++ }, onTasks = {}, onAutomations = {}, onCapabilities = {},
                 onChat = { opened = it }, onSettings = {},
@@ -130,7 +132,7 @@ class ChatsFramesTest {
         var opened: String? = null
         var actions: String? = null
         compose.setContent {
-            KargaDrawer(
+            KargaDrawerPreview(
                 sections = listOf(KargaChatSection("Today", listOf(
                     KargaChatSearchResult("a", "Same title"), KargaChatSearchResult("b", "Same title"),
                 ))),
@@ -150,7 +152,7 @@ class ChatsFramesTest {
     fun `search focuses the field and scrolls results with only the open chat selected`() {
         var typed = ""
         compose.setContent {
-            KargaChatSearch(
+            KargaChatSearchPreview(
                 query = "", results = List(50) { KargaChatSearchResult("$it", "Result $it") }, openId = "1",
                 onOpen = {}, onActions = {}, onQueryChange = { typed = it },
             )
@@ -168,7 +170,7 @@ class ChatsFramesTest {
     fun `a chat in search opens on a tap`() {
         var opened: String? = null
         compose.setContent {
-            KargaChatSearch(query = "backup", results = SEARCH_RESULTS, onOpen = { opened = it }, onActions = {})
+            KargaChatSearchPreview(query = "backup", results = SEARCH_RESULTS, onOpen = { opened = it }, onActions = {})
         }
         compose.onNodeWithText("Backup retention policy").performClick()
         assertEquals("chat-1", opened)
@@ -178,7 +180,7 @@ class ChatsFramesTest {
     fun `a chat in search opens its actions on a long press`() {
         var actions: String? = null
         compose.setContent {
-            KargaChatSearch(query = "backup", results = SEARCH_RESULTS, onOpen = {}, onActions = { actions = it })
+            KargaChatSearchPreview(query = "backup", results = SEARCH_RESULTS, onOpen = {}, onActions = { actions = it })
         }
         compose.onNodeWithText("Move backups to the NAS").performTouchInput { longClick() }
         assertEquals("chat-2", actions)

@@ -48,6 +48,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import com.karga.android.debug.KargaChatRoutePreview
 
 /**
  * BL-24: the drawer and the search do what a tap asks, through the real route: another chat opens while a reply runs,
@@ -221,7 +222,7 @@ class DrawerTapRouteTest {
     private fun show(port: Port, demo: DemoChat? = null): KargaLiveChat {
         val live = KargaLiveChat(scope, voice(), { SttSettings() }, port)
         compose.setContent {
-            KargaChatRoute(
+            KargaChatRoutePreview(
                 live, dictationOn = demo != null, serverHost = if (demo != null) KargaDemoCopy.STATUS else "studio",
                 media = demo?.media, demo = demo, onQuitDemo = {}, bots = demo?.bots ?: KargaBotsPort.None,
             )

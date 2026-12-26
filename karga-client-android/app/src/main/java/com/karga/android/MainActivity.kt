@@ -239,6 +239,16 @@ private fun AppGate(runtime: ClientRuntime, onAllowNotifications: () -> Unit) {
                     pairingStart = stage
                     demo = false
                 },
+                // K58: Settings, the only way to the three below, opens the call-to-action sheet in the demo, so none
+                // can be asked for; each asks as Settings does, were a way to appear, and answers that nothing happened
+                onCheckDictation = { runtime.demo.ask(); false },
+                onSendTestNotification = {
+                    runtime.demo.ask()
+                    com.karga.android.net.NotificationsHttp.TestResult.Refused(0, "")
+                },
+                onRegisterThisPhoneAgain = { runtime.demo.ask() },
+                // BL-14: a notice opens a chat only through noticeOpen, which the demo's route is never given: nothing to take
+                onNoticeOpened = {},
             )
         } else com.karga.android.ui.onboarding.OnboardingRoute(
             runtime = runtime,
@@ -268,6 +278,9 @@ private fun AppGate(runtime: ClientRuntime, onAllowNotifications: () -> Unit) {
                 serverHost = state.config.host,
                 serverProfile = runtime.gatewayProfile.value,
                 bots = runtime.botsPort,
+                // K58: a paired server has no demo to quit, and the call-to-action sheet that offers pairing is the demo's alone
+                onQuitDemo = {},
+                onPair = {},
                 noticeOpen = runtime.noticeOpen,
                 onNoticeOpened = runtime::noticeOpened,
                 serverNotifications = runtime.serverNotifications,

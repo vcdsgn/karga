@@ -21,6 +21,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import com.karga.android.debug.KargaChatScreenPreview
 
 /**
  * A clarify set (Hermes asks 1-5 questions in one request) takes the card one question at a time under one request
@@ -40,19 +41,16 @@ class ClarifySetScreenTest {
 
     private fun show(state: MutableState<TypedChatState>, answers: MutableList<String>) {
         compose.setContent {
-            KargaChatScreen(
+            KargaChatScreenPreview(
                 state = state.value,
                 model = "karga-stub",
                 subtitle = "",
-                suggestions = emptyList(),
                 dictationOn = false,
                 onDraftChange = {},
                 onSend = {},
                 onNewChat = {},
                 onMenu = {},
                 onModel = null,
-                onSuggestion = {},
-                onAttach = {},
                 onDictate = {},
                 onQuestionAnswer = { answers += it },
             )

@@ -51,8 +51,6 @@ internal object KargaApprovalCopy {
     const val ALLOW_SESSION_DETAIL = "Don't ask again for this command until the chat ends."
     const val ALWAYS = "Always allow…"
     const val ALWAYS_DETAIL = "Adds a permanent pattern to the allowlist on studio."
-    const val REJECT_WITH_REASON = "Reject with a reason"
-    const val REJECT_WITH_REASON_DETAIL = "Hermes sees your reason and can try another way."
     const val ALWAYS_TITLE = "Always allow this command?"
     const val ALWAYS_CONFIRM = "Always allow"
     const val CANCEL = "Cancel"
@@ -241,27 +239,22 @@ private fun MorePill(modifier: Modifier = Modifier, onClick: () -> Unit) {
     }
 }
 
-/** More approval options (Figma F11.02): the three answers that go beyond Run, each with the rule it creates. */
+/**
+ * More approval options (Figma F11.02): the two answers that go beyond Run, each with the rule it creates. Reject with
+ * a reason is not offered (DG6 §18: no supported route), so the sheet takes no callback for it.
+ */
 @Composable
 fun KargaApprovalOptionsSheet(
     onAllowSession: () -> Unit,
     onAlwaysAllow: () -> Unit,
-    onRejectWithReason: () -> Unit,
     onClose: () -> Unit,
-    /** DG6 §18: reject with a reason is offered only with a supported route (none in the inspected schemas). */
-    rejectWithReasonSupported: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     KargaListSheet(
         title = null,
-        rows = listOfNotNull(
+        rows = listOf(
             KargaSheetRow(R.drawable.karga_sheet_row_session, KargaApprovalCopy.ALLOW_SESSION, detail = KargaApprovalCopy.ALLOW_SESSION_DETAIL, onClick = onAllowSession),
             KargaSheetRow(R.drawable.karga_sheet_row_always, KargaApprovalCopy.ALWAYS, detail = KargaApprovalCopy.ALWAYS_DETAIL, onClick = onAlwaysAllow),
-            if (rejectWithReasonSupported) {
-                KargaSheetRow(R.drawable.karga_sheet_row_reject, KargaApprovalCopy.REJECT_WITH_REASON, detail = KargaApprovalCopy.REJECT_WITH_REASON_DETAIL, onClick = onRejectWithReason)
-            } else {
-                null
-            },
         ),
         onClose = onClose,
         modifier = modifier,

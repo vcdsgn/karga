@@ -231,7 +231,8 @@ fun KargaSettingsScreen(
     modifier: Modifier = Modifier,
     /** A transient word over the content (the chat's toast, here too): a setting that was changed, or one the server refused. Clears after 4 s. */
     toast: String? = null,
-    onToastExpired: () -> Unit = {},
+    /** Says the toast is gone, so the caller drops it. */
+    onToastExpired: () -> Unit,
     body: @Composable () -> Unit,
 ) {
     Column(modifier.fillMaxSize().background(KargaTokenColors.canvas)) {

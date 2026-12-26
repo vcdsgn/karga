@@ -93,7 +93,7 @@ internal fun KargaChatSettingsHost(
     onToast: (String?) -> Unit,
     /** F24.02 (A8): the number of bots, and Settings › Bots; null hides the row (the demo has no Settings). */
     botsCount: Int? = null,
-    onBots: () -> Unit = {},
+    onBots: () -> Unit,
     /** karga-dev #27: the bot whose recent models the Default model sheet offers; null is the default bot. */
     recentBot: String? = null,
 ) {
@@ -397,7 +397,7 @@ private fun KargaSettingsRows(
     /** K54: "glm-5.4 · Medium", the model new chats start with. */
     defaultModel: String? = null,
     defaultModelRead: Boolean = true,
-    onDefaultModel: () -> Unit = {},
+    onDefaultModel: () -> Unit,
     dictationOn: Boolean,
     /** The paired server address, in the clean-up row's detail. */
     serverHost: String,
@@ -411,7 +411,7 @@ private fun KargaSettingsRows(
     serversCount: Int,
     onServers: () -> Unit,
     botsCount: Int? = null,
-    onBots: () -> Unit = {},
+    onBots: () -> Unit,
 ) {
     // the server's notification answer arrives on connect; give it a moment before saying "Not reported"
     var notificationsWaited by remember { mutableStateOf(false) }

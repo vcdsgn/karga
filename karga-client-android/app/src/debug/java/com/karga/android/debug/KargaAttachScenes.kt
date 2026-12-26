@@ -22,19 +22,12 @@ import com.karga.android.ui.karga.chat.KargaChatEmpty
 import com.karga.android.ui.karga.chat.KargaChatTopBar
 import com.karga.android.ui.karga.chat.KargaComposer
 import com.karga.android.ui.karga.chat.KargaSentAttachment
-import com.karga.android.ui.karga.chat.KargaSuggestion
 import com.karga.android.ui.karga.chat.KargaUserMessage
 import com.karga.android.ui.karga.kit.KargaScrim
 
 /** The six Flow 19 frames: home, the attach menu, uploading, ready, sent, and a refused file. */
 internal enum class AttachFrame { Home, Sheet, Uploading, Ready, Sent, Failed }
 
-internal val ATTACH_SUGGESTIONS = listOf(
-    KargaSuggestion("Check my server", "disk, services, backups"),
-    KargaSuggestion("Summarize my inbox", "since yesterday"),
-    KargaSuggestion("Continue the NAS plan", "from Tuesday"),
-    KargaSuggestion("What runs tonight?", "scheduled automations"),
-)
 internal val RACK_PHOTO = KargaAttachment("rack.jpg", "2.4 MB", KargaAttachKind.Image, KargaAttachState.Uploading(62))
 internal val RACK_READY = RACK_PHOTO.copy(state = KargaAttachState.Ready)
 internal val CONTRACT_FILE = KargaAttachment("lease-2026.pdf", "48 MB", KargaAttachKind.File, KargaAttachState.Failed("Too large · 48 MB of 25 MB"))

@@ -69,9 +69,6 @@ import com.karga.android.theme.KargaTokenSpace
 import com.karga.android.theme.KargaTokenType
 import com.karga.android.ui.karga.kit.KargaIconButton
 
-/** A starter shown on the empty chat. Its text comes from the user's own recent work, never marketing copy. */
-data class KargaSuggestion(val title: String, val detail: String)
-
 /** Copy from Figma F05.03 / F06.06. */
 internal object KargaChatCopy {
     const val EMPTY_HEADLINE = "What should Hermes do?"

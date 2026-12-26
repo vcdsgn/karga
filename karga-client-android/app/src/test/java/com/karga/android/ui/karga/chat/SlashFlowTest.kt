@@ -37,6 +37,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import com.karga.android.debug.KargaChatRoutePreview
 
 private const val GOAL_TITLE = "Nightly backups pass three nights in a row"
 private val GOAL_LINE = "/goal $GOAL_TITLE"
@@ -97,7 +98,7 @@ class SlashFlowTest {
             override fun stop() = Unit
         }
         val live = KargaLiveChat(scope, SttController(mic, StubEngine(), scope, hasMicrophonePermission = { false }), { SttSettings() }, port)
-        compose.setContent { KargaChatRoute(live, dictationOn = false, serverHost = "studio", serverProfile = "karga") }
+        compose.setContent { KargaChatRoutePreview(live, dictationOn = false, serverHost = "studio", serverProfile = "karga") }
     }
 
     private fun await(text: String) {

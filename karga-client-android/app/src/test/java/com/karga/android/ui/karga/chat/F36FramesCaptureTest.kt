@@ -39,6 +39,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import com.karga.android.debug.KargaChatScreenPreview
 
 /**
  * Flow 36 render check (Dark): captures the app's screen for a Figma flow frame at 412 x 915 so it can be compared
@@ -116,10 +117,10 @@ class F36FramesCaptureTest {
     /** The chat over a frame's conversation, as the stage draws it: dictation on, the model and the server of the frames. */
     private fun chat(answer: String = reply, prompt: String = "Make a landscape print of the valley.") {
         compose.setContent {
-            KargaChatScreen(
+            KargaChatScreenPreview(
                 state = TypedChatState(turns = listOf(TypedChatTurn(prompt, answer, TypedChatTurn.Status.Complete))),
-                model = "Sonnet 4.5", subtitle = "studio · karga", suggestions = emptyList(), dictationOn = true,
-                onDraftChange = {}, onSend = {}, onNewChat = {}, onMenu = {}, onModel = {}, onSuggestion = {}, onAttach = {}, onDictate = {},
+                model = "Sonnet 4.5", subtitle = "studio · karga", dictationOn = true,
+                onDraftChange = {}, onSend = {}, onNewChat = {}, onMenu = {}, onModel = {}, onDictate = {},
                 media = delivery(), mediaSession = { "s" }, mediaScope = scope,
                 pictureDecoder = KargaPictureDecoders.cached(KargaPictureDecoders.platform()),
                 onOpenPicture = { _, _, _ -> },

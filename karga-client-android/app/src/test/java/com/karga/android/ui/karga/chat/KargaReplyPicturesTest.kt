@@ -34,6 +34,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import com.karga.android.debug.KargaChatScreenPreview
 
 /**
  * Flow 36, task 4, in the reply: a picture is its own block, every other path keeps its file card, both in the order
@@ -78,10 +79,10 @@ class KargaReplyPicturesTest {
         val media = delivery()
         val decoder = KargaPictureDecoders.cached(KargaPictureDecoders.platform())
         compose.setContent {
-            KargaChatScreen(
+            KargaChatScreenPreview(
                 state = TypedChatState(turns = listOf(TypedChatTurn("Make a landscape print of the valley.", reply, status))),
-                model = "Sonnet 4.5", subtitle = "studio · karga", suggestions = emptyList(), dictationOn = false,
-                onDraftChange = {}, onSend = {}, onNewChat = {}, onMenu = {}, onModel = {}, onSuggestion = {}, onAttach = {}, onDictate = {},
+                model = "Sonnet 4.5", subtitle = "studio · karga", dictationOn = false,
+                onDraftChange = {}, onSend = {}, onNewChat = {}, onMenu = {}, onModel = {}, onDictate = {},
                 media = media, mediaSession = { "s" }, mediaScope = scope, pictureDecoder = decoder,
                 onOpenPicture = { _, pictures, index -> opened = pictures to index },
             )
@@ -262,10 +263,10 @@ class KargaReplyPicturesTest {
         serve(wide to PictureFixtures.wide())
         val media = delivery()
         compose.setContent {
-            KargaChatScreen(
+            KargaChatScreenPreview(
                 state = TypedChatState(turns = listOf(TypedChatTurn("Make a landscape print of the valley.", "The valley at sundown.\n\nMEDIA:$wide", TypedChatTurn.Status.Complete))),
-                model = "Sonnet 4.5", subtitle = "studio · karga", suggestions = emptyList(), dictationOn = false,
-                onDraftChange = {}, onSend = {}, onNewChat = {}, onMenu = {}, onModel = {}, onSuggestion = {}, onAttach = {}, onDictate = {},
+                model = "Sonnet 4.5", subtitle = "studio · karga", dictationOn = false,
+                onDraftChange = {}, onSend = {}, onNewChat = {}, onMenu = {}, onModel = {}, onDictate = {},
                 media = media, mediaSession = { "s" }, mediaScope = scope, pictureDecoder = recording,
             )
         }

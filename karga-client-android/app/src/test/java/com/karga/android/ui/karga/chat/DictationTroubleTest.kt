@@ -25,6 +25,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import com.karga.android.debug.KargaChatScreenPreview
 
 /** Flow 09 when dictation has trouble: F09.01 not refined, F09.02 transcription failed, F09.03 mic off, F09.04 speech outage. */
 @RunWith(RobolectricTestRunner::class)
@@ -54,10 +55,10 @@ class DictationTroubleTest {
         speech: KargaSpeech = KargaSpeech.Ready,
     ) {
         compose.setContent {
-            KargaChatScreen(
-                state = state, model = "Sonnet 4.5", subtitle = "studio · karga", suggestions = emptyList(),
+            KargaChatScreenPreview(
+                state = state, model = "Sonnet 4.5", subtitle = "studio · karga",
                 dictationOn = true, onDraftChange = {}, onSend = {}, onNewChat = {}, onMenu = {}, onModel = {},
-                onSuggestion = {}, onAttach = {}, onDictate = {},
+                onDictate = {},
                 voice = voice,
                 serverName = "studio",
                 onRetryRefinement = { taps.retryRefinement++ },

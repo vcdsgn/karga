@@ -90,11 +90,12 @@ fun KargaSecretSheet(
     onPrimary: () -> Unit,
     onSkip: () -> Unit,
     onClose: () -> Unit,
-    modifier: Modifier = Modifier,
-    command: String? = null,
-    onCopyCommand: () -> Unit = {},
     /** DG6 §20: the value is masked again whenever the app leaves the screen. */
-    onRemask: () -> Unit = {},
+    onRemask: () -> Unit,
+    modifier: Modifier = Modifier,
+    /** A command the secret is for, with its Copy. Null, or without the copy, draws no command. */
+    command: String? = null,
+    onCopyCommand: (() -> Unit)? = null,
 ) {
     // K72: the frame's stacked pair is for a phone; a wide window keeps each answer the width of its label
     val wide = rememberKargaMetrics().wide
@@ -111,7 +112,7 @@ fun KargaSecretSheet(
             Modifier.fillMaxWidth().padding(start = 16.dp, top = 12.dp, end = 16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            if (command != null) {
+            if (command != null && onCopyCommand != null) {
                 KargaCommandBlock(command = command, onCopy = onCopyCommand)
             }
             SecretField(

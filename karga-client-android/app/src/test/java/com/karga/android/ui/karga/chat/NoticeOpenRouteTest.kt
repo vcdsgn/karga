@@ -37,6 +37,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import com.karga.android.debug.KargaChatRoutePreview
 
 /**
  * A tapped notice opens what it announced (BL-14), through the real route: the request waits for what it needs and
@@ -95,7 +96,7 @@ class NoticeOpenRouteTest {
     private fun show(port: Port, bots: Bots): KargaLiveChat {
         val live = KargaLiveChat(scope, SttController(mic(), StubEngine(), scope, hasMicrophonePermission = { false }), { SttSettings() }, port)
         compose.setContent {
-            KargaChatRoute(live, dictationOn = false, serverHost = "studio", bots = bots, noticeOpen = open, onNoticeOpened = { taken -> open.compareAndSet(taken, null) })
+            KargaChatRoutePreview(live, dictationOn = false, serverHost = "studio", bots = bots, noticeOpen = open, onNoticeOpened = { taken -> open.compareAndSet(taken, null) })
         }
         compose.waitForIdle()
         return live
@@ -181,7 +182,7 @@ class NoticeOpenRouteTest {
         val restoration = StateRestorationTester(compose)
         restoration.setContent {
             val live = KargaLiveChat(scope, SttController(mic(), StubEngine(), scope, hasMicrophonePermission = { false }), { SttSettings() }, port)
-            KargaChatRoute(live, dictationOn = false, serverHost = "studio", bots = bots, noticeOpen = open, onNoticeOpened = { taken -> open.compareAndSet(taken, null) })
+            KargaChatRoutePreview(live, dictationOn = false, serverHost = "studio", bots = bots, noticeOpen = open, onNoticeOpened = { taken -> open.compareAndSet(taken, null) })
         }
         compose.waitForIdle()
         open.value = NoticeOpen(bot = "karga", storedId = "stored-9")

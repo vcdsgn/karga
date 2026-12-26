@@ -71,14 +71,6 @@ internal fun speechForRoute(dictationOn: Boolean, speech: KargaSpeech): KargaSpe
 /** A draft that is one slash token, such as "/", "/he" or "/help": the palette is offered for it (F20.01, F20.02). */
 internal fun isSlashToken(draft: String): Boolean = draft.startsWith("/") && !draft.contains(' ')
 
-/** The starters on an empty chat. They fill the draft and never send. */
-internal val KARGA_STARTERS = listOf(
-    KargaSuggestion("Check my server", "disk, services, backups"),
-    KargaSuggestion("Summarize my inbox", "since yesterday"),
-    KargaSuggestion("Continue the NAS plan", "from Tuesday"),
-    KargaSuggestion("What runs tonight?", "scheduled automations"),
-)
-
 /** The composer's ways to attach (F19), and the microphone permission ask (F07.02). */
 private class KargaAttachmentLaunchers(
     val camera: () -> Unit,
@@ -422,7 +414,6 @@ internal fun KargaChatStage(
         statusDot = if (demo == null && !neutralDot) null else com.karga.android.theme.KargaTokenColors.iconSecondary,
         menuBadge = menuBadge,
         greeting = greeting ?: rememberKargaGreeting(),
-        suggestions = KARGA_STARTERS,
         media = media,
         // files are claimed under the chat that is open (a chat opened from the list is its stored id)
         mediaSession = { openId ?: karga.chat.mediaSessionId() },
@@ -454,8 +445,6 @@ internal fun KargaChatStage(
         },
         onMenu = onMenu,
         onModel = if (live) openModel else demoAsk,
-        onSuggestion = { karga.chat.edit(it.title) },
-        onAttach = {},
         onDictate = if (live) karga.host::micTapped else demoAsk,
         modifier = modifier,
         voice = ui.voice,

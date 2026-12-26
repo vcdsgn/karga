@@ -54,7 +54,6 @@ internal fun ApprovalFlowScene(
     onMore: () -> Unit = {},
     onAllowSession: () -> Unit = {},
     onAlwaysAllow: () -> Unit = {},
-    onRejectWithReason: () -> Unit = {},
     onConfirmAlways: () -> Unit = {},
     onDismiss: () -> Unit = {},
 ) {
@@ -125,7 +124,6 @@ internal fun ApprovalFlowScene(
                     KargaApprovalOptionsSheet(
                         onAllowSession = onAllowSession,
                         onAlwaysAllow = onAlwaysAllow,
-                        onRejectWithReason = onRejectWithReason,
                         onClose = onDismiss,
                     )
                 }

@@ -157,7 +157,7 @@ Written 2026-12-22 from a read of the whole repository at `a2ff4516`, the open i
 | Server push | `C/observer.rs` | BL-05 |
 | Chat core | `A/ui/karga/chat/GatewayChatPort.kt`, `A/ui/chat/TypedChat.kt` | BL-61, BL-63, BL-54, BL-57, BL-56, BL-40, BL-31, BL-32 |
 | Notices | `A/notify/`, `A/ClientRuntime.kt`, `A/MainActivity.kt` | BL-14, BL-15, BL-62, BL-35, BL-33 |
-| Screens | `A/ui/chat/KargaChatScreen.kt`, `KargaChatStage.kt`, `KargaChatsHost.kt` | BL-27, BL-64, BL-65, then BL-36, BL-37, BL-46 |
+| Screens | `A/ui/chat/KargaChatScreen.kt`, `KargaChatStage.kt`, `KargaChatsHost.kt` | BL-65, BL-64, then BL-36, BL-37, BL-46 |
 | Mac | `karga-client-macos/` | BL-50, BL-51, BL-52 |
 | Any | tools, CI, single files | BL-17, BL-30, BL-34, BL-38, BL-39, BL-42 to BL-45, BL-47, BL-53, BL-55, BL-60 |
 
@@ -274,18 +274,6 @@ Lane: screens · Size S · Priority 1 · New · *Read*
 **Tests.** The frames on both wires, busy, a lost answer. A check like `tools/hermes_contract.py`'s that the app calls no session method the authority leaves out.
 
 **Done.** A long test chat is compressed on a device, and the counters fall.
-
-#### BL-27 A control that is not wired fails the build
-Lane: screens · Size S · Priority 2 · New
-
-**Why.** BL-14, sharing into Karga, the actions under a reply, the tool detail, the dictation sheets and the drawer were one fault made seven times: a screen built and tested alone, with a do-nothing default for each callback, and never connected. 4,220 tests did not see it, because they test the screen and not the route.
-
-**Change**
-1. Take the do-nothing defaults off the callbacks of `KargaChatScreen`, `KargaChatRoute` and the hosts; previews and tests pass their own.
-2. A test that composes the real route over a fake port, walks every node with a click action, and fails on one that changes neither the state, nor the port's calls, nor the screen.
-3. A test that every shared flow meant for the screen has a collector.
-
-**Done.** Unwiring one callback on purpose fails the suite.
 
 ### Stage 3: fast on a long chat and a slow link
 

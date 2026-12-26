@@ -52,6 +52,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import com.karga.android.debug.KargaChatRoutePreview
 
 /**
  * The dictation sheets' buttons work (BL-23) through the real route: the microphone question (F07.02), the microphone-off
@@ -118,7 +119,7 @@ class DictationSheetsRouteTest {
                 LocalActivityResultRegistryOwner provides androidDialog.owner,
                 androidx.compose.ui.platform.LocalContext provides (context ?: compose.activity),
             ) {
-                KargaChatRoute(live, dictationOn = true, serverHost = serverHost, bots = bots)
+                KargaChatRoutePreview(live, dictationOn = true, serverHost = serverHost, bots = bots)
             }
         }
         compose.waitForIdle()

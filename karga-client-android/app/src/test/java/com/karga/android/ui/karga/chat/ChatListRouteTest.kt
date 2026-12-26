@@ -41,6 +41,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import com.karga.android.debug.KargaChatRoutePreview
 
 /**
  * BL-25, through the real route over a port the test holds: a chat list that could not be read never looks like an
@@ -137,7 +138,7 @@ class ChatListRouteTest {
 
     private fun show(port: Port, bots: KargaBotsPort = KargaBotsPort.None) {
         val live = KargaLiveChat(scope, voice(), { SttSettings() }, port)
-        compose.setContent { KargaChatRoute(live, dictationOn = false, serverHost = "studio", bots = bots) }
+        compose.setContent { KargaChatRoutePreview(live, dictationOn = false, serverHost = "studio", bots = bots) }
         compose.waitForIdle()
     }
 

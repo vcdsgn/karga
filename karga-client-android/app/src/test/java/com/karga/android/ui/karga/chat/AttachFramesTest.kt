@@ -11,7 +11,6 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
-import com.karga.android.debug.ATTACH_SUGGESTIONS
 import com.karga.android.debug.AttachFlowScene
 import com.karga.android.debug.AttachFrame
 import com.karga.android.debug.CONTRACT_FILE
@@ -50,7 +49,8 @@ class AttachFramesTest {
     fun `F19 01 the empty chat shows the greeting and the composer`() {
         compose.setContent { AttachFlowScene(AttachFrame.Home) }
         compose.onNodeWithTag(KARGA_GREETING_TAG).assertIsDisplayed()
-        ATTACH_SUGGESTIONS.forEach { compose.onNodeWithText(it.title).assertDoesNotExist() }
+        // F05.04: the starters are gone from the empty chat
+        listOf("Check my server", "Summarize my inbox", "Continue the NAS plan", "What runs tonight?").forEach { compose.onNodeWithText(it).assertDoesNotExist() }
         save("F19.01-home")
     }
 

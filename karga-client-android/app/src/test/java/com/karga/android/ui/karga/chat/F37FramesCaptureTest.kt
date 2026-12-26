@@ -26,6 +26,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import com.karga.android.debug.KargaDrawerPreview
 
 /**
  * Bots (Flows 37–43, karga-dev #15), Dark: the drawer with its rail, the bot menu, Settings › Bots and the
@@ -69,7 +70,7 @@ class F37FramesCaptureTest {
 
     @Composable
     private fun Drawer(active: String = "karga") {
-        KargaDrawer(
+        KargaDrawerPreview(
             sections = listOf(
                 KargaChatSection("Today", listOf(
                     KargaChatSearchResult("c1", "Nightly backup failure"),
@@ -175,7 +176,7 @@ class F37FramesCaptureTest {
         val one = listOf(KargaBotRow("karga", isDefault = true))
         compose.setContent {
             Box(Modifier.fillMaxSize().background(KargaTokenColors.canvas).padding(0.dp)) {
-                KargaDrawer(
+                KargaDrawerPreview(
                     sections = emptyList(), openId = null, tasksCount = 0, host = "studio",
                     onSearch = {}, onNewChat = {}, onTasks = {}, onAutomations = {}, onCapabilities = {}, onChat = {}, onSettings = {},
                     hostStatus = KargaBotsCopy.footer("karga", "Online"),

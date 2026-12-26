@@ -128,7 +128,7 @@ private fun SearchField(hint: String) {
 @Composable
 internal fun SettingsFlowScene(frame: SettingsFrame, dictationOff: Boolean = false) {
     Box(Modifier.fillMaxSize()) {
-        KargaSettingsScreen(server = "studio", status = KargaSettingsCopy.serverStatus("0.14"), onBack = {}) {
+        KargaSettingsScreen(server = "studio", status = KargaSettingsCopy.serverStatus("0.14"), onBack = {}, onToastExpired = {}) {
             KargaSettingsGroup(label = KargaSettingsCopy.CHAT) {
                 KargaSettingsRow(icon = R.drawable.karga_approval_shield, label = KargaSettingsCopy.APPROVALS, end = KargaSettingEnd.Value("Manual"), onClick = {})
                 KargaSettingsRow(icon = R.drawable.karga_chat_queue, label = KargaSettingsCopy.WHILE_WORKING, end = KargaSettingEnd.Value("Queue"), onClick = {})

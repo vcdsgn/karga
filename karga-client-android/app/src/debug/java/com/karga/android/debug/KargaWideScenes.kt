@@ -11,6 +11,7 @@ import com.karga.android.ui.chat.TurnSecretKind
 import com.karga.android.ui.chat.TypedChatState
 import com.karga.android.ui.chat.TypedChatTurn
 import com.karga.android.ui.karga.chat.KargaVoiceState
+import com.karga.android.debug.KargaChatScreenPreview
 
 /**
  * The states of the real chat screen that the reading width (K72) changes, drawn for the renders at phone,
@@ -112,10 +113,10 @@ internal fun WideLayoutScene(frame: WideFrame) {
 /** The real screen with the frames' callbacks as no-ops, as the frame tests compose it. */
 @Composable
 private fun WideChat(state: TypedChatState, voice: KargaVoiceState = KargaVoiceState.Idle) {
-    KargaChatScreen(
-        state = state, model = "Sonnet 4.5", subtitle = "studio · karga", suggestions = emptyList(),
+    KargaChatScreenPreview(
+        state = state, model = "Sonnet 4.5", subtitle = "studio · karga",
         dictationOn = true, onDraftChange = {}, onSend = {}, onNewChat = {}, onMenu = {}, onModel = {},
-        onSuggestion = {}, onAttach = {}, onDictate = {},
+        onDictate = {},
         voice = voice,
         serverName = "studio",
         onVoiceCancel = {}, onVoiceFinish = {},

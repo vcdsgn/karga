@@ -21,6 +21,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import com.karga.android.ui.karga.chat.KargaVoiceState
+import com.karga.android.debug.KargaChatScreenPreview
 
 /** Flow 07 voice states: F07.02 microphone permission, F07.03 recording, F07.04 transcribing. */
 @RunWith(RobolectricTestRunner::class)
@@ -40,10 +41,10 @@ class VoiceStatesTest {
         onCancel: () -> Unit = {},
     ) {
         compose.setContent {
-            KargaChatScreen(
-                state = TypedChatState(), model = "Sonnet 4.5", subtitle = "studio · karga", suggestions = emptyList(),
+            KargaChatScreenPreview(
+                state = TypedChatState(), model = "Sonnet 4.5", subtitle = "studio · karga",
                 dictationOn = true, onDraftChange = {}, onSend = {}, onNewChat = {}, onMenu = {}, onModel = {},
-                onSuggestion = {}, onAttach = {}, onDictate = {},
+                onDictate = {},
                 voice = voice, onVoiceCancel = onCancel, onVoiceFinish = onFinish,
                 micPermission = micPermission, serverName = "studio", onMicAllow = onMicAllow, onMicDeny = onMicDeny,
             )

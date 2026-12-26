@@ -24,6 +24,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import com.karga.android.debug.KargaChatScreenPreview
 
 /**
  * Flow 07 append (F07.07), Flow 08 review from the original (F08.05), and Flow 09 retry and check (F09.05,
@@ -56,10 +57,10 @@ class DictationFlowsTest {
         speech: KargaSpeech = KargaSpeech.Ready,
     ) {
         compose.setContent {
-            KargaChatScreen(
-                state = state, model = "Sonnet 4.5", subtitle = "studio · karga", suggestions = emptyList(),
+            KargaChatScreenPreview(
+                state = state, model = "Sonnet 4.5", subtitle = "studio · karga",
                 dictationOn = true, onDraftChange = {}, onSend = {}, onNewChat = {}, onMenu = {}, onModel = {},
-                onSuggestion = {}, onAttach = {}, onDictate = {},
+                onDictate = {},
                 serverName = "studio",
                 dictationReview = review,
                 onDictationChip = { taps.chip++ },

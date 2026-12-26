@@ -24,6 +24,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import com.karga.android.debug.KargaChatScreenPreview
 
 /** Flow 06 states F06.01–F06.05 (F06.06 is covered by ChatFramesTest): what shows, and what is hidden. */
 @RunWith(RobolectricTestRunner::class)
@@ -34,15 +35,14 @@ class ChatStatesTest {
     @get:Rule
     val compose = createAndroidComposeRule<FrameHostActivity>()
 
-    private val suggestions = listOf(KargaSuggestion("Check my server", "disk, services, backups"))
     private val question = "Why did the nightly backup fail?"
 
     private fun screen(state: TypedChatState, dictationOn: Boolean, openFailed: Boolean = false, onRetryOpen: () -> Unit = {}) {
         compose.setContent {
-            KargaChatScreen(
-                state = state, model = "Sonnet 4.5", subtitle = "studio · karga", suggestions = suggestions,
+            KargaChatScreenPreview(
+                state = state, model = "Sonnet 4.5", subtitle = "studio · karga",
                 dictationOn = dictationOn, onDraftChange = {}, onSend = {}, onNewChat = {}, onMenu = {},
-                onModel = {}, onSuggestion = {}, onAttach = {}, onDictate = {}, onStop = {},
+                onModel = {}, onDictate = {}, onStop = {},
                 openFailed = openFailed, onRetryOpen = onRetryOpen,
             )
         }
@@ -80,7 +80,7 @@ class ChatStatesTest {
     fun `a stored chat on its way shows placeholders, not the greeting`() {
         screen(TypedChatState(loadingChat = true), dictationOn = true)
         compose.onNodeWithTag(KARGA_GREETING_TAG).assertDoesNotExist()
-        compose.onNodeWithText(suggestions[0].title).assertDoesNotExist()
+        compose.onNodeWithText("Check my server").assertDoesNotExist()
         compose.onNodeWithText(KargaChatCopy.CHAT_NOT_OPENED).assertDoesNotExist()
     }
 

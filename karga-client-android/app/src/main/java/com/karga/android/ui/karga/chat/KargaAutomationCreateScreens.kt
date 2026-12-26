@@ -30,6 +30,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
@@ -81,13 +83,15 @@ private fun SectionHeader(text: String) {
  * Selected is the neutral inverse; unselected is plain. [muted] is secondary context, never selection.
  */
 @Composable
-private fun PickerCell(label: String, selected: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier, muted: Boolean = false) {
+/** A cell of a wheel or a calendar. The one chosen says so; the wheel's middle one, the value chosen, takes no tap. */
+private fun PickerCell(label: String, selected: Boolean, onClick: (() -> Unit)?, modifier: Modifier = Modifier, muted: Boolean = false) {
     Box(
         modifier
             .height(48.dp)
             .clip(KargaShapes.pill)
             .background(if (selected) KargaTokenColors.bgInverse else Color.Transparent, KargaShapes.pill)
-            .clickable(role = Role.Button, onClick = onClick),
+            .then(if (onClick != null) Modifier.clickable(role = Role.Button, onClick = onClick) else Modifier)
+            .semantics { this.selected = selected },
         contentAlignment = Alignment.Center,
     ) {
         BasicText(
@@ -400,7 +404,7 @@ private fun WheelColumn(caption: String, value: Int, range: IntRange, format: St
     Column(Modifier.width(116.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(4.dp)) {
         BasicText(caption, style = KargaTokenType.caption.copy(color = KargaTokenColors.textSecondary, textAlign = TextAlign.Center), modifier = Modifier.fillMaxWidth())
         PickerCell(format.format(Locale.ROOT, prev), selected = false, onClick = { onPick(prev) }, modifier = Modifier.fillMaxWidth(), muted = true)
-        PickerCell(format.format(Locale.ROOT, value), selected = true, onClick = {}, modifier = Modifier.fillMaxWidth())
+        PickerCell(format.format(Locale.ROOT, value), selected = true, onClick = null, modifier = Modifier.fillMaxWidth())
         PickerCell(format.format(Locale.ROOT, next), selected = false, onClick = { onPick(next) }, modifier = Modifier.fillMaxWidth(), muted = true)
     }
 }
@@ -439,10 +443,10 @@ private fun CalendarPicker(choice: ScheduleChoice, onDismiss: () -> Unit, onDate
                     val date = shown.atDay(1).plusDays(index.toLong())
                     PickerCell(
                         label = date.dayOfMonth.toString(),
-                        // a day outside the month is muted context; today/selected are the only highlights
+                        // a day outside the month is muted context, and takes no tap; today/selected are the only highlights
                         selected = inMonth && date == picked,
                         muted = !inMonth,
-                        onClick = { if (inMonth) picked = date },
+                        onClick = if (inMonth) { { picked = date } } else null,
                         modifier = Modifier.weight(1f),
                     )
                 }

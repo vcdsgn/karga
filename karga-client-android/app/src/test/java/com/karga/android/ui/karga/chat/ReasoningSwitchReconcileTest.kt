@@ -50,6 +50,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import com.karga.android.debug.KargaChatRoutePreview
 
 /**
  * "Show reasoning in chat" on a connection that times out (V, 2026-12-02). The switch is this phone's intent; the
@@ -135,7 +136,7 @@ class ReasoningSwitchReconcileTest {
 
     private fun openChat() {
         val live = KargaLiveChat(scope, SttController(mic, StubEngine(), scope, hasMicrophonePermission = { false }), { SttSettings() }, port)
-        compose.setContent { KargaChatRoute(live, dictationOn = false, serverHost = "studio") }
+        compose.setContent { KargaChatRoutePreview(live, dictationOn = false, serverHost = "studio") }
         compose.waitForIdle()
     }
     private fun openSheet() = compose.onNodeWithText(topBarModelLabel(null, null)).performClick()

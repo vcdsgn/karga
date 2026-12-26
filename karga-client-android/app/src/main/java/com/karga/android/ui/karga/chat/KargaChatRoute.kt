@@ -71,29 +71,28 @@ internal fun KargaChatRoute(
     /** Flow 27: the paired servers, switching, unpairing and pairing another. */
     serversPort: KargaServersPort = KargaServersPort.None,
     /** F25.02 "Check again": refetches the server's dictation config; true when dictation is on afterwards. */
-    onCheckDictation: suspend () -> Boolean = { false },
+    onCheckDictation: suspend () -> Boolean,
     /** K44: the paired server's notification choice and this phone's delivery, as the runtime last reported them. Null = none: the row only reports. */
     serverNotifications: kotlinx.coroutines.flow.StateFlow<com.karga.android.net.ServerNotifications?>? = null,
     delivery: kotlinx.coroutines.flow.StateFlow<com.karga.android.net.DeliveryMode>? = null,
     /** K44: how many test wakes (F30.16) this process has received; the test flow waits on the next one. */
     testNotifications: kotlinx.coroutines.flow.StateFlow<Long>? = null,
     /** K44 (F30.15): asks the server for one test wake. */
-    onSendTestNotification: suspend () -> com.karga.android.net.NotificationsHttp.TestResult =
-        { com.karga.android.net.NotificationsHttp.TestResult.Refused(0, "") },
+    onSendTestNotification: suspend () -> com.karga.android.net.NotificationsHttp.TestResult,
     /** K44 (F30.14): the phone asks its server to register it again. */
-    onRegisterThisPhoneAgain: () -> Unit = {},
+    onRegisterThisPhoneAgain: () -> Unit,
     modifier: Modifier = Modifier,
     /** K58: the demo, when this chat runs over a ready-made conversation with no server. Null for a paired server. */
     demo: DemoChat? = null,
-    onQuitDemo: () -> Unit = {},
+    onQuitDemo: () -> Unit,
     /** The demo's sheet sent the user to real pairing, at the camera (F01.03) or the paste screen (F02.02). */
-    onPair: (OnboardingFlow.Stage) -> Unit = {},
+    onPair: (OnboardingFlow.Stage) -> Unit,
     /** Flows 37–43: the bots of the server (or the demo's); [KargaBotsPort.None] draws the screens as before bots. */
     bots: KargaBotsPort = KargaBotsPort.None,
     /** BL-14: the chat a tapped notice opens, until this route opens it; null when none waits. */
     noticeOpen: kotlinx.coroutines.flow.StateFlow<com.karga.android.notify.NoticeOpen?>? = null,
     /** BL-14: the request was taken, or dropped: nothing opens again from it, whatever composes next. */
-    onNoticeOpened: (com.karga.android.notify.NoticeOpen) -> Unit = {},
+    onNoticeOpened: (com.karga.android.notify.NoticeOpen) -> Unit,
     /**
      * BL-30: the chat screen's speed, told of its frames here ([KargaPaintFrame]); the lines are read by
      * `scripts/bench-karga-device.py`. Null for the demo, the previews and the tests, which write none.

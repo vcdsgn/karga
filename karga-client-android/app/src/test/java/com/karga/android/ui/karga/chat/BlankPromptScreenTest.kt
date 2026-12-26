@@ -18,6 +18,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import com.karga.android.debug.KargaChatScreenPreview
 
 /**
  * BL-04: a turn whose prompt the phone does not know (a chat that runs with no turn named, a turn the bot started on
@@ -38,11 +39,11 @@ class BlankPromptScreenTest {
 
     private fun show(turn: TypedChatTurn) {
         compose.setContent {
-            KargaChatScreen(
+            KargaChatScreenPreview(
                 state = TypedChatState(turns = listOf(TypedChatTurn("Hi", "Hello", TypedChatTurn.Status.Complete), turn), runningTurnId = turn.turnId),
-                model = "glm-5.3", subtitle = "studio", suggestions = emptyList(),
+                model = "glm-5.3", subtitle = "studio",
                 dictationOn = false, onDraftChange = {}, onSend = {}, onNewChat = {}, onMenu = {}, onModel = {},
-                onSuggestion = {}, onAttach = {}, onDictate = {},
+                onDictate = {},
             )
         }
         compose.mainClock.advanceTimeBy(2_000)
