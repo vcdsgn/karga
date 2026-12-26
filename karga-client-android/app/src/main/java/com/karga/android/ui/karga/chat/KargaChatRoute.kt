@@ -245,6 +245,9 @@ internal fun KargaChatRoute(
                 switchBot(name)
             },
             onBotMenu = { botMenu = it },
+            connection = connection,
+            // BL-25: a result of the chat actions that comes with the drawer and the search closed
+            onToast = { toast = it },
         )
         KargaCapabilitiesHost(
             chat = karga.chat,

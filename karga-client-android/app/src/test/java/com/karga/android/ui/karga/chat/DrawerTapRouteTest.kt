@@ -19,6 +19,7 @@ import com.karga.android.stt.SttController
 import com.karga.android.stt.StubEngine
 import com.karga.android.ui.chat.ChatDeleteResult
 import com.karga.android.ui.chat.ChatOpen
+import com.karga.android.ui.chat.ChatListRead
 import com.karga.android.ui.chat.ChatSummary
 import com.karga.android.ui.chat.ContextUsage
 import com.karga.android.ui.chat.HeldMessage
@@ -158,7 +159,7 @@ class DrawerTapRouteTest {
             return held(id)
         }
 
-        override suspend fun chats(): List<ChatSummary> = list
+        override suspend fun chats(): ChatListRead = ChatListRead.Rows(list)
 
         override suspend fun keep(message: WaitingMessage) {
             outbox.getOrPut(key()) { mutableListOf() } += message

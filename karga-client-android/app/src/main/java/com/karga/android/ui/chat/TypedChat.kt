@@ -463,6 +463,17 @@ internal sealed interface ChatDeleteResult {
     data object Unconfirmed : ChatDeleteResult
 }
 
+/**
+ * BL-25: what a read of the drawer's chat list answered. [Rows] are the chats, newest first; [Rows.whole] is false when a
+ * page after the first, or one of the two feeds, failed, so chats may be missing. [Failed]: nothing was read — no
+ * connection, a failure, a client replaced meanwhile, a refusal that left nothing. A store with no chats is [Rows] with
+ * none, whole.
+ */
+internal sealed interface ChatListRead {
+    data class Rows(val rows: List<ChatSummary>, val whole: Boolean = true) : ChatListRead
+    data object Failed : ChatListRead
+}
+
 internal sealed interface ChatBranchResult {
     data class Created(val storedId: String) : ChatBranchResult
     data object Unsupported : ChatBranchResult
@@ -521,8 +532,8 @@ internal fun interface TypedChatPort {
      */
     suspend fun steer(text: String): SteerResult = SteerResult.NotRunning
 
-    /** Karga chats for the drawer (F17), newest first. Empty when they cannot be listed. */
-    suspend fun chats(): List<ChatSummary> = emptyList()
+    /** Karga chats for the drawer (F17), newest first, or that they could not be read ([ChatListRead.Failed]; BL-25). */
+    suspend fun chats(): ChatListRead = ChatListRead.Rows(emptyList())
 
     /** Opens a stored chat and says what came of it (F17, [ChatOpen]). A port that keeps no chats answers [ChatOpen.Failed]. */
     suspend fun openChat(id: String): ChatOpen = ChatOpen.Failed(null)
@@ -2607,8 +2618,8 @@ internal open class TypedChatController(
         openChat(id)
     }
 
-    /** The chats for the drawer (F17). */
-    suspend fun chats(): List<ChatSummary> = port.chats()
+    /** The chats for the drawer (F17), or that they could not be read (BL-25). */
+    suspend fun chats(): ChatListRead = port.chats()
 
     /** BL-21: whether the wire can branch the chat on screen at a reply's row. */
     fun branchesAtRows(): Boolean = port.branchesAtRows()

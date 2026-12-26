@@ -15,6 +15,7 @@ import com.karga.android.ui.chat.ChatExportResult
 import com.karga.android.ui.chat.ChatPinResult
 import com.karga.android.ui.chat.ChatRenameResult
 import com.karga.android.ui.chat.ChatOpen
+import com.karga.android.ui.chat.ChatListRead
 import com.karga.android.ui.chat.ChatSummary
 import com.karga.android.ui.chat.ConnectionNote
 import com.karga.android.ui.chat.ContextUsage
@@ -94,7 +95,7 @@ class DemoChatTest {
     @Test
     fun `the drawer lists five conversations, newest first, and each one opens`() = runTest {
         val port = DemoChatPort(ask)
-        val chats = port.chats()
+        val chats = (port.chats() as ChatListRead.Rows).rows
         assertEquals(5, chats.size)
         assertEquals("newest first", chats.map { it.startedAt }.sortedDescending(), chats.map { it.startedAt })
         assertEquals("distinct ids", chats.size, chats.map { it.id }.toSet().size)

@@ -15,6 +15,7 @@ import com.karga.android.stt.SttController
 import com.karga.android.stt.StubEngine
 import com.karga.android.theme.KargaTokenColors
 import com.karga.android.ui.chat.ChatRenameResult
+import com.karga.android.ui.chat.ChatListRead
 import com.karga.android.ui.chat.ChatSummary
 import com.karga.android.ui.chat.TypedChatPort
 import com.karga.android.ui.chat.TypedChatUpdate
@@ -63,7 +64,7 @@ class StoredChatRenameRouteTest {
         val firstReply = CompletableDeferred<ChatRenameResult>()
         val port = object : TypedChatPort {
             override fun send(text: String) = emptyFlow<TypedChatUpdate>()
-            override suspend fun chats() = listOf(ChatSummary("first", "Same title", 1.0), ChatSummary("second", "Same title", 2.0))
+            override suspend fun chats() = ChatListRead.Rows(listOf(ChatSummary("first", "Same title", 1.0), ChatSummary("second", "Same title", 2.0)))
             override suspend fun renameChat(id: String, title: String, requestKey: String): ChatRenameResult {
                 calls += id to title
                 return if (calls.size == 1) firstReply.await() else ChatRenameResult.Renamed("Server title")

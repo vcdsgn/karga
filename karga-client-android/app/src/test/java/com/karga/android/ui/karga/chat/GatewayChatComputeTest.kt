@@ -10,6 +10,7 @@ import com.karga.android.net.ScriptedTransport
 import com.karga.android.net.SessionStore
 import com.karga.android.net.TestFrames
 import com.karga.android.ui.chat.ChatOpen
+import com.karga.android.ui.chat.ChatListRead
 import com.karga.android.ui.chat.ChatSummary
 import com.karga.android.ui.chat.ModelChoiceRow
 import com.karga.android.ui.chat.ModelChoiceProvider
@@ -153,7 +154,7 @@ class GatewayChatComputeTest {
         runCurrent()
         h.answerLatest("session.list", """{"sessions":[],"scope":"live"}""")
         runCurrent()
-        assertEquals(listOf(ChatSummary(id = "s-1", title = "Disk", startedAt = 7.0)), chats.await())
+        assertEquals(ChatListRead.Rows(listOf(ChatSummary(id = "s-1", title = "Disk", startedAt = 7.0))), chats.await())
         assertTrue("the pages were mapped on compute", h.compute.uses.get() > 0)
     }
 }

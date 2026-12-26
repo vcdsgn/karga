@@ -15,6 +15,7 @@ import com.karga.android.notify.NoticeOpen
 import com.karga.android.stt.SttController
 import com.karga.android.stt.StubEngine
 import com.karga.android.ui.chat.ChatOpen
+import com.karga.android.ui.chat.ChatListRead
 import com.karga.android.ui.chat.ChatSummary
 import com.karga.android.ui.chat.TypedChatPort
 import com.karga.android.ui.chat.TypedChatTurn
@@ -64,7 +65,7 @@ class NoticeOpenRouteTest {
         override fun send(text: String): Flow<TypedChatUpdate> =
             if (running) flow { emit(TypedChatUpdate.Reply("working")); awaitCancellation() } else emptyFlow()
 
-        override suspend fun chats(): List<ChatSummary> = listOf(ChatSummary(id = "other-chat", title = "Other chat", startedAt = 1.0))
+        override suspend fun chats(): ChatListRead = ChatListRead.Rows(listOf(ChatSummary(id = "other-chat", title = "Other chat", startedAt = 1.0)))
 
         override suspend fun openChat(id: String): ChatOpen {
             opened += id

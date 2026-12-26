@@ -20,6 +20,7 @@ import com.karga.android.domain.SlashCommands
 import com.karga.android.net.SttSettings
 import com.karga.android.stt.SttController
 import com.karga.android.stt.StubEngine
+import com.karga.android.ui.chat.ChatListRead
 import com.karga.android.ui.chat.ChatSummary
 import com.karga.android.ui.chat.TypedChatPort
 import com.karga.android.ui.chat.TypedChatUpdate
@@ -64,7 +65,7 @@ class SlashFlowTest {
 
         override fun send(text: String) = emptyFlow<TypedChatUpdate>().also { sent += text }
 
-        override suspend fun chats() = emptyList<ChatSummary>()
+        override suspend fun chats() = ChatListRead.Rows(emptyList<ChatSummary>())
 
         override suspend fun commandCatalog(): KargaSlashCatalog = SLASH_SCENE_CATALOG
 

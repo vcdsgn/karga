@@ -8,6 +8,7 @@ import com.karga.android.net.SttSettings
 import com.karga.android.stt.SttController
 import com.karga.android.ui.chat.ChatBranchResult
 import com.karga.android.ui.chat.ChatDeleteResult
+import com.karga.android.ui.chat.ChatListRead
 import com.karga.android.ui.chat.ChatOpen
 import com.karga.android.ui.chat.ChatExportResult
 import com.karga.android.ui.chat.ChatPinResult
@@ -127,9 +128,9 @@ internal class DemoChatPort(private val ask: () -> Unit) : TypedChatPort {
     /** F43: the demo bot on screen; each has its own chats. */
     @Volatile var bot: String = DemoContent.KARGA
 
-    override suspend fun chats(): List<ChatSummary> = (System.currentTimeMillis() / 1000.0).let { now ->
+    override suspend fun chats(): ChatListRead = ChatListRead.Rows((System.currentTimeMillis() / 1000.0).let { now ->
         if (bot == DemoContent.OPS) DemoContent.opsChats(now) else DemoContent.chats(now)
-    }
+    })
 
     override suspend fun history(): ChatOpen = DemoContent.conversation(DemoContent.FIRST)?.let { ChatOpen.Opened(it) } ?: ChatOpen.None
 

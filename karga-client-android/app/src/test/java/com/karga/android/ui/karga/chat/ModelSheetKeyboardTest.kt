@@ -13,6 +13,7 @@ import com.karga.android.net.SttSettings
 import com.karga.android.stt.SttController
 import com.karga.android.stt.StubEngine
 import com.karga.android.theme.KargaTokenColors
+import com.karga.android.ui.chat.ChatListRead
 import com.karga.android.ui.chat.ChatSummary
 import com.karga.android.ui.chat.TypedChatPort
 import com.karga.android.ui.chat.TypedChatUpdate
@@ -46,7 +47,7 @@ class ModelSheetKeyboardTest {
 
     private object Port : TypedChatPort {
         override fun send(text: String) = emptyFlow<TypedChatUpdate>()
-        override suspend fun chats() = emptyList<ChatSummary>()
+        override suspend fun chats() = ChatListRead.Rows(emptyList<ChatSummary>())
     }
 
     @Test

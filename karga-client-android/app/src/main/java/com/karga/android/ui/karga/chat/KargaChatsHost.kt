@@ -12,10 +12,12 @@ import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -29,6 +31,7 @@ import com.karga.android.ui.chat.ChatBranchResult
 import com.karga.android.ui.chat.ChatDeleteResult
 import com.karga.android.ui.chat.ChatExportResult
 import com.karga.android.ui.chat.ChatPinResult
+import com.karga.android.ui.chat.ConnectionNote
 import com.karga.android.ui.chat.ChatRenameResult
 import com.karga.android.ui.chat.ChatSummary
 import com.karga.android.ui.chat.TypedChatController
@@ -39,6 +42,7 @@ import com.karga.android.ui.karga.kit.KargaPage
 import com.karga.android.ui.karga.kit.KargaScrim
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.UUID
@@ -98,13 +102,46 @@ internal fun KargaChatsHost(
     bots: KargaBotsUi? = null,
     onSwitchBot: (String) -> Unit = {},
     onBotMenu: (String) -> Unit = {},
+    /** BL-25: the connection as the chat shows it. The footer names it; without it the list's line comes after 2 s, not the read's 15. */
+    connection: ConnectionNote = ConnectionNote.Online,
+    /** BL-25: a result of the chat actions that comes when neither the drawer nor the search is open, said over the chat. */
+    onToast: (String?) -> Unit = {},
 ) {
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
-    var chatRows by remember { mutableStateOf<List<ChatSummary>>(emptyList()) }
+    val tell by rememberUpdatedState(onToast)
+    // F17, F37.04: the chats of each bot on each server are kept for as long as the route lives, shown as they were
+    // read on every opening and on a switch of bots, and read behind; BL-25: a list that could not be read says so
+    // and drops nothing. The rules are [KargaChatList]'s.
+    val lists = remember { KargaChatList(scope) { tell(it) } }
+    val list = KargaChatList.Key(bots?.server, bots?.active)
     // F17.03–05: titles are display labels, not the identity of a stored chat.
     var searching by rememberSaveable { mutableStateOf(false) }
     var searchQuery by rememberSaveable { mutableStateOf("") }
+    // BL-25: a line said while neither is open goes to the chat instead
+    SideEffect { lists.open = drawer || searching }
+    // BL-25: each request of a listing is asked for the bot on screen at that moment, so a read must not go on past a
+    // switch of bots: the reads of every other list are cancelled the moment the key changes, the drawer open or closed
+    LaunchedEffect(list) { lists.show(list) }
+    // the drawer's chat list is read each time the drawer opens (F17), behind the one kept from before
+    LaunchedEffect(drawer, list) {
+        if (drawer) lists.read(list) { chat.chats() }
+    }
+    // BL-25: back Online with the drawer or the search open, the list is read again by itself; a read under way is left to answer
+    LaunchedEffect(connection) {
+        if (connection == ConnectionNote.Online && (drawer || searching)) lists.read(list) { chat.chats() }
+    }
+    // BL-25: without a connection the person does not wait for the read's 15 s: not Online for 2 s with the drawer or
+    // the search open, and the line is there
+    var offline by remember { mutableStateOf(false) }
+    LaunchedEffect(connection, drawer || searching) {
+        if ((drawer || searching) && connection != ConnectionNote.Online) {
+            delay(OFFLINE_LINE_MS)
+            offline = true
+        } else {
+            offline = false
+        }
+    }
     var actionsFor by remember { mutableStateOf<ChatSummary?>(null) }
     var renameFor by remember { mutableStateOf<ChatSummary?>(null) }
     var renameTitle by remember { mutableStateOf("") }
@@ -113,41 +150,24 @@ internal fun KargaChatsHost(
     var renameKey by remember { mutableStateOf<String?>(null) }
     var deleteFor by remember { mutableStateOf<ChatSummary?>(null) }
     var branchInFlight by remember { mutableStateOf(false) }
-    var branchStatus by remember { mutableStateOf<String?>(null) }
     val branchKeys = remember(chat) { mutableMapOf<String, String>() }
     var pinInFlight by remember { mutableStateOf(false) }
-    var pinStatus by remember { mutableStateOf<String?>(null) }
     val pinKeys = remember(chat) { mutableMapOf<String, String>() }
-    // the drawer's chat list is read each time the drawer opens (F17)
-    // the list is kept between opens; only the very first open waits on placeholders
-    var chatsLoaded by remember { mutableStateOf(false) }
-    // each bot has its own chats (F37.04): another bot on screen reads its list again, with placeholders meanwhile
-    val activeBot = bots?.active
-    var listedBot by remember { mutableStateOf(activeBot) }
-    if (listedBot != activeBot) {
-        listedBot = activeBot
-        chatRows = emptyList()
-        chatsLoaded = false
-    }
-    LaunchedEffect(drawer, activeBot) {
-        if (drawer) {
-            val rows = chat.chats()
-            if (listedBot == activeBot) {
-                chatRows = rows
-                chatsLoaded = true
-            }
-        }
+    // BL-25: the list's state is read where it is drawn, inside the drawer's and the search's own scopes, and when a row's
+    // actions are asked for: a value taken in this scope would stay behind the list
+    fun retryList() = lists.read(list) { chat.chats() }
+    fun chatActions(id: String) {
+        actionsFor = lists.rows(list).orEmpty().firstOrNull { it.id == id }
     }
     // K34: Export. Hermes renders the redacted Markdown; nothing is written until the user picks a
     // destination in the system Save dialog. The rendered text is held only until that choice.
     var pendingExport by remember { mutableStateOf<ChatExportResult.Rendered?>(null) }
-    var exportStatus by remember { mutableStateOf<String?>(null) }
     val saveExport = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/markdown")) { uri ->
         val rendered = pendingExport
         pendingExport = null
         if (uri == null || rendered == null) return@rememberLauncherForActivityResult // cancelled: write nothing
         scope.launch {
-            exportStatus = try {
+            val saved = try {
                 withContext(Dispatchers.IO) {
                     context.contentResolver.openOutputStream(uri, "wt")?.use { it.write(rendered.markdown.toByteArray(Charsets.UTF_8)) }
                         ?: throw java.io.IOException("no stream")
@@ -158,6 +178,7 @@ internal fun KargaChatsHost(
             } catch (_: Exception) {
                 KargaChatsCopy.EXPORT_SAVE_FAILED
             }
+            lists.say(saved)
         }
     }
     if (drawer) {
@@ -165,21 +186,28 @@ internal fun KargaChatsHost(
         KargaScrim(onDismiss = { onDrawer(false) })
     }
     KargaDrawerMotion(visible = drawer) {
+        val chatRows = lists.rows(list).orEmpty()
+        val listLine = lists.line(list, offline)
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.CenterStart) {
             KargaDrawer(
                 sections = chatSections(chatRows, System.currentTimeMillis() / 1000.0),
-                loading = !chatsLoaded,
+                // BL-25: placeholders only where nothing was read and no line stands in their place
+                loading = lists.rows(list) == null && listLine == null,
                 openId = openId,
                 host = serverHost,
                 // K58: with no server there is no connection for the footer's status line to report
                 hostStatus = when {
                     bots != null && demo != null -> bots.active
-                    bots != null -> KargaBotsCopy.footer(bots.active, KargaTopBarCopy.ONLINE)
-                    demo == null -> KargaChatsCopy.ONLINE
+                    bots != null -> KargaBotsCopy.footer(bots.active, topBarStatusLabel(connection))
+                    // BL-25: the footer names the connection as the top bar does, with one bot as with several
+                    demo == null -> KargaBotsCopy.footer("karga", topBarStatusLabel(connection))
                     else -> null
                 },
-                hostDot = if (demo != null) com.karga.android.theme.KargaTokenColors.iconSecondary else null,
+                // BL-25: the dot as the top bar draws it; the demo's stays neutral (K58)
+                hostDot = if (demo != null) com.karga.android.theme.KargaTokenColors.iconSecondary else topBarStatusDot(connection),
                 bots = bots,
+                listLine = listLine,
+                onRetryList = ::retryList,
                 onSwitchBot = onSwitchBot,
                 onBotMenu = onBotMenu,
                 // K58: with no server, the destinations that would open empty raise the call-to-action sheet instead.
@@ -192,7 +220,6 @@ internal fun KargaChatsHost(
                         return@KargaDrawer
                     }
                     searchQuery = ""
-                    if (!branchInFlight) branchStatus = null
                     searching = true
                 },
                 onNewChat = {
@@ -220,7 +247,7 @@ internal fun KargaChatsHost(
                     chat.openChat(id)
                     onDrawer(false)
                 },
-                onChatActions = { id -> actionsFor = chatRows.firstOrNull { it.id == id } },
+                onChatActions = ::chatActions,
                 onSettings = {
                     onDrawer(false)
                     if (demo != null) {
@@ -240,6 +267,7 @@ internal fun KargaChatsHost(
     }
     KargaPage(visible = searching) {
         BackHandler(onBack = { searching = false })
+        val chatRows = lists.rows(list).orEmpty()
         KargaChatSearch(
             query = searchQuery,
             results = filterChats(chatRows, searchQuery).map { KargaChatSearchResult(it.id, it.title) },
@@ -248,14 +276,17 @@ internal fun KargaChatsHost(
                 chat.openChat(id)
                 searching = false
             },
-            onActions = { id -> actionsFor = chatRows.firstOrNull { it.id == id } },
+            onActions = ::chatActions,
             onQueryChange = { searchQuery = it },
             onBack = { searching = false },
             modifier = Modifier.windowInsetsPadding(WindowInsets.systemBars),
+            listLine = lists.line(list, offline),
+            onRetryList = ::retryList,
         )
     }
+    // BL-25: the drawer's and the search's one transient line ([KargaChatList.say])
     if (searching || drawer) {
-        (exportStatus ?: pinStatus ?: branchStatus)?.let { message ->
+        lists.said?.let { message ->
             Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.systemBars).padding(16.dp), contentAlignment = Alignment.BottomCenter) {
                 KargaToast(message = message, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
             }
@@ -282,25 +313,26 @@ internal fun KargaChatsHost(
                     if (!pinInFlight) {
                         pinInFlight = true
                         val target = actionChat.pin?.pinned != true
-                        pinStatus = KargaChatsCopy.PIN_PENDING
+                        lists.say(KargaChatsCopy.PIN_PENDING, pending = true)
                         // A retry after an unconfirmed result replays the same write against the same snapshot.
                         val key = pinKeys.getOrPut(actionChat.id) { UUID.randomUUID().toString() }
                         scope.launch {
                             try {
                                 val result = chat.setPinned(actionChat, target, key)
                                 if (result !is ChatPinResult.Unconfirmed) pinKeys.remove(actionChat.id)
-                                pinStatus = when (result) {
+                                lists.say(when (result) {
                                     is ChatPinResult.Confirmed -> if (target) KargaChatsCopy.PIN_PINNED else KargaChatsCopy.PIN_UNPINNED
                                     ChatPinResult.Unavailable -> KargaChatsCopy.PIN_UNSUPPORTED
                                     ChatPinResult.Rejected -> KargaChatsCopy.PIN_REJECTED
                                     ChatPinResult.Unconfirmed -> KargaChatsCopy.PIN_UNCONFIRMED
-                                }
+                                })
                                 // Only a confirmed write moves the row; the open chat and draft are untouched.
                                 if (result is ChatPinResult.Confirmed) {
-                                    chatRows = chatRows.map { if (it.id == actionChat.id) it.copy(pin = result.state) else it }
+                                    lists.amend(list) { rows -> rows.map { if (it.id == actionChat.id) it.copy(pin = result.state) else it } }
                                 }
                             } finally {
                                 pinInFlight = false
+                                lists.endPending()
                             }
                         }
                     }
@@ -309,28 +341,28 @@ internal fun KargaChatsHost(
                     actionsFor = null
                     if (!branchInFlight) {
                         branchInFlight = true
-                        branchStatus = KargaChatsCopy.BRANCH_PENDING
+                        lists.say(KargaChatsCopy.BRANCH_PENDING, pending = true)
                         val key = branchKeys.getOrPut(actionChat.id) { UUID.randomUUID().toString() }
                         scope.launch {
                             try {
                                 val result = chat.branchChat(actionChat.id, key)
                                 if (result != ChatBranchResult.Unconfirmed) branchKeys.remove(actionChat.id)
-                                branchStatus = when (result) {
+                                lists.say(when (result) {
                                     is ChatBranchResult.Created -> KargaChatsCopy.BRANCH_CREATED
                                     ChatBranchResult.Unsupported -> KargaChatsCopy.BRANCH_UNSUPPORTED
                                     ChatBranchResult.Rejected -> KargaChatsCopy.BRANCH_REJECTED
                                     ChatBranchResult.Unconfirmed -> KargaChatsCopy.BRANCH_UNCONFIRMED
-                                }
+                                })
+                                // BL-25: through the same road as every read: one under way began before the write, so it is
+                                // dropped and the list is read once more. A read that failed keeps the list as it is.
                                 if (result is ChatBranchResult.Created) {
-                                    val refreshed = chat.chats()
-                                    if (refreshed.isNotEmpty()) {
-                                        chatRows = refreshed
-                                        val branch = refreshed.firstOrNull { it.id == result.storedId }
-                                        if (branch != null && filterChats(listOf(branch), searchQuery).isEmpty()) searchQuery = ""
-                                    }
+                                    lists.reread(list) { chat.chats() }.join()
+                                    val branch = lists.rows(list)?.firstOrNull { it.id == result.storedId }
+                                    if (branch != null && filterChats(listOf(branch), searchQuery).isEmpty()) searchQuery = ""
                                 }
                             } finally {
                                 branchInFlight = false
+                                lists.endPending()
                             }
                         }
                     }
@@ -339,17 +371,18 @@ internal fun KargaChatsHost(
                     actionsFor = null
                     // K34: Hermes renders; the phone only writes after the user picks a destination.
                     scope.launch {
-                        exportStatus = KargaChatsCopy.EXPORT_PENDING
+                        lists.say(KargaChatsCopy.EXPORT_PENDING, pending = true)
                         val result = chat.exportChat(actionChat)
-                        exportStatus = when (result) {
+                        when (result) {
                             is ChatExportResult.Rendered -> {
                                 pendingExport = result
                                 saveExport.launch(result.filename)
-                                null
+                                // BL-25: the line ends without a result; the save's own line follows the Save dialog
+                                lists.endPending()
                             }
-                            ChatExportResult.Unavailable -> KargaChatsCopy.EXPORT_UNSUPPORTED
-                            ChatExportResult.Rejected -> KargaChatsCopy.EXPORT_REJECTED
-                            ChatExportResult.Unconfirmed -> KargaChatsCopy.EXPORT_UNCONFIRMED
+                            ChatExportResult.Unavailable -> lists.say(KargaChatsCopy.EXPORT_UNSUPPORTED)
+                            ChatExportResult.Rejected -> lists.say(KargaChatsCopy.EXPORT_REJECTED)
+                            ChatExportResult.Unconfirmed -> lists.say(KargaChatsCopy.EXPORT_UNCONFIRMED)
                         }
                     }
                 },
@@ -387,7 +420,7 @@ internal fun KargaChatsHost(
                             try {
                                 when (val result = chat.renameChat(selected.id, submitted, key)) {
                                     is ChatRenameResult.Renamed -> {
-                                        chatRows = chatRows.map { if (it.id == selected.id) it.copy(title = result.title) else it }
+                                        lists.amend(list) { rows -> rows.map { if (it.id == selected.id) it.copy(title = result.title) else it } }
                                         renameFor = null
                                     }
                                     ChatRenameResult.Unavailable -> {
@@ -420,11 +453,18 @@ internal fun KargaChatsHost(
                 onConfirm = {
                     deleteFor = null
                     scope.launch {
-                        // BL-24: the controller leaves a chat on screen that was deleted; the list is read again. A chat Hermes
-                        // is still in, a refused delete and one not confirmed change nothing here: the lines are BL-25's.
-                        when (chat.deleteChat(deleteChat.id)) {
-                            ChatDeleteResult.Deleted -> chatRows = chat.chats()
-                            ChatDeleteResult.Busy, ChatDeleteResult.Rejected, ChatDeleteResult.Unconfirmed -> Unit
+                        when (val result = chat.deleteChat(deleteChat.id)) {
+                            // BL-24: the controller leaves a chat on screen that was deleted. BL-25: the row goes at once, the
+                            // list is read once more past any read begun before the delete, and the line says so.
+                            ChatDeleteResult.Deleted -> {
+                                lists.amend(list) { rows -> rows.filterNot { it.id == deleteChat.id } }
+                                lists.reread(list) { chat.chats() }
+                                lists.say(KargaChatsCopy.DELETE_DELETED)
+                            }
+                            // BL-25: a delete that did not happen changes nothing, and says why
+                            ChatDeleteResult.Busy -> lists.say(KargaChatsCopy.DELETE_BUSY)
+                            ChatDeleteResult.Rejected -> lists.say(KargaChatsCopy.DELETE_REJECTED)
+                            ChatDeleteResult.Unconfirmed -> lists.say(KargaChatsCopy.DELETE_UNCONFIRMED)
                         }
                     }
                 },
@@ -433,3 +473,6 @@ internal fun KargaChatsHost(
         }
     }
 }
+
+/** BL-25: how long the drawer or the search is open without a connection before the list's line is there. */
+private const val OFFLINE_LINE_MS = 2_000L

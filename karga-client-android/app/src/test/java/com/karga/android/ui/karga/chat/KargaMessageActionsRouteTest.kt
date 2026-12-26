@@ -19,6 +19,7 @@ import com.karga.android.stt.SttController
 import com.karga.android.stt.StubEngine
 import com.karga.android.ui.chat.ChatBranchResult
 import com.karga.android.ui.chat.ChatOpen
+import com.karga.android.ui.chat.ChatListRead
 import com.karga.android.ui.chat.ChatSummary
 import com.karga.android.ui.chat.KargaChatStateCopy
 import com.karga.android.ui.chat.TypedChatPort
@@ -92,7 +93,7 @@ class KargaMessageActionsRouteTest {
             return ChatOpen.Opened(listOf(TypedChatTurn("in $id", "the child's reply", status = TypedChatTurn.Status.Complete, replyRow = 99)))
         }
 
-        override suspend fun chats(): List<ChatSummary> = listOf(ChatSummary(id = "another chat", title = "Another chat", startedAt = 1.0))
+        override suspend fun chats(): ChatListRead = ChatListRead.Rows(listOf(ChatSummary(id = "another chat", title = "Another chat", startedAt = 1.0)))
 
         override fun send(text: String): Flow<TypedChatUpdate> {
             sent += text

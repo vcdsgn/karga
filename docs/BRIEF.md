@@ -157,7 +157,7 @@ Written 2026-12-22 from a read of the whole repository at `a2ff4516`, the open i
 | Server push | `C/observer.rs` | BL-05 |
 | Chat core | `A/ui/karga/chat/GatewayChatPort.kt`, `A/ui/chat/TypedChat.kt` | BL-61, BL-63, BL-54, BL-57, BL-56, BL-40, BL-31, BL-32 |
 | Notices | `A/notify/`, `A/ClientRuntime.kt`, `A/MainActivity.kt` | BL-14, BL-15, BL-62, BL-35, BL-33 |
-| Screens | `A/ui/chat/KargaChatScreen.kt`, `KargaChatStage.kt`, `KargaChatsHost.kt` | BL-25 to BL-27, BL-64, BL-65, then BL-36, BL-37, BL-46 |
+| Screens | `A/ui/chat/KargaChatScreen.kt`, `KargaChatStage.kt`, `KargaChatsHost.kt` | BL-26, BL-27, BL-64, BL-65, then BL-36, BL-37, BL-46 |
 | Mac | `karga-client-macos/` | BL-50, BL-51, BL-52 |
 | Any | tools, CI, single files | BL-17, BL-30, BL-34, BL-38, BL-39, BL-42 to BL-45, BL-47, BL-53, BL-55, BL-60 |
 
@@ -253,20 +253,6 @@ A return to a reply that ended meanwhile, also with a background job that ends a
 
 ### Stage 2: every control does what it says
 
-#### BL-25 A list that could not be read says so
-Lane: screens · Size M · Priority 2 · New · *Read*
-
-**Why.** `chats()` answers a failure with an empty list, so the drawer reads "no chats": the "cleared history" of #26 on any bad connection. It also replaces the list that was loaded. A failed delete says nothing. In the drawer the export and pin lines never go away, and an old export line hides every later one.
-
-**Change**
-1. `chats()` returns the rows, or the failure. On a failure the last list stays, with one line and Retry; the first load shows the line in place of the placeholders. Copy: V approves it.
-2. Keep each bot's list between openings, so a switch shows it at once and refreshes it behind.
-3. One transient line for the drawer, the newest, gone after 4 s like every toast. A failed delete says so.
-
-**Tests.** A failure after a good list, a failure first, a failed delete, and two lines in a row.
-
-**Done.** Flight mode on a device: the drawer keeps its chats and says they may be out of date.
-
 #### BL-26 Search finds every chat
 Lane: screens · Size M · Priority 3 · F17.03 · *Read*
 
@@ -301,7 +287,7 @@ Lane: screens · Size S · Priority 1 · New · *Read*
 **Done.** A long test chat is compressed on a device, and the counters fall.
 
 #### BL-27 A control that is not wired fails the build
-Lane: screens, after BL-25 · Size S · Priority 2 · New
+Lane: screens · Size S · Priority 2 · New
 
 **Why.** BL-14, sharing into Karga, the actions under a reply, the tool detail, the dictation sheets and the drawer were one fault made seven times: a screen built and tested alone, with a do-nothing default for each callback, and never connected. 4,220 tests did not see it, because they test the screen and not the route.
 
@@ -594,7 +580,7 @@ V1, V5 and V6 were answered on 2026-12-22: K82, K84 and K83.
 
 | # | Question | Recommended | Items |
 | --- | --- | --- | --- |
-| V2 | The line for a list that could not be read. | A draft comes with the item | BL-25 |
+| V2 | The lines for a list that could not be read. | As built: "These chats may be out of date." over the chats read before, "Couldn’t read your chats." where there are none, both with Retry | none |
 | V3 | Does the 1.4 s splash (K47) stay when the chat is ready sooner? | Keep the identity, end it when the chat is ready | BL-38 |
 | V4 | May a wake that finds nothing new still post "New activity — open Karga"? | No; only when the check itself failed | BL-15 |
 | V7 | The Mac's code cites a decision K81 (approvals go through `approval.respond`) that this file does not have. | Write it down as K81 | none |

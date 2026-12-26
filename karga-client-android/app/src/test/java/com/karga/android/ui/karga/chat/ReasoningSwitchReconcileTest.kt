@@ -22,6 +22,7 @@ import com.karga.android.net.SttSettings
 import com.karga.android.stt.SttController
 import com.karga.android.stt.StubEngine
 import com.karga.android.theme.KargaTokenColors
+import com.karga.android.ui.chat.ChatListRead
 import com.karga.android.ui.chat.ChatSummary
 import com.karga.android.ui.chat.ConnectionNote
 import com.karga.android.ui.chat.ModelChoiceProvider
@@ -92,7 +93,7 @@ class ReasoningSwitchReconcileTest {
         var effortGate: CompletableDeferred<Unit>? = null
 
         override fun send(text: String) = emptyFlow<TypedChatUpdate>()
-        override suspend fun chats() = emptyList<ChatSummary>()
+        override suspend fun chats() = ChatListRead.Rows(emptyList<ChatSummary>())
         override fun connection(): Flow<ConnectionNote> = note
         override suspend fun showReasoning(): Boolean { reads++; val seen = server; readGate?.await(); return seen }
         override suspend fun setShowReasoning(show: Boolean): SettingResult {

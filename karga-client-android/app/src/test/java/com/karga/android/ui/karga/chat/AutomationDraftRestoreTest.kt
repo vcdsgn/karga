@@ -16,6 +16,7 @@ import com.karga.android.stt.SttController
 import com.karga.android.stt.StubEngine
 import com.karga.android.theme.KargaTokenColors
 import com.karga.android.ui.chat.AutomationJob
+import com.karga.android.ui.chat.ChatListRead
 import com.karga.android.ui.chat.ChatSummary
 import com.karga.android.ui.chat.ScheduleVerdict
 import com.karga.android.ui.chat.TypedChatPort
@@ -54,7 +55,7 @@ class AutomationDraftRestoreTest {
 
     private fun port(inFlight: Boolean = false): TypedChatPort = object : TypedChatPort {
         override fun send(text: String) = emptyFlow<TypedChatUpdate>()
-        override suspend fun chats() = emptyList<ChatSummary>()
+        override suspend fun chats() = ChatListRead.Rows(emptyList<ChatSummary>())
         override suspend fun automations() = listOf(AutomationJob("j1", "Disk check", "every friday 17:00", "p", true, false, null, null, null, null))
         override suspend fun parseSchedule(text: String) = ScheduleVerdict.Parsed("cron", "Every Monday at 09:00", "0 9 * * 1")
         override suspend fun createAutomation(name: String, schedule: String, prompt: String): Boolean? = if (inFlight) saveReply.await() else true

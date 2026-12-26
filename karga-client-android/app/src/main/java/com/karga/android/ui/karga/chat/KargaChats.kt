@@ -96,6 +96,15 @@ internal object KargaChatsCopy {
     const val CANCEL = "Cancel"
     const val DELETE_TITLE = "Delete this chat?"
     fun deleteBody(title: String): String = "“$title” and its history are removed from studio. This can't be undone."
+    /** BL-25: what the drawer says of a delete, by how it ended. */
+    const val DELETE_DELETED = "Chat deleted"
+    const val DELETE_BUSY = "A reply is still running in this chat. Stop it, then delete it."
+    const val DELETE_REJECTED = "Hermes couldn’t delete this chat."
+    const val DELETE_UNCONFIRMED = "Delete not confirmed. Check your chats before trying again."
+    /** BL-25: the line of a chat list that could not be read, with Retry: over chats read before, else in place of the placeholders. */
+    const val LIST_STALE = "These chats may be out of date."
+    const val LIST_FAILED = "Couldn’t read your chats."
+    const val RETRY = "Retry"
     const val MORE_ACTIONS = "More actions"
     /** DG6 §25: plural resources, so one chat reads "1 chat". */
     fun chatCount(count: Int): String = if (count == 1) "1 chat" else "$count chats"
@@ -134,6 +143,9 @@ fun KargaDrawer(
     onBotMenu: (String) -> Unit = {},
     /** The footer's dot: the connection's green, or neutral for the demo (K58). */
     hostDot: androidx.compose.ui.graphics.Color? = null,
+    /** BL-25: the line of a list that could not be read, at the top of the chats; its action reads again. Null draws none. */
+    listLine: String? = null,
+    onRetryList: () -> Unit = {},
 ) {
     if (bots == null) {
         Column(
@@ -143,7 +155,7 @@ fun KargaDrawer(
                 .background(KargaTokenColors.canvas)
                 .padding(start = 12.dp, top = 48.dp, end = 12.dp, bottom = 32.dp),
         ) {
-            DrawerContent(sections, loading, openId, tasksCount, host, onSearch, onNewChat, onTasks, onAutomations, onCapabilities, onChat, onSettings, onChatActions, onQuitDemo, hostStatus, null, hostDot)
+            DrawerContent(sections, loading, openId, tasksCount, host, onSearch, onNewChat, onTasks, onAutomations, onCapabilities, onChat, onSettings, onChatActions, onQuitDemo, hostStatus, null, hostDot, listLine, onRetryList)
         }
         return
     }
@@ -152,7 +164,7 @@ fun KargaDrawer(
         KargaBotRail(bots, onSwitch = onSwitchBot, onMenu = onBotMenu)
         Box(Modifier.width(1.dp).fillMaxHeight().background(KargaTokenColors.borderSubtle))
         Column(Modifier.weight(1f).fillMaxHeight().padding(start = 8.dp, top = 48.dp, end = 12.dp, bottom = 32.dp)) {
-            DrawerContent(sections, loading, openId, tasksCount, host, onSearch, onNewChat, onTasks, onAutomations, onCapabilities, onChat, onSettings, onChatActions, onQuitDemo, hostStatus, bots.chatMarks, hostDot)
+            DrawerContent(sections, loading, openId, tasksCount, host, onSearch, onNewChat, onTasks, onAutomations, onCapabilities, onChat, onSettings, onChatActions, onQuitDemo, hostStatus, bots.chatMarks, hostDot, listLine, onRetryList)
         }
     }
 }
@@ -177,6 +189,8 @@ private fun androidx.compose.foundation.layout.ColumnScope.DrawerContent(
     hostStatus: String?,
     chatMarks: Map<String, com.karga.android.net.BotMark>?,
     hostDot: androidx.compose.ui.graphics.Color?,
+    listLine: String?,
+    onRetryList: () -> Unit,
 ) {
     run {
         SearchPill(onClick = onSearch)
@@ -186,6 +200,10 @@ private fun androidx.compose.foundation.layout.ColumnScope.DrawerContent(
         NavItem(icon = R.drawable.karga_nav_automations, label = KargaChatsCopy.AUTOMATIONS, onClick = onAutomations)
         NavItem(icon = R.drawable.karga_nav_capabilities, label = KargaChatsCopy.CAPABILITIES, onClick = onCapabilities)
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
+            // BL-25: a list that could not be read says so, over the chats kept, else where the placeholders stood
+            if (listLine != null) {
+                KargaNoticeBanner(text = listLine, action = KargaChatsCopy.RETRY, onAction = onRetryList, tone = KargaNoticeTone.Warning, modifier = Modifier.padding(start = 4.dp, end = 4.dp))
+            }
             if (loading && sections.isEmpty()) {
                 com.karga.android.ui.karga.kit.KargaSkeletonList(
                     count = 6, rowHeight = 52.dp, subtitle = false,
@@ -221,6 +239,9 @@ fun KargaChatSearch(
     modifier: Modifier = Modifier,
     /** The back arrow beside the field (V, 2026-11-25: search could only be left with the gesture). */
     onBack: (() -> Unit)? = null,
+    /** BL-25: the line of a list that could not be read, under the field; its action reads again. Null draws none. */
+    listLine: String? = null,
+    onRetryList: () -> Unit = {},
 ) {
     val focus = remember { FocusRequester() }
     val keyboard = LocalSoftwareKeyboardController.current
@@ -265,6 +286,10 @@ fun KargaChatSearch(
                 )
             }
         }
+        }
+        // BL-25: the chats kept are searched, and the list's line is here as it is in the drawer
+        if (listLine != null) {
+            KargaNoticeBanner(text = listLine, action = KargaChatsCopy.RETRY, onAction = onRetryList, tone = KargaNoticeTone.Warning, modifier = Modifier.padding(start = 16.dp, end = 16.dp))
         }
         Row(Modifier.fillMaxWidth().padding(start = 20.dp, top = 16.dp, end = 20.dp, bottom = 6.dp)) {
             BasicText(KargaChatsCopy.chatCount(results.size), style = KargaTokenType.captionStrong.copy(color = KargaTokenColors.textSecondary))

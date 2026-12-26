@@ -13,6 +13,7 @@ import com.karga.android.stt.SttController
 import com.karga.android.stt.StubEngine
 import com.karga.android.theme.KargaTokenColors
 import com.karga.android.ui.chat.AutomationJob
+import com.karga.android.ui.chat.ChatListRead
 import com.karga.android.ui.chat.ChatSummary
 import com.karga.android.ui.chat.ConnectionNote
 import com.karga.android.ui.chat.TypedChatPort
@@ -51,7 +52,7 @@ class AutomationListReconnectTest {
 
     private fun port(fetches: MutableList<String>, answer: () -> List<AutomationJob>?) = object : TypedChatPort {
         override fun send(text: String) = emptyFlow<TypedChatUpdate>()
-        override suspend fun chats() = emptyList<ChatSummary>()
+        override suspend fun chats() = ChatListRead.Rows(emptyList<ChatSummary>())
         override fun connection() = connection
         override suspend fun automations(): List<AutomationJob>? {
             fetches += connection.value.name
@@ -61,7 +62,7 @@ class AutomationListReconnectTest {
 
     private fun portThatNeverConfirms(jobs: MutableList<AutomationJob>, fetches: MutableList<String>) = object : TypedChatPort {
         override fun send(text: String) = emptyFlow<TypedChatUpdate>()
-        override suspend fun chats() = emptyList<ChatSummary>()
+        override suspend fun chats() = ChatListRead.Rows(emptyList<ChatSummary>())
         override fun connection() = connection
         override suspend fun automations(): List<AutomationJob>? {
             fetches += "list"

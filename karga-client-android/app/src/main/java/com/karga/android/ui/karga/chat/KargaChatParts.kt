@@ -188,13 +188,7 @@ internal fun KargaChatTopBar(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Box(
                     Modifier.size(8.dp).background(
-                        statusDot ?: when (connection) {
-                            ConnectionNote.Online -> KargaTokenColors.statusOk
-                            // a first connection is shown the way flow 26 shows a reconnect: the frames draw no other state for it
-                            ConnectionNote.Connecting -> KargaTokenColors.iconWarning
-                            ConnectionNote.Reconnecting -> KargaTokenColors.iconWarning
-                            ConnectionNote.Unreachable -> KargaTokenColors.iconDanger
-                        },
+                        statusDot ?: topBarStatusDot(connection) ?: KargaTokenColors.statusOk,
                         CircleShape,
                     ),
                 )

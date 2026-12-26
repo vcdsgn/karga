@@ -13,6 +13,7 @@ import com.karga.android.net.SttSettings
 import com.karga.android.stt.SttController
 import com.karga.android.stt.StubEngine
 import com.karga.android.theme.KargaTokenColors
+import com.karga.android.ui.chat.ChatListRead
 import com.karga.android.ui.chat.ChatSummary
 import com.karga.android.ui.chat.TypedChatPort
 import com.karga.android.ui.chat.TypedChatUpdate
@@ -48,7 +49,7 @@ class ApprovalModeSettingTest {
     private class Port(var mode: String?, private val reply: Boolean?) : TypedChatPort {
         val writes = mutableListOf<String>()
         override fun send(text: String) = emptyFlow<TypedChatUpdate>()
-        override suspend fun chats() = emptyList<ChatSummary>()
+        override suspend fun chats() = ChatListRead.Rows(emptyList<ChatSummary>())
         override suspend fun setting(key: String): String? = if (key == "approvals.mode") mode else null
         override suspend fun setApprovalMode(mode: String): Boolean? {
             writes += mode

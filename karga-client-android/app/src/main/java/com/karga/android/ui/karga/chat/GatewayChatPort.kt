@@ -67,6 +67,7 @@ import com.karga.android.ui.chat.isNoticeTurn
 import com.karga.android.ui.chat.sentAttachments
 import com.karga.android.ui.chat.ChatBranchResult
 import com.karga.android.ui.chat.ChatDeleteResult
+import com.karga.android.ui.chat.ChatListRead
 import com.karga.android.ui.chat.ChatOpen
 import com.karga.android.ui.chat.ChatRenameResult
 import com.karga.android.ui.chat.ChatSummary
@@ -2569,9 +2570,19 @@ internal class GatewayChatPort(
         }
     }
 
-    /** Karga chats for the drawer (F17), newest first. The bot's store on Hermes 1.0.0, the live rows on an older gateway; empty when not listed. */
-    override suspend fun chats(): List<ChatSummary> {
-        val client = awaitOnline() ?: return emptyList()
+    /**
+     * Karga chats for the drawer (F17), newest first, or that they could not be read (BL-25). The bot's store on Hermes
+     * 1.0.0, the live rows on an older gateway. No connection, a failure and a client replaced meanwhile answer
+     * [ChatListRead.Failed], never an empty list, which reads as a cleared history; a list a page or a feed is missing
+     * from is not whole.
+     *
+     * BL-25: the listing is the bot's on screen as it begins. Every request of it is asked for the bot on screen at that
+     * moment, and it is up to a dozen: a switch of bots meanwhile would file one bot's pages under another's name. So
+     * the bot is noted here, and an answer that lands for another fails the read.
+     */
+    override suspend fun chats(): ChatListRead {
+        val client = awaitOnline() ?: return ChatListRead.Failed
+        val bot = profile()
         return try {
             val listed = try {
                 pins?.takeIf { onDefaultBot() }?.list()
@@ -2582,16 +2593,24 @@ internal class GatewayChatPort(
                 android.util.Log.w(TAG, "chats: pin-aware list failed: ${failure.javaClass.simpleName}: ${failure.message}")
                 null
             }
-            if (clients.value !== client) return emptyList()
-            if (listed != null) return listed
-            if (client.isSessionAuthority) storedAndOpenChats(client) else liveChats(client)
+            if (!stillFor(client, bot)) return ChatListRead.Failed
+            if (listed != null) return ChatListRead.Rows(listed)
+            if (client.isSessionAuthority) return storedAndOpenChats(client, bot)
+            return listedFor(client, bot, liveChats(client))
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (failure: Exception) {
             android.util.Log.w(TAG, "chats: failed: ${failure.javaClass.simpleName}")
-            emptyList()
+            ChatListRead.Failed
         }
     }
+
+    /** BL-25: a listing begun for [bot] on [client] goes on only while that is still the bot on screen and the client served. */
+    private fun stillFor(client: GatewayClient, bot: String): Boolean = profile() == bot && clients.value === client
+
+    /** BL-25: the older wire's [rows] as a whole list, when the listing is still for the bot it began for; else a failure. */
+    private fun listedFor(client: GatewayClient, bot: String, rows: List<ChatSummary>): ChatListRead =
+        if (stillFor(client, bot)) ChatListRead.Rows(rows) else ChatListRead.Failed
 
     /**
      * Hermes up to 0.23.4's answer (karga-dev #26): its listing is the store's, and Hermes itself marks a chat Karga
@@ -2609,18 +2628,35 @@ internal class GatewayChatPort(
      * row from before 1.0.0: a chat this phone has just had is not among them until Hermes closes it, hours later by
      * its idle timeout or at its next start. Such a chat is open, and the open sessions the phone may read are the
      * live feed ([openChats]). So both are read: the open chats first, then the stored pages, each chat once. A feed
-     * that fails leaves the other's chats.
+     * that fails leaves the other's chats, and the list is not whole ([joined]; BL-25). Each feed is asked for the bot
+     * the listing began for ([bot], [stillFor]).
      */
-    private suspend fun storedAndOpenChats(client: GatewayClient): List<ChatSummary> {
-        val stored = storedChats(client)
-        if (clients.value !== client) return emptyList()
-        val open = openChats(client)
-        val seen = open.mapTo(HashSet()) { it.id }
-        return open + stored.filter { seen.add(it.id) }
+    private suspend fun storedAndOpenChats(client: GatewayClient, bot: String): ChatListRead {
+        val stored = storedChats(client, bot)
+        if (!stillFor(client, bot)) return ChatListRead.Failed
+        val open = openChats(client, bot)
+        if (!stillFor(client, bot)) return ChatListRead.Failed
+        return joined(open, stored)
     }
 
-    /** The live feed's chats, one page of 200 (karga-dev #30): asked without the picker fields when those are refused. */
-    private suspend fun openChats(client: GatewayClient): List<ChatSummary> {
+    /**
+     * Both feeds as one list, the open chats first and each chat once (BL-25). A feed that failed leaves the other's
+     * chats and the list is not whole; when neither read a chat and one failed, nothing was read: a failure, never an
+     * empty store.
+     */
+    private fun joined(open: ChatListRead, stored: ChatListRead): ChatListRead {
+        val read = listOf(open, stored).mapNotNull { it as? ChatListRead.Rows }
+        val seen = HashSet<String>()
+        val rows = read.flatMap { it.rows }.filter { seen.add(it.id) }
+        val whole = read.size == 2 && read.all { it.whole }
+        return if (rows.isEmpty() && !whole) ChatListRead.Failed else ChatListRead.Rows(rows, whole)
+    }
+
+    /**
+     * The live feed's chats, one page of 200 (karga-dev #30): asked without the picker fields when those are refused.
+     * A page that fails, is refused both ways or carries no result is [ChatListRead.Failed]: the stored pages are kept.
+     */
+    private suspend fun openChats(client: GatewayClient, bot: String): ChatListRead {
         for (picker in listOf(true, false)) {
             val response = try {
                 client.request("session.list", StoredChats.liveParams(picker))
@@ -2628,32 +2664,43 @@ internal class GatewayChatPort(
                 throw cancelled
             } catch (failure: Exception) {
                 android.util.Log.w(TAG, "chats: live page failed: ${failure.javaClass.simpleName}")
-                return emptyList()
+                return ChatListRead.Failed
             }
+            if (!stillFor(client, bot)) return ChatListRead.Failed
             val refusal = response.frame.error
             if (refusal == null) {
-                val result = response.frame.result ?: return emptyList()
+                val result = response.frame.result ?: return ChatListRead.Failed
                 val page = withContext(compute) { StoredChats.rows(result) }
-                return StoredChats.listed(listOf(page))
+                return ChatListRead.Rows(StoredChats.listed(listOf(page)))
             }
             android.util.Log.w(TAG, "chats: live page refused: ${refusal.code}")
         }
-        return emptyList()
+        return ChatListRead.Failed
     }
 
     /**
      * The bot's store, page by page behind `next_cursor` (karga-dev #26): the stored half of the drawer's list
      * (karga-dev #30). Each page is asked for with its picker fields, which carry a chat's last activity and its first
      * prompt; a gateway that refuses them is asked again without, and one that refuses the stored scope altogether
-     * gets the older call. A page that fails after the first ends the listing with the pages read so far.
+     * gets the older call. A page that fails after the first ends the listing with the pages read so far, not whole
+     * (BL-25); the first page's failure is the feed's. A page that lands for another bot than [bot] fails the read.
      */
-    private suspend fun storedChats(client: GatewayClient): List<ChatSummary> {
+    private suspend fun storedChats(client: GatewayClient, bot: String): ChatListRead {
         var picker = true
         var pages = 0
         var cursor: String? = null
         val rows = ArrayList<List<StoredChats.Row>>(StoredChats.MAX_PAGES)
         while (pages < StoredChats.MAX_PAGES) {
-            val response = client.request("session.list", StoredChats.params(cursor, picker))
+            val response = try {
+                client.request("session.list", StoredChats.params(cursor, picker))
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                android.util.Log.w(TAG, "chats: stored page ${pages + 1} failed: ${failure.javaClass.simpleName}")
+                if (pages == 0) throw failure
+                return ChatListRead.Rows(StoredChats.listed(rows), whole = false)
+            }
+            if (!stillFor(client, bot)) return ChatListRead.Failed
             response.frame.error?.let { refusal ->
                 android.util.Log.w(TAG, "chats: stored page ${pages + 1} refused: ${refusal.code}")
                 // Only a first page can be asked another way: an older gateway, before the picker fields or the stored scope.
@@ -2662,17 +2709,18 @@ internal class GatewayChatPort(
                         picker = false
                         continue
                     }
-                    return liveChats(client)
+                    return listedFor(client, bot, liveChats(client))
                 }
-                return StoredChats.listed(rows)
+                return ChatListRead.Rows(StoredChats.listed(rows), whole = false)
             }
-            val result = response.frame.result ?: return StoredChats.listed(rows)
+            // no result on a page is a page that failed: the first leaves the feed nothing, a later one the pages so far
+            val result = response.frame.result ?: return if (pages == 0) ChatListRead.Failed else ChatListRead.Rows(StoredChats.listed(rows), whole = false)
             rows += withContext(compute) { StoredChats.rows(result) }
             pages += 1
             cursor = StoredChats.nextCursor(result) ?: break
-            if (clients.value !== client) return emptyList()
+            if (!stillFor(client, bot)) return ChatListRead.Failed
         }
-        return StoredChats.listed(rows)
+        return ChatListRead.Rows(StoredChats.listed(rows))
     }
 
     override suspend fun setPinned(chat: ChatSummary, pinned: Boolean, requestKey: String): com.karga.android.ui.chat.ChatPinResult = try {

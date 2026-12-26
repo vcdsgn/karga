@@ -28,6 +28,7 @@ import com.karga.android.ui.attach.Shared
 import com.karga.android.ui.chat.ATTACH_FAILED_REASON
 import com.karga.android.ui.chat.AttachOutcome
 import com.karga.android.ui.chat.ChatOpen
+import com.karga.android.ui.chat.ChatListRead
 import com.karga.android.ui.chat.ChatSummary
 import com.karga.android.ui.chat.ConnectionNote
 import com.karga.android.ui.chat.TypedChatPort
@@ -118,7 +119,7 @@ class KargaShareRouteTest {
             return ChatOpen.Opened(listOf(TypedChatTurn(prompt = "Hi", reply = "Hello", status = TypedChatTurn.Status.Complete)))
         }
 
-        override suspend fun chats(): List<ChatSummary> = listOf(ChatSummary(id = "stored-9", title = "A chat", startedAt = 1.0))
+        override suspend fun chats(): ChatListRead = ChatListRead.Rows(listOf(ChatSummary(id = "stored-9", title = "A chat", startedAt = 1.0)))
     }
 
     /** The bots as the screens see them: the roster is the test's to give, late on a cold start. */

@@ -1,6 +1,8 @@
 package com.karga.android.ui.karga.chat
 
 import android.app.Application
+import com.karga.android.ui.chat.ChatListRead
+import com.karga.android.ui.chat.ChatSummary
 import com.karga.android.net.BackoffPolicy
 import com.karga.android.net.ConnectionConfig
 import com.karga.android.net.GatewayClient
@@ -12,6 +14,7 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
@@ -29,8 +32,9 @@ import org.robolectric.annotation.Config
 /**
  * The drawer's chats through the real port over a scripted socket (karga-dev #26): on Hermes 1.0.0's wire the
  * bot's store is read from both its feeds, the open chats first and the stored pages after (karga-dev #30); a
- * gateway that refuses a page is asked another way; a server on an older wire is asked as before. The ids are
- * synthetic.
+ * gateway that refuses a page is asked another way; a server on an older wire is asked as before. A read that
+ * could not be made says so (BL-25): a failure is never an empty list, and a list a page or a feed is missing
+ * from is not whole. The ids are synthetic.
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
@@ -47,7 +51,21 @@ class GatewayChatChatsTest {
             backoff = BackoffPolicy(jitterRatio = 0.0),
         )
         val clients = MutableStateFlow<GatewayClient?>(client)
-        val port = GatewayChatPort(clients, InMemorySessionStore(), scope = scope.backgroundScope)
+
+        /** The bot on screen, as the port names it; a test switches it while a listing runs (BL-25). */
+        var bot = "default"
+        val port = GatewayChatPort(clients, InMemorySessionStore(), scope = scope.backgroundScope, profile = { bot }, onDefaultBot = { bot == "default" })
+
+        /** The runtime publishes another client while a read is under way (a reconnect that replaced it). */
+        fun replaceClient() {
+            clients.value = GatewayClient(
+                transport = ScriptedTransport(),
+                watermarks = InMemoryWatermarks(),
+                config = ConnectionConfig(host = "test", port = 1, heartbeatIntervalMs = 0),
+                scope = scope.backgroundScope,
+                backoff = BackoffPolicy(jitterRatio = 0.0),
+            )
+        }
 
         /** What a request of the live feed is answered with when the test does not answer it (karga-dev #30); null leaves it to the test. */
         var liveAnswer: String? = """{"sessions":[],"scope":"live"}"""
@@ -110,18 +128,29 @@ class GatewayChatChatsTest {
 
         fun refuse(code: Int = -32602, message: String = "invalid_params") =
             transport.frame(TestFrames.respondErrorTo(transport.sent.last { it.contains("\"session.list\"") }, code, message))
+
+        /** The newest request of the live feed is answered with [result]. */
+        fun answerLive(result: String) =
+            transport.frame(TestFrames.respondTo(transport.sent.last { it.contains("\"session.list\"") }, result))
     }
 
-    private fun wired(sessionAuthority: Boolean = true, body: suspend Harness.() -> Unit) = runTest {
+    private fun wired(sessionAuthority: Boolean = true, connect: Boolean = true, body: suspend Harness.() -> Unit) = runTest {
         val h = Harness(this, sessionAuthority)
-        h.start()
+        if (connect) h.start()
         try {
             h.body()
         } finally {
+            h.clients.value?.takeIf { it !== h.client }?.stop()
             h.client.stop()
             runCurrent()
         }
     }
+
+    /** The ids of the chats a read answered; a read that failed has none to name. */
+    private fun ids(read: ChatListRead): List<String> = (read as ChatListRead.Rows).rows.map { it.id }
+
+    /** The one chat a stored row names, as the drawer lists it. */
+    private fun chat(id: String) = ChatSummary(id, "Chat $id", 1700000000.0)
 
     /** A stored row as the gateway writes it; the picker fields only when given, as the gateway adds them. */
     private fun row(id: String, source: String, title: String? = "Chat $id", preview: String? = null, lastActiveAt: Double? = null): String {
@@ -156,7 +185,7 @@ class GatewayChatChatsTest {
         runCurrent()
         assertEquals("the listing stops where the gateway names no next page", 2, listings().size)
 
-        val chats = read.await()
+        val chats = (read.await() as ChatListRead.Rows).rows
         assertEquals(listOf("k-2", "l-4", "l-5"), chats.map { it.id })
         assertEquals("What is the weather", chats[2].title)
         assertEquals(1_700_000_400.0, chats[0].lastActiveAt!!, 0.0)
@@ -172,7 +201,7 @@ class GatewayChatChatsTest {
         assertEquals("""{"scope":"stored","limit":200}""", asked().toString())
         answer(page(row("k-1", "karga")))
         runCurrent()
-        assertEquals(listOf("k-1"), read.await().map { it.id })
+        assertEquals(listOf("k-1"), ids(read.await()))
     }
 
     @Test
@@ -186,18 +215,29 @@ class GatewayChatChatsTest {
         assertEquals("""{"limit":50}""", asked().toString())
         answer("""{"sessions":[${row("k-1", "karga")},${row("x-2", "local")}]}""")
         runCurrent()
-        assertEquals("on the older wire only Hermes' own karga rows are the drawer's", listOf("k-1"), read.await().map { it.id })
+        assertEquals("on the older wire only Hermes' own karga rows are the drawer's", listOf("k-1"), ids(read.await()))
     }
 
     @Test
-    fun `a page that fails after the first ends the listing with the pages read so far`() = wired {
+    fun `a page that fails after the first ends the listing with the pages read so far, and the list is not whole`() = wired {
         val read = scope.async { port.chats() }
         runCurrent()
         answer(page(row("k-1", "karga"), cursor = "page-2"))
         runCurrent()
         refuse(code = 5006, message = "db locked")
         runCurrent()
-        assertEquals(listOf("k-1"), read.await().map { it.id })
+        assertEquals(ChatListRead.Rows(listOf(chat("k-1")), whole = false), read.await())
+    }
+
+    @Test
+    fun `a page after the first whose answer is lost leaves the pages read so far, and the list is not whole`() = wired {
+        val read = scope.async { port.chats() }
+        runCurrent()
+        answer(page(row("k-1", "karga"), cursor = "page-2"))
+        runCurrent()
+        client.stop()
+        runCurrent()
+        assertEquals("the chats read are kept, and the list says a page is missing", ChatListRead.Rows(listOf(chat("k-1")), whole = false), read.await())
     }
 
     @Test
@@ -209,7 +249,7 @@ class GatewayChatChatsTest {
         }
         runCurrent()
         assertEquals(StoredChats.MAX_PAGES, listings().size)
-        assertEquals((0 until StoredChats.MAX_PAGES).map { "k-$it" }, read.await().map { it.id })
+        assertEquals((0 until StoredChats.MAX_PAGES).map { "k-$it" }, ids(read.await()))
     }
 
     @Test
@@ -222,11 +262,11 @@ class GatewayChatChatsTest {
         runCurrent()
         assertEquals(1, liveListings().size)
         assertEquals("""{"scope":"live","limit":200,"picker":true}""", liveListings().single()["params"].toString())
-        assertEquals("the open chats first, then the stored pages, each chat once", listOf("o-new", "k-old", "k-closed"), read.await().map { it.id })
+        assertEquals("the open chats first, then the stored pages, each chat once", listOf("o-new", "k-old", "k-closed"), ids(read.await()))
     }
 
     @Test
-    fun `a live feed that is refused leaves the stored chats`() = wired {
+    fun `a live feed that is refused leaves the stored chats, and the list is not whole`() = wired {
         liveAnswer = null
         val read = scope.async { port.chats() }
         runCurrent()
@@ -237,7 +277,20 @@ class GatewayChatChatsTest {
         assertEquals("""{"scope":"live","limit":200}""", liveListings().last()["params"].toString())
         refuseLive()
         runCurrent()
-        assertEquals(listOf("k-closed"), read.await().map { it.id })
+        assertEquals(ChatListRead.Rows(listOf(chat("k-closed")), whole = false), read.await())
+    }
+
+    @Test
+    fun `a live page whose answer is lost leaves the stored chats, and the list is not whole`() = wired {
+        liveAnswer = null
+        val read = scope.async { port.chats() }
+        runCurrent()
+        answer(page(row("k-closed", "karga")))
+        runCurrent()
+        assertEquals("the live feed was asked", 1, liveListings().size)
+        client.stop()
+        runCurrent()
+        assertEquals(ChatListRead.Rows(listOf(chat("k-closed")), whole = false), read.await())
     }
 
     @Test
@@ -247,7 +300,7 @@ class GatewayChatChatsTest {
         runCurrent()
         answer(page(row("k-closed", "karga")))
         runCurrent()
-        assertEquals(listOf("k-closed"), read.await().map { it.id })
+        assertEquals(listOf("k-closed"), ids(read.await()))
     }
 
     @Test
@@ -257,6 +310,120 @@ class GatewayChatChatsTest {
         assertEquals("""{"limit":50}""", asked().toString())
         answer("""{"sessions":[${row("k-1", "karga")}]}""")
         runCurrent()
-        assertEquals(listOf("k-1"), read.await().map { it.id })
+        assertEquals(listOf("k-1"), ids(read.await()))
+    }
+
+    @Test
+    fun `no connection for fifteen seconds is a read that failed, never an empty list`() = wired(connect = false) {
+        val read = scope.async { port.chats() }
+        runCurrent()
+        // [GatewayChatPort.HISTORY_WAIT_MS]: 15 s
+        scope.advanceTimeBy(15_000 - 1)
+        runCurrent()
+        assertEquals("it waits the whole time for the socket", false, read.isCompleted)
+        assertEquals("and asks nothing", 0, allListings().size)
+        scope.advanceTimeBy(1)
+        runCurrent()
+        assertEquals(ChatListRead.Failed, read.await())
+    }
+
+    @Test
+    fun `a first page whose answer is lost fails the read`() = wired {
+        val read = scope.async { port.chats() }
+        runCurrent()
+        assertEquals(1, listings().size)
+        client.stop()
+        runCurrent()
+        assertEquals(ChatListRead.Failed, read.await())
+    }
+
+    @Test
+    fun `a gateway that refuses the stored scope and the older call too fails the read`() = wired {
+        val read = scope.async { port.chats() }
+        runCurrent()
+        refuse()
+        runCurrent()
+        refuse()
+        runCurrent()
+        assertEquals("""{"limit":50}""", asked().toString())
+        refuse(code = -32000, message = "db locked")
+        runCurrent()
+        assertEquals("a refusal on every road leaves nothing: a failure, not a store with no chats", ChatListRead.Failed, read.await())
+    }
+
+    @Test
+    fun `a client replaced while the pages are read fails the read`() = wired {
+        val read = scope.async { port.chats() }
+        runCurrent()
+        answer(page(row("k-1", "karga"), cursor = "page-2"))
+        runCurrent()
+        replaceClient()
+        runCurrent()
+        assertEquals(ChatListRead.Failed, read.await())
+    }
+
+    @Test
+    fun `a store with no chats is a whole list with none`() = wired {
+        liveAnswer = """{"sessions":[],"scope":"live"}"""
+        val read = scope.async { port.chats() }
+        runCurrent()
+        answer(page(""))
+        runCurrent()
+        assertEquals(ChatListRead.Rows(emptyList(), whole = true), read.await())
+    }
+
+    @Test
+    fun `nothing read from either feed is a read that failed`() = wired {
+        liveAnswer = null
+        val read = scope.async { port.chats() }
+        runCurrent()
+        answer(page(""))
+        runCurrent()
+        refuseLive()
+        runCurrent()
+        refuseLive()
+        runCurrent()
+        assertEquals("an empty store with a live feed that failed says nothing was read, not that there are no chats", ChatListRead.Failed, read.await())
+    }
+
+    @Test
+    fun `a bot switched between two pages fails the read both ways, no bot's pages under another's name`() = wired {
+        for ((from, to) in listOf("default" to "ops", "ops" to "default")) {
+            bot = from
+            val asked = listings().size
+            val read = scope.async { port.chats() }
+            runCurrent()
+            answer(page(row("p-1", "local"), cursor = "page-2"))
+            runCurrent()
+            assertEquals("page 2 is asked while the first bot is still on screen", asked + 2, listings().size)
+            bot = to
+            answer(page(row("p-2", "local")))
+            runCurrent()
+            assertEquals("an answer that lands for another bot fails the read", ChatListRead.Failed, read.await())
+        }
+    }
+
+    @Test
+    fun `a bot switched before the live page lands fails the read`() = wired {
+        liveAnswer = null
+        val read = scope.async { port.chats() }
+        runCurrent()
+        answer(page(row("k-1", "local")))
+        runCurrent()
+        assertEquals(1, liveListings().size)
+        bot = "ops"
+        answerLive("""{"sessions":[${row("o-2", "local")}],"scope":"live"}""")
+        runCurrent()
+        assertEquals(ChatListRead.Failed, read.await())
+    }
+
+    @Test
+    fun `a bot switched before the older wire's answer lands fails the read`() = wired(sessionAuthority = false) {
+        val read = scope.async { port.chats() }
+        runCurrent()
+        bot = "ops"
+        answer("""{"sessions":[${row("k-1", "karga")}]}""")
+        runCurrent()
+        assertEquals(ChatListRead.Failed, read.await())
     }
 }

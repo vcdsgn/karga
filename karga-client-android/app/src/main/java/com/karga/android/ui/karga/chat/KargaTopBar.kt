@@ -1,5 +1,7 @@
 package com.karga.android.ui.karga.chat
 
+import androidx.compose.ui.graphics.Color
+import com.karga.android.theme.KargaTokenColors
 import com.karga.android.ui.chat.ConnectionNote
 import com.karga.android.ui.karga.kit.KARGA_NOT_SHARED
 
@@ -17,6 +19,14 @@ internal fun topBarStatusLabel(connection: ConnectionNote): String = when (conne
     ConnectionNote.Connecting -> KargaTopBarCopy.CONNECTING
     ConnectionNote.Reconnecting -> KargaTopBarCopy.RECONNECTING
     ConnectionNote.Unreachable -> KargaTopBarCopy.UNREACHABLE
+}
+
+/** BL-25: the status dot's colour for a connection state, as the top bar draws it; null is the connection's green. */
+internal fun topBarStatusDot(connection: ConnectionNote): Color? = when (connection) {
+    ConnectionNote.Online -> null
+    // a first connection is shown the way flow 26 shows a reconnect: the frames draw no other state for it
+    ConnectionNote.Connecting, ConnectionNote.Reconnecting -> KargaTokenColors.iconWarning
+    ConnectionNote.Unreachable -> KargaTokenColors.iconDanger
 }
 
 /**
