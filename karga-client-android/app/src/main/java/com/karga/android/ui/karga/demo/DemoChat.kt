@@ -15,7 +15,7 @@ import com.karga.android.ui.chat.ChatPinResult
 import com.karga.android.ui.chat.ChatRenameResult
 import com.karga.android.ui.chat.ChatSummary
 import com.karga.android.ui.chat.SettingResult
-import com.karga.android.ui.chat.ContextCompressed
+import com.karga.android.ui.chat.ContextCompression
 import com.karga.android.ui.chat.ContextUsage
 import com.karga.android.ui.chat.ModelSwitch
 import com.karga.android.ui.chat.ScheduleVerdict
@@ -94,7 +94,7 @@ internal class DemoChat(
     fun showing(id: String?) = port.showing(id)
 
     /** The compressed-context row of the chat on screen: the first conversation was compressed before it was reopened. */
-    fun compressedFor(openId: String?): ContextCompressed? = if (openId == null || openId == DemoContent.FIRST) DemoContent.compressed else null
+    fun compressedFor(openId: String?): ContextCompression.Done? = if (openId == null || openId == DemoContent.FIRST) DemoContent.compressed else null
 
     /** The server's file relay, as far as the demo goes: a name and a size on sight, the sheet on a tap. */
     val media = MediaDelivery(
@@ -197,7 +197,7 @@ internal class DemoChatPort(private val ask: () -> Unit) : TypedChatPort {
 
     override suspend fun setShowReasoning(show: Boolean): SettingResult = refused(SettingResult.Refused)
 
-    override suspend fun compressContext(): ContextCompressed? = refused(null)
+    override suspend fun compressContext(): ContextCompression = refused(ContextCompression.Failed(null))
 
     override suspend fun runCommand(typed: String): SlashCommands.Outcome? = refused(null)
 
@@ -266,7 +266,7 @@ internal class DemoChatController(
 
     override suspend fun setShowReasoning(show: Boolean): SettingResult = refused(SettingResult.Refused)
 
-    override suspend fun compressContext(): ContextCompressed? = refused(null)
+    override suspend fun compressContext(): ContextCompression = refused(ContextCompression.Failed(null))
 
     override suspend fun runCommand(typed: String): SlashCommands.Outcome? = refused(null)
 

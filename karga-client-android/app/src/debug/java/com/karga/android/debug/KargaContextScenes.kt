@@ -57,7 +57,7 @@ internal fun ContextFlowScene(frame: ContextFrame) {
                 }
                 KargaAssistantMessage(paragraphs = listOf(CONTEXT_START), onCopy = {}, onRetry = {}, onBranch = {}, onMore = {})
                 if (frame == ContextFrame.Compressing) {
-                    KargaCompressingRow(turns = 42)
+                    KargaCompressingRow()
                 }
             }
             if (frame == ContextFrame.Tight || frame == ContextFrame.Sheet) {

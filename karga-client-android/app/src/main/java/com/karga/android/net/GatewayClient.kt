@@ -983,9 +983,11 @@ class GatewayClient(
          */
         sendEarly: Boolean = false,
         expectedAttempt: CompletableDeferred<GatewayReadyPayload>? = null,
+        /** BL-65: how long the answer is waited for; the config's limit unless a call says its own. */
+        timeoutMs: Long = config.rpcTimeoutMs,
     ): GatewayFrame.Response {
         val scoped = routing?.scope(wire, BotPin.current())
-        val response = rpcScoped(id, scoped?.wire ?: wire, queueIfOffline, sendEarly, expectedAttempt)
+        val response = rpcScoped(id, scoped?.wire ?: wire, queueIfOffline, sendEarly, expectedAttempt, timeoutMs)
         if (scoped != null && response.frame.error == null) routing.learn(scoped, response.frame.result)
         return response
     }
@@ -996,6 +998,7 @@ class GatewayClient(
         queueIfOffline: Boolean,
         sendEarly: Boolean,
         expectedAttempt: CompletableDeferred<GatewayReadyPayload>?,
+        timeoutMs: Long,
     ): GatewayFrame.Response {
         // FX1-2: queue behind phase-2 settle — replay must finish before a
         // fresh bind's RPCs land, exactly as when Online gated phase 2.
@@ -1013,7 +1016,7 @@ class GatewayClient(
                 if (queueIfOffline) return parkAndAwait(id, wire)
                 throw NotConnectedException("send refused, id=$id")
             }
-            return awaitAnswer(call)
+            return awaitAnswer(call, timeoutMs)
         } finally {
             pending.remove(id)
         }
@@ -1038,12 +1041,12 @@ class GatewayClient(
     }
 
     /** Loop-internal call: never queues, bounded by the ready timeout. */
-    /** The answer to [call], or [RpcTimeoutException] once [ConnectionConfig.rpcTimeoutMs] passes without one. */
-    private suspend fun awaitAnswer(call: PendingCall): GatewayFrame.Response = try {
-        withTimeout(config.rpcTimeoutMs) { call.deferred.await() }
+    /** The answer to [call], or [RpcTimeoutException] once [timeoutMs] passes without one. */
+    private suspend fun awaitAnswer(call: PendingCall, timeoutMs: Long = config.rpcTimeoutMs): GatewayFrame.Response = try {
+        withTimeout(timeoutMs) { call.deferred.await() }
     } catch (timeout: kotlinx.coroutines.TimeoutCancellationException) {
         currentCoroutineContext().ensureActive() // the caller itself was cancelled: that stays a cancellation
-        throw RpcTimeoutException(config.rpcTimeoutMs)
+        throw RpcTimeoutException(timeoutMs)
     }
 
     private suspend fun performRpc(id: Long, rawWire: String): GatewayFrame.Response {
@@ -1340,17 +1343,29 @@ class GatewayClient(
     suspend fun request(method: String, params: JsonElement? = null): GatewayFrame.Response =
         sendRequest(method, params)
 
+    /**
+     * BL-65: one call on the socket as it is now, waited for up to [timeoutMs] rather than the config's limit: for a
+     * write whose answer comes when a model has written a summary, from seconds to minutes. The socket going before the
+     * answer fails the call ([NotConnectedException]); nothing is parked or sent again.
+     */
+    internal suspend fun requestWithin(method: String, params: JsonObject, timeoutMs: Long): GatewayFrame.Response {
+        val attempt = readySignal ?: throw NotConnectedException("no socket attempt")
+        if (!socketUp || status.value !is TransportStatus.Online) throw NotConnectedException("socket down")
+        return sendRequest(method, params, expectedAttempt = attempt, timeoutMs = timeoutMs)
+    }
+
     private suspend fun sendRequest(
         method: String,
         params: JsonElement?,
         expectedAttempt: CompletableDeferred<GatewayReadyPayload>? = null,
+        timeoutMs: Long = config.rpcTimeoutMs,
     ): GatewayFrame.Response {
         val id = nextRpcId()
         val wire = GatewayJson.encodeToString(
             RpcRequest.serializer(),
             RpcRequest(jsonrpc = "2.0", id = id, method = method, params = params),
         )
-        val response = rpc(id, wire, expectedAttempt = expectedAttempt)
+        val response = rpc(id, wire, expectedAttempt = expectedAttempt, timeoutMs = timeoutMs)
         if (method == "session.resume") {
             noteResumeAnswer(response, omit = (params as? JsonObject)?.get("omit_messages")?.jsonPrimitive?.booleanOrNull == true)
         }

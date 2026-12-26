@@ -43,7 +43,7 @@ import com.karga.android.ui.attach.refused
 import com.karga.android.ui.karga.demo.DemoChat
 import com.karga.android.domain.MediaTags
 import com.karga.android.ui.chat.ConnectionNote
-import com.karga.android.ui.chat.ContextCompressed
+import com.karga.android.ui.chat.ContextCompression
 import com.karga.android.ui.chat.ContextUsage
 import com.karga.android.ui.chat.KargaChatScreen
 import com.karga.android.ui.chat.ModelChoices
@@ -194,9 +194,16 @@ internal fun KargaChatStage(
     var usage by remember { mutableStateOf<ContextUsage?>(null) }
     var pressure by remember { mutableStateOf(false) }
     var contextSheet by rememberSaveable { mutableStateOf(false) }
-    // K58: the demo's compressed row belongs to the first conversation, compressed before it was reopened
-    var compressed by remember(openId) {
-        mutableStateOf<ContextCompressed?>(if (demo == null) null else demo.compressedFor(openId))
+    // karga-dev #27: the chat a launch restores is on screen with no chat id of its own, so New chat over it leaves
+    // [openId] as it was; the controller counts the chats it shows, that one included, and the screen follows the count
+    val chatsShown by karga.chat.chatsShown.collectAsState()
+    // BL-65: the compression of the chat on screen: the row while it runs (F21.03) and the row it leaves (F21.04).
+    // Another chat shows neither, and starts nothing again. K58: the demo's first conversation was compressed before
+    // it was reopened
+    val chatKey = openId to chatsShown
+    var compressing by remember(chatKey) { mutableStateOf(false) }
+    var compressed by remember(chatKey) {
+        mutableStateOf<ContextCompression.Done?>(if (demo == null) null else demo.compressedFor(openId))
     }
     val attachments = rememberKargaAttachments(karga)
     // F09.03: back in the app, as from Android's settings, the microphone is looked at again: allowed now, the
@@ -293,9 +300,6 @@ internal fun KargaChatStage(
             modelsLoading = false
         }
     }
-    // karga-dev #27: the chat a launch restores is on screen with no chat id of its own, so New chat over it leaves
-    // [openId] as it was; the controller counts the chats it shows, that one included, and the screen follows the count
-    val chatsShown by karga.chat.chatsShown.collectAsState()
     // a chat that is opened, started fresh or restored by a launch shows its own model again
     LaunchedEffect(openId, chatsShown) {
         chatModel = null
@@ -519,9 +523,11 @@ internal fun KargaChatStage(
         onGoalPause = { runner.goalPauseResume(paused = false) },
         onGoalResume = { runner.goalPauseResume(paused = true) },
         onContextDetails = { contextSheet = true },
+        compressing = compressing,
+        compressed = compressed != null,
         compressedBefore = compressed?.before?.let { formatTokens(it) },
         compressedAfter = compressed?.after?.let { formatTokens(it) },
-        compressedTurns = compressed?.turns ?: 0,
+        compressedTurns = compressed?.removed,
         // the saved toast is for a secret Hermes keeps (F13.01); a password is only sent for this session
         onSecretAnswer = { value, isPassword ->
             if (karga.chat.answerSecret(value) && value.isNotEmpty() && !isPassword) onToast(KargaSecretCopy.SAVED_TOAST)
@@ -570,10 +576,28 @@ internal fun KargaChatStage(
                 used = current?.used?.let { formatTokens(it) }.orEmpty(),
                 limit = current?.max?.let { formatTokens(it) }.orEmpty(),
                 rows = emptyList(),
+                // BL-65: the sheet closes, the compressing row stands until the answer, and a second tap meanwhile is
+                // not a second write. K58: the demo asks, as for anything that would reach a server
                 onCompress = {
                     contextSheet = false
+                    if (!live) return@KargaContextSheet demoAsk()
+                    // a second tap meanwhile is not a second write
+                    if (compressing) return@KargaContextSheet
+                    val askedOn = chatKey
+                    compressing = true
                     scope.launch {
-                        karga.chat.compressContext()?.let { compressed = it }
+                        val result = karga.chat.compressContext()
+                        // the chat was left meanwhile: its answer lands on that chat's return, not on this screen
+                        if (askedOn == (openId to chatsShown)) {
+                            compressing = false
+                            when (result) {
+                                is ContextCompression.Done -> compressed = result
+                                ContextCompression.Noop -> onToast(KargaContextCopy.NOTHING_TO_COMPRESS)
+                                ContextCompression.Busy -> onToast(KargaContextCopy.BUSY)
+                                is ContextCompression.Failed -> onToast(result.words ?: KargaContextCopy.COULD_NOT_COMPRESS)
+                                ContextCompression.Unconfirmed -> onToast(KargaContextCopy.UNCONFIRMED)
+                            }
+                        }
                         usage = karga.chat.contextUsage()
                     }
                 },

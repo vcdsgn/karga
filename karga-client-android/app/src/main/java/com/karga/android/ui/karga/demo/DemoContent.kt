@@ -1,7 +1,7 @@
 package com.karga.android.ui.karga.demo
 
 import com.karga.android.ui.chat.ChatSummary
-import com.karga.android.ui.chat.ContextCompressed
+import com.karga.android.ui.chat.ContextCompression
 import com.karga.android.ui.chat.ContextUsage
 import com.karga.android.ui.chat.DictationCleanup
 import com.karga.android.ui.chat.PromptSource
@@ -50,7 +50,7 @@ internal object DemoContent {
     val usage = ContextUsage(model = MODEL, used = 171_500L, max = 200_000L, percent = 86, compressions = 2)
 
     /** What the first conversation's older turns were compressed to, before this chat was reopened. */
-    val compressed = ContextCompressed(before = 61_400L, after = 9_800L, turns = 7)
+    val compressed = ContextCompression.Done(before = 61_400L, after = 9_800L, removed = 7)
 
     /** The chat's goal, as Hermes prints it for `goal status` (the banner's source, F20.04). */
     const val GOAL = "⊙ Goal (active): Get the nightly backup green again"

@@ -24,7 +24,8 @@ idempotent by `submission_id`, queued FIFO behind a running turn, and its receip
 
 The bot is scripted: the last user message's first line says what the turn does (`plan`). Faults are the control methods
 at the end of `FakeGateway`, thread-safe, called from the test: `refuse`, `lose_answer`, `hold`/`release`, `drop_sockets`,
-`restart`, `served`, `speed`, and the observations `calls`, `wait_call`, `prompts_run`.
+`restart`, `served`, `speed`, `usage` (a chat's context figures for `session.stats`), `lag` (an answer's delay), and the
+observations `calls`, `wait_call`, `prompts_run`.
 
 Rows are as Hermes 1.1.0 stores them (`Session.row`) and projects them for `session.history` (`Session.project`): a plain
 prompt's row carries `display_metadata.submission_id`, a background turn's `display_kind: "internal_notification"`, a failed
@@ -56,6 +57,9 @@ NO_CHAT = "local-" + "0" * 64  # never minted: karga-core's own "no chat" sentin
 RING_MAX = 512  # events kept per chat for session.events.since, Hermes' own bound
 PAGE_MAX = 200
 USAGE = {"model": MODEL, "input": 120, "output": 40, "prompt": 120, "completion": 40, "total": 160, "calls": 1}
+CONTEXT_LENGTH = 200_000  # every fake chat's context window: the figures a scenario sets are a share of it
+COMPRESS_KEPT = 4  # a compress keeps the last four rows word for word (Hermes' `keep_last` of two exchanges)
+COMPRESS_MIN_ROWS = 4  # fewer rows have nothing to compress: a noop, no receipt (`session_mutation_compress.py`)
 PICS = {b"\x89PNG": "image/png", b"\xff\xd8\xff": "image/jpeg", b"GIF8": "image/gif", b"RIFF": "image/webp", b"BM": "image/bmp"}
 FAILED_TURN_NOTICE = "Your request was not processed. Send it again if you still want me to carry it out."  # agent/turn_failure_copy.py
 STORY = [  # `story <n> <last>`: n sentences of a made-up report, cycled
@@ -97,7 +101,7 @@ KEYS = {
     "prompt.resume_queue": {"session_id"},
     "session.mutate": {"session_id", "request_id", "expected_revision", "operation", "payload", "expected_generation"},
     "session.history": {"session_id"}, "session.title": {"session_id", "title", "voice_chat"},
-    "session.active_list": {"current_session_id"},
+    "session.active_list": {"current_session_id"}, "session.stats": {"session_id"},
     "image.attach_bytes": {"session_id", "content_base64", "data", "filename", "ext"},
     "image.detach": {"session_id", "path"},
     "file.attach": {"session_id", "path", "data_url", "name", "staged_upload"},
@@ -109,6 +113,7 @@ REQUIRED = {"config.get": {"key"}, "config.set": {"key"}, "session.resume": {"se
             "prompt.submit": {"session_id", "text"}, "prompt.resolve_unknown": {"session_id", "admission_id", "execution_generation"},
             "session.mutate": {"session_id", "request_id", "expected_revision", "operation", "payload"},
             "session.history": {"session_id"}, "session.title": {"session_id"}, "image.attach_bytes": {"session_id"},
+            "session.stats": {"session_id"},
             "image.detach": {"session_id", "path"}, "file.attach": {"session_id"},
             "approval.respond": {"session_id", "execution_generation", "prompt_id", "choice"},
             "clarify.respond": {"session_id", "execution_generation", "prompt_id", "answer"}}
@@ -274,6 +279,7 @@ class Session:
         self.hidden = False
         self.closed = False  # by its last viewer, or by a restart: until then only the live feed lists it
         self.next_row = 1
+        self.context = None  # what `session.stats` says of the chat's context (`FakeGateway.usage`); None: nothing sized it yet
 
     def row(self, role, content="", **extra):
         """A stored row in the key order of `ConversationMessage.as_openai_message`: `role`, `content`, the born-durable
@@ -735,6 +741,7 @@ class Bot:
                        "service_tier": None, "daybreak": False, "skin": "default", "theme": "auto"}
         self.creates = {}  # request_id -> session id: a retried create is the same chat
         self.deletes = {}  # (session id, request id) -> the answer: an exact retry of a delete is answered from its receipt
+        self.compresses = {}  # (session id, request id) -> the answer: an exact retry of a compress is answered from its receipt
 
     def chat(self, sid):
         s = self.sessions.get(sid)
@@ -891,6 +898,25 @@ class Bot:
             self.g.changed(self)
         return {"title": s.title, "pending": False, "session_key": f"{self.name}:{s.id}"}
 
+    def m_session_stats(self, sock, p):
+        """Hermes 1.1.0's `session.stats` (`gateway/session_usage.py`, `usage_stats`): the frozen dict. The context figures are
+        the chat's own (`FakeGateway.usage`); a chat nothing sized yet answers Hermes' zeros with no length and no source."""
+        s = self.chat(p["session_id"])
+        with self.g.lock:
+            rows = list(s.rows)
+            c = s.context or {}
+        calls = sum(1 for r in rows if r["role"] == "assistant" and str(r["content"]).strip())
+        prompt = sum(len(str(r["content"])) // 4 for r in rows if r["role"] == "user")
+        completion = sum(len(str(r["content"])) // 4 for r in rows if r["role"] == "assistant")
+        used = int(c.get("last_prompt_tokens") or 0)
+        return {"input_tokens": prompt, "output_tokens": completion, "cache_read_tokens": 0, "cache_write_tokens": 0,
+                "prompt_tokens": prompt, "completion_tokens": completion, "total_tokens": prompt + completion,
+                "reasoning_tokens": 0, "api_calls": calls, "last_prompt_tokens": used, "context_tokens": used,
+                "context_length": c.get("context_length"), "config_context_length": None,
+                "context_source": c.get("context_source"), "compression_count": int(c.get("compression_count") or 0),
+                "avg_latency_s": None, "tokens_per_s": None, "last_turn_tokens": 0, "rate_limit": None,
+                "active_subagents": 0, "model": s.model or MODEL, "provider": PROVIDER, "fallback_model": None}
+
     def m_session_events_since(self, sock, p):
         """No subscription is asked for: a phone replays before it resumes. A chat that is not loaded has no ring."""
         s = self.chat(p["session_id"])
@@ -927,26 +953,33 @@ class Bot:
                 **({} if running else {"delivered": False})}
 
     def m_session_mutate(self, sock, p):
-        if (p["operation"] if isinstance(p, dict) else None) == "delete" and (p["session_id"], p.get("request_id")) in self.deletes:
+        op0 = p["operation"] if isinstance(p, dict) else None
+        receipts = {"delete": self.deletes, "compress": self.compresses}.get(op0, {})
+        if (p["session_id"], p.get("request_id")) in receipts:  # an exact retry is answered from its receipt
             with self.g.lock:
-                return dict(self.deletes[(p["session_id"], p.get("request_id"))])
+                return dict(receipts[(p["session_id"], p.get("request_id"))])
         s = self.chat(p["session_id"])
         op, payload = p["operation"], p["payload"]
         if not isinstance(payload, dict):
             raise Refusal("invalid_params", field="payload")
-        if op == "delete" and "expected_generation" not in p:
+        if op in ("delete", "compress", "branch") and "expected_generation" not in p:  # before the fences, as `mutate` orders it
             raise Refusal("invalid_params", field="expected_generation")
         with self.g.lock:
             if p["expected_revision"] != s.revision:  # the fresh fences ride on it, for one retry without a re-read
                 raise Refusal("revision_conflict", revision=s.revision, execution_generation=s.generation,
                               field="expected_revision")
-            if op == "delete":
+            if op in ("delete", "compress", "branch"):
                 # `persistence/sqlite/authority/_mutation.py` and `_runtime_retirement.py`: the generation, then idle
                 # (a turn that runs or waits is `session_busy`); the chat's viewers are told, and it is gone
                 if p["expected_generation"] != s.generation:
                     raise Refusal("stale_generation", revision=s.revision, execution_generation=s.generation)
                 if s.running is not None or any(a["status"] in ("queued", "started", "unknown") for a in s.queue):
                     raise Refusal("session_busy")
+            if op == "compress":
+                return self.compress(s, p)
+            if op == "branch":
+                return self.branch(s, p)
+            if op == "delete":
                 out = {"session_id": s.id, "revision": s.revision + 1, "execution_generation": s.generation,
                        "operation": "delete", "deleted_ids": [s.id]}
                 self.deletes[(s.id, p.get("request_id"))] = dict(out)
@@ -982,6 +1015,60 @@ class Bot:
                 out.update(applied={"model": True}, model=s.model)
         self.g.changed(self)
         return out
+
+    def compress(self, s, p):
+        """`session.mutate` operation compress as Hermes 1.1.0 commits it (`session_mutations.py`, `session_mutation_compress.py`,
+        `_mutation_publish.py`): idle only (checked by the caller), in place: the older rows give way to one hidden summary
+        row, the last `COMPRESS_KEPT` stay word for word, the generation goes up by one and the revision with it, and the
+        viewers hear the compacted size (`publish_compacted_context`). The answer carries no before/after token numbers, only
+        the summary's words. A chat of fewer than `COMPRESS_MIN_ROWS` rows has nothing to compress: a noop, no receipt, no
+        revision. Under `g.lock`."""
+        if len(s.rows) < COMPRESS_MIN_ROWS:
+            tokens = sum(len(str(r["content"])) // 4 for r in s.rows)
+            return {"session_id": s.id, "operation": "compress", "status": "noop",
+                    "summary": {"headline": f"No changes from compression: {len(s.rows)} messages",
+                                "token_line": f"Approx request size: ~{tokens:,} tokens (unchanged)", "note": None, "noop": True,
+                                "aborted": False, "blocked_by_data_policy": False, "refused_would_grow": False, "fallback_used": False}}
+        head, kept = s.rows[:-COMPRESS_KEPT], s.rows[-COMPRESS_KEPT:]
+        before, after = len(s.rows), len(kept) + 1
+        before_tokens = sum(len(str(r["content"])) // 4 for r in s.rows)
+        after_tokens = before_tokens // 5  # a summary is about a fifth of what it replaces
+        summary = s.row("user", f"Summary of the {len(head)} earlier messages of this chat.", display_kind="hidden", _compressed_summary=True)
+        s.rows = [summary] + kept
+        s.generation, s.revision = s.generation + 1, s.revision + 1
+        c = s.context or {}
+        s.context = {**c, "last_prompt_tokens": after_tokens, "context_length": c.get("context_length") or CONTEXT_LENGTH,
+                     "context_source": "local_estimate", "compression_count": int(c.get("compression_count") or 0) + 1}
+        out = {"session_id": s.id, "operation": "compress", "revision": s.revision, "execution_generation": s.generation,
+               "target_session_id": s.id, "previous_target_session_id": s.id, "message_count": len(s.rows),
+               "summary": {"headline": f"Compressed: {before} → {after} messages",
+                           "token_line": f"Approx request size: ~{before_tokens:,} → ~{after_tokens:,} tokens", "note": None,
+                           "noop": False, "aborted": False, "blocked_by_data_policy": False, "refused_would_grow": False,
+                           "fallback_used": False}}
+        self.compresses[(s.id, p.get("request_id"))] = dict(out)
+        s.publish("session.usage", {"prompt_cache_warm_until": 0.0, "compression_count": s.context["compression_count"],
+                                    "last_prompt_tokens": after_tokens, "context_tokens": after_tokens,
+                                    "context_source": "local_estimate", "context_length": s.context["context_length"]}, execution=False)
+        self.g.changed(self)
+        return out
+
+    def branch(self, s, p):
+        """`session.mutate` operation branch (`ReplyBranchRpc`'s write): a new chat with the transcript up to the reply's row
+        `through_message_id` (`_branch_boundary`); the parent's revision moves, its generation does not. Under `g.lock`."""
+        through = p["payload"].get("through_message_id")
+        rows = [r for r in s.rows if isinstance(through, int) and r["row_id"] <= through]
+        if not rows or rows[-1]["row_id"] != through:
+            raise Refusal("invalid_params", field="through_message_id")
+        child = Session(self, title=s.title, source=s.source, started_at=s.started_at)
+        child.rows = [dict(r) for r in rows]
+        child.next_row = through + 1
+        child.closed = True
+        self.sessions[child.id] = child
+        self.g.index[child.id] = child
+        s.revision += 1
+        self.g.changed(self)
+        return {"session_id": s.id, "operation": "branch", "revision": s.revision, "execution_generation": s.generation,
+                "branched_session_id": child.id, "copied_messages": len(rows)}
 
     # prompts
     def m_prompt_submit(self, sock, p):
@@ -1129,6 +1216,7 @@ class FakeGateway:
         self.sockets, self.index, self.log, self.waiters, self.ran = [], {}, deque(maxlen=10000), {}, []
         self.faults = {"refuse": {}, "lose": {}}
         self.held = {}
+        self.lags = {}  # method -> seconds: its answers go out that long after they are made
         self.files, self.mimes = {}, {}
         self.epoch, self.instance, self.replay_epoch = 1, secrets.token_hex(8), secrets.token_hex(16)
         self.changes, self.sequences = 0, 0
@@ -1232,7 +1320,7 @@ class FakeGateway:
             raise Refusal("invalid_params", fields=unknown + missing)
 
     def reply(self, sock, method, frame):
-        """An answer out, unless the method's answer is lost or held."""
+        """An answer out, unless the method's answer is lost or held; a lagging method's goes out after its delay."""
         with self.lock:
             if self.faults["lose"].get(method):
                 self.faults["lose"][method] -= 1
@@ -1240,6 +1328,10 @@ class FakeGateway:
             if method in self.held:
                 self.held[method].append((sock, "answer:" + method, frame))
                 return
+            lag = self.lags.get(method, 0.0)
+        if lag > 0:
+            threading.Timer(lag, self.send, (sock, "answer:" + method, frame)).start()
+            return
         self.send(sock, "answer:" + method, frame)
 
     def deliver(self, sock, kind, frame):
@@ -1340,6 +1432,23 @@ class FakeGateway:
         """Answers of `method` (and events of that type) wait until `release`."""
         with self.lock:
             self.held[method] = self.held.get(method, [])
+
+    def usage(self, bot, chat, percent, compressions=0, source="provider_usage", length=CONTEXT_LENGTH):
+        """What `session.stats` says of the chat's context from now on: `percent` of a window of `length` tokens, and how many
+        compactions the chat had. Until a scenario sets it a chat answers Hermes' zeros: unknown, not 0 %."""
+        s = self.bots[bot].chat(chat)
+        with self.lock:
+            s.context = {"last_prompt_tokens": int(length * percent / 100), "context_length": length,
+                         "context_source": source, "compression_count": compressions}
+
+    def lag(self, method, seconds):
+        """From now on each answer of `method` goes out `seconds` after the call is carried out: a write whose result takes a
+        while, as a summary a model writes (the operation itself is done at once; `hold` keeps an answer until released)."""
+        with self.lock:
+            if seconds:
+                self.lags[method] = float(seconds)
+            else:
+                self.lags.pop(method, None)
 
     def speed(self, pieces_per_second, chars_per_piece):
         """How fast a turn streams from now on: pieces a second, characters a piece; a running turn takes it at once."""

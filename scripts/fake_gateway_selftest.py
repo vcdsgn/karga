@@ -641,6 +641,88 @@ def t_mutate(g, tmp):
 
 
 @drained
+def t_stats_compress_branch(g, tmp):
+    """BL-65: the counters by `session.stats` with the figures a scenario sets; the compress write as Hermes commits it (idle
+    only, the generation up by one, a receipt for an exact retry, a noop for a short chat, a delay a scenario sets); and
+    the branch."""
+    c = client(g)
+    sid = g.seed_chat("karga", 40)
+    c.call("session.resume", {"session_id": sid})
+    # nothing sized the chat yet: Hermes' zeros, no length, no source (unknown, never 0 %)
+    st = c.call("session.stats", {"session_id": sid})
+    eq((st["last_prompt_tokens"], st["context_length"], st["context_source"], st["compression_count"]), (0, None, None, 0), "zeros before a first turn")
+    check(st["api_calls"] > 0 and st["model"] == MODEL, st)
+    g.usage("karga", sid, 90, compressions=2)
+    st = c.call("session.stats", {"session_id": sid})
+    eq((st["last_prompt_tokens"], st["context_length"], st["context_source"], st["compression_count"]), (180_000, 200_000, "provider_usage", 2), "the figures set")
+    refused(lambda: c.call("session.stats", {"session_id": NO_CHAT}), 4001, "not_found")
+    # compress: fenced by the revision and the generation, refused while a turn runs, committed once with a receipt
+    s = c.call("session.resume", {"session_id": sid})
+    refused(lambda: c.call("session.mutate", {"session_id": sid, "request_id": "c1", "expected_revision": s["revision"],
+                                              "operation": "compress", "payload": {}}), 4001, "invalid_params", field="expected_generation")
+    refused(lambda: c.call("session.mutate", {"session_id": sid, "request_id": "c2", "expected_revision": s["revision"],
+                                              "expected_generation": s["execution_generation"] + 1,
+                                              "operation": "compress", "payload": {}}), 4001, "stale_generation")
+    refused(lambda: c.call("session.mutate", {"session_id": sid, "request_id": "c3", "expected_revision": s["revision"] + 5,
+                                              "expected_generation": s["execution_generation"], "operation": "compress", "payload": {}}),
+           4001, "revision_conflict")
+    g.lag("session.mutate", 0.6)  # a summary a model writes takes a while: the answer comes late, the write is made at once
+    t0 = time.time()
+    out = c.call("session.mutate", {"session_id": sid, "request_id": "c4", "expected_revision": s["revision"],
+                                    "expected_generation": s["execution_generation"], "operation": "compress", "payload": {}})
+    check(time.time() - t0 >= 0.5, f"the answer lagged: {time.time() - t0:.2f}s")
+    g.lag("session.mutate", 0)
+    eq((out["session_id"], out["operation"], out["target_session_id"], out["previous_target_session_id"]), (sid, "compress", sid, sid), "the receipt")
+    eq((out["revision"], out["execution_generation"]), (s["revision"] + 1, s["execution_generation"] + 1), "the fences after it")
+    eq(out["message_count"], 5, "a summary row and the last four, word for word")
+    eq(out["summary"]["headline"], "Compressed: 40 → 5 messages", "Hermes' headline")
+    check(out["summary"]["token_line"].startswith("Approx request size: ~") and out["summary"]["noop"] is False
+          and out["summary"]["note"] is None, out["summary"])
+    check("before_tokens" not in out and "after_tokens" not in out, "no before/after token numbers beside the summary's words")
+    eq(c.call("session.mutate", {"session_id": sid, "request_id": "c4", "expected_revision": s["revision"],
+                                 "expected_generation": s["execution_generation"], "operation": "compress", "payload": {}}),
+       out, "an exact retry is answered from its receipt")
+    rows = c.call("session.resume", {"session_id": sid})["messages"]
+    eq((len(rows), rows[0]["role"], rows[0]["display_kind"], rows[0]["_compressed_summary"]), (5, "user", "hidden", True), "the transcript is another one now")
+    st = c.call("session.stats", {"session_id": sid})
+    check(st["context_source"] == "local_estimate" and st["compression_count"] == 3 and st["last_prompt_tokens"] * 100 < 85 * st["context_length"],
+          f"the counters after it: {st['last_prompt_tokens']} of {st['context_length']}")
+    usage = c.event("session.usage", sid)["params"]["payload"]
+    eq((usage["compression_count"], usage["context_source"]), (3, "local_estimate"), "the viewers hear the compacted size")
+    # refused while a turn runs: a chat of its own, with a turn of about two seconds
+    busy = g.seed_chat("karga", 40, title="Busy")
+    c.call("session.resume", {"session_id": busy})
+    submit(c, busy, "story 8 BUSY", sub="cmp-1")
+    running = c.call("session.resume", {"session_id": busy})
+    refused(lambda: c.call("session.mutate", {"session_id": busy, "request_id": "c5", "expected_revision": running["revision"],
+                                              "expected_generation": running["execution_generation"], "operation": "compress", "payload": {}}),
+           4001, "session_busy")
+    turn_ends(c, busy)
+    # a short chat has nothing to compress: a noop, no revision, nothing written
+    short = g.seed_chat("karga", 2, title="Short")
+    c.call("session.resume", {"session_id": short})
+    s = c.call("session.resume", {"session_id": short})
+    noop = c.call("session.mutate", {"session_id": short, "request_id": "c6", "expected_revision": s["revision"],
+                                     "expected_generation": s["execution_generation"], "operation": "compress", "payload": {}})
+    eq((noop["status"], noop["summary"]["noop"], "revision" in noop), ("noop", True, False), "nothing to compress")
+    eq(c.call("session.resume", {"session_id": short})["message_count"], 2, "nothing was written")
+    # branch: a new chat with the transcript up to the reply's row
+    s = c.call("session.resume", {"session_id": sid})
+    through = s["messages"][-1]["row_id"]  # the last reply: the four kept rows (the summary's own id is above them)
+    refused(lambda: c.call("session.mutate", {"session_id": sid, "request_id": "b1", "expected_revision": s["revision"],
+                                              "expected_generation": s["execution_generation"], "operation": "branch",
+                                              "payload": {"through_message_id": 999_999}}), 4001, "invalid_params", field="through_message_id")
+    out = c.call("session.mutate", {"session_id": sid, "request_id": "b2", "expected_revision": s["revision"],
+                                    "expected_generation": s["execution_generation"], "operation": "branch",
+                                    "payload": {"through_message_id": through}})
+    eq((out["operation"], out["branched_session_id"] != sid, out["copied_messages"], out["revision"], out["execution_generation"]),
+       ("branch", True, 4, s["revision"] + 1, s["execution_generation"]), "branched")
+    child = c.call("session.resume", {"session_id": out["branched_session_id"]})
+    eq((child["message_count"], child["messages"][-1]["row_id"]), (4, through), "the child's transcript")
+    c.close()
+
+
+@drained
 def t_settings(g, tmp):
     c = client(g)
     desc = c.call("runtime.describe")

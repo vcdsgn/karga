@@ -458,6 +458,30 @@ def picture_to_another_chat(phone, rig):
     ask(phone, "picture", "No pictures.", 60)
 
 
+@scenario("BL-65")
+def compress(phone, rig):
+    """A nearly full chat says so; Compress conversation runs, its row stands meanwhile, and the banner goes with the counters."""
+    seeded = rig.gateway.seed_chat(BOTS[0], 60, title="A full chat", started_at=time.time() - 3600)
+    chat = seeded if isinstance(seeded, str) else seeded.id
+    rig.gateway.usage(BOTS[0], chat, 90)
+    rig.gateway.lag("session.mutate", 8)
+    phone.stop()
+    phone.start()
+    drawer_row(phone, "A full chat")
+    phone.wait("Context is 90% full.", 40)
+    phone.shot("banner")
+    phone.tap("Details")
+    phone.tap("Compress conversation")
+    phone.wait("Compressing context", 10)
+    phone.shot("running")
+    phone.wait("Compressed context", 60)
+    phone.wait_gone("Context is 90% full.", 20)
+    phone.shot("compressed")
+    if len(asked := [p for _, p in rig.gateway.calls("session.mutate") if p.get("operation") == "compress"]) != 1:
+        raise Failed(f"the server was asked to compress {len(asked)} times")
+    ask(phone, "say AFTER-42", "AFTER-42", 60)
+
+
 def drive_the_release():
     """The scripts drive the app's real name from here on. An emulator's own answer is asked for first: on a phone that
     name is somebody's chat."""

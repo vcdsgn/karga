@@ -56,7 +56,7 @@ import com.karga.android.ui.chat.ChatPinResult
 import com.karga.android.ui.chat.ChatRenameResult
 import com.karga.android.ui.chat.ChatSummary
 import com.karga.android.ui.chat.ConnectionNote
-import com.karga.android.ui.chat.ContextCompressed
+import com.karga.android.ui.chat.ContextCompression
 import com.karga.android.ui.chat.ContextUsage
 import com.karga.android.ui.chat.ModelChoiceProvider
 import com.karga.android.ui.chat.ModelChoiceRow
@@ -193,7 +193,13 @@ class EveryControlDoesSomethingTest {
         override suspend fun mediaSessionId(): String? { calls += "mediaSession"; return "session-1" }
         override suspend fun showReasoning(): Boolean? { calls += "showReasoning"; return true }
         override suspend fun setShowReasoning(show: Boolean): SettingResult { calls += "showReasoning $show"; return SettingResult.Taken }
-        override suspend fun compressContext(): ContextCompressed? { calls += "compress"; return ContextCompressed(90_000, 30_000, 4) }
+        /** What the compression answers; by default one that ends at once, unless the scene leaves it running. */
+        var compressing = false
+        var compression: ContextCompression = ContextCompression.Done(90_000, 30_000, 4)
+        override suspend fun compressContext(): ContextCompression {
+            calls += "compress"
+            return if (compressing) awaitCancellation() else compression
+        }
         override suspend fun commandsFor(text: String): List<KargaCommand> { calls += "commandsFor $text"; return COMMANDS.filter { it.name.startsWith(commandKey(text).let { "/$it" }) } }
         override suspend fun commandCatalog(): KargaSlashCatalog? { calls += "catalog"; return CATALOG }
         override suspend fun runCommand(typed: String): com.karga.android.domain.SlashCommands.Outcome? { calls += "runCommand $typed"; return com.karga.android.domain.SlashCommands.Outcome.Output("done") }
@@ -861,6 +867,8 @@ class EveryControlDoesSomethingTest {
         Scene(CHAT, "the paused goal banner", prepare = { it.goal = "⏸ Goal paused: Get the nightly backup green again" }),
         Scene(CHAT, "the context banner", prepare = { it.usage = ContextUsage("glm-5.4", 90_000, 100_000, 90, 0) }),
         Scene(CHAT, "the context sheet", prepare = { it.usage = ContextUsage("glm-5.4", 90_000, 100_000, 90, 0) }, steps = { it.tap(KargaContextCopy.DETAILS) }),
+        // BL-65: the sheet closed over Compress, and the row stands where the compressed row will until the answer
+        Scene(CHAT, "a compression under way", prepare = { it.usage = ContextUsage("glm-5.4", 90_000, 100_000, 90, 0); it.compressing = true }, steps = { it.tap(KargaContextCopy.DETAILS); it.tap(KargaContextCopy.COMPRESS) }),
         Scene(CHAT, "the command palette", steps = { it.type("/") }),
         Scene(MODEL, "the model sheet", steps = { modelSheet(it) }),
         Scene(MODEL, "the model sheet's providers", steps = { modelSheet(it); it.tap(KargaModelCopy.MORE_MODELS) }),
@@ -942,7 +950,7 @@ class EveryControlDoesSomethingTest {
         /** The scenes whose composer is empty. */
         private val EMPTY_DRAFT = listOf(
             "complete turns", "an interrupted and a failed turn", "a message not sent yet", "a chat that could not be opened",
-            "staged attachments, one failed", "speech unavailable", "the goal banner", "the paused goal banner", "the context banner", "the demo",
+            "staged attachments, one failed", "speech unavailable", "the goal banner", "the paused goal banner", "the context banner", "a compression under way", "the demo",
         )
 
         /**

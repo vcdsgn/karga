@@ -53,7 +53,7 @@ import com.karga.android.ui.chat.McpServerRow
 import com.karga.android.ui.chat.MemoryStatus
 import com.karga.android.ui.chat.SkillGroup
 import com.karga.android.ui.chat.ToolsetSummary
-import com.karga.android.ui.chat.ContextCompressed
+import com.karga.android.ui.chat.ContextCompression
 import com.karga.android.ui.chat.ContextUsage
 import com.karga.android.ui.chat.ModelChoices
 import com.karga.android.ui.chat.ModelSwitch
@@ -91,6 +91,7 @@ import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.serialization.SerializationException
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
@@ -3664,20 +3665,20 @@ internal class GatewayChatPort(
         }
     }
 
-    /** The context counters for this chat (F21, session.usage). Null when they cannot be read; nothing is guessed. */
+    /**
+     * The context counters for this chat (F21). Null when they cannot be read; nothing is guessed. On Hermes 1.0's
+     * session authority they are `session.stats {session_id}` (BL-65: `session.usage` is an event there, and a call the
+     * authority answers -32601), the frozen dict of `gateway/session_usage.py` `usage_stats`, read as its `tui_usage`
+     * reads it: the figures are known only when the last prompt and the context length are both above zero, and are clamped
+     * to the limit; zeros before a first turn built an agent are unknown, not 0 %. The older wire keeps `session.usage`.
+     */
     override suspend fun contextUsage(): ContextUsage? {
         val client = awaitOnline() ?: return null
         val sessionId = settledSession()?.runtimeSessionId ?: return null
         return try {
-            val result = client.request("session.usage", buildJsonObject { put("session_id", sessionId) }).frame.result?.jsonObject
-                ?: return null
-            ContextUsage(
-                model = result["model"]?.jsonPrimitive?.contentOrNull.orEmpty(),
-                used = result["context_used"]?.jsonPrimitive?.longOrNull,
-                max = result["context_max"]?.jsonPrimitive?.longOrNull,
-                percent = result["context_percent"]?.jsonPrimitive?.longOrNull?.toInt(),
-                compressions = result["compressions"]?.jsonPrimitive?.longOrNull?.toInt() ?: 0,
-            )
+            val result = client.request(if (client.isSessionAuthority) "session.stats" else "session.usage", buildJsonObject { put("session_id", sessionId) })
+                .frame.result?.jsonObject ?: return null
+            if (client.isSessionAuthority) statsUsage(result) else legacyUsage(result)
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (failure: Exception) {
@@ -3686,26 +3687,167 @@ internal class GatewayChatPort(
         }
     }
 
-    /** Compresses the older turns of this idle chat (F21.03, session.compress). Null when it was not compressed. */
-    override suspend fun compressContext(): ContextCompressed? {
-        val client = awaitOnline() ?: return null
-        val sessionId = settledSession()?.runtimeSessionId ?: return null
-        return try {
-            val result = client.request("session.compress", buildJsonObject { put("session_id", sessionId) }).frame.result?.jsonObject
-                ?: return null
-            if (result["compressed"]?.jsonPrimitive?.booleanOrNull != true) return null
-            ContextCompressed(
-                before = result["before_tokens"]?.jsonPrimitive?.longOrNull ?: return null,
-                after = result["after_tokens"]?.jsonPrimitive?.longOrNull ?: return null,
-                // the server's removed count, shown as turns summarized (decision to confirm: messages or turns)
-                turns = result["removed"]?.jsonPrimitive?.longOrNull?.toInt() ?: 0,
-            )
+    /** `session.usage`'s answer on the older wire: the figures as the gateway computed them. */
+    private fun legacyUsage(result: JsonObject): ContextUsage = ContextUsage(
+        model = result.text("model"),
+        used = result["context_used"]?.jsonPrimitive?.longOrNull,
+        max = result["context_max"]?.jsonPrimitive?.longOrNull,
+        percent = result["context_percent"]?.jsonPrimitive?.longOrNull?.toInt(),
+        compressions = result["compressions"]?.jsonPrimitive?.longOrNull?.toInt() ?: 0,
+    )
+
+    /**
+     * `session.stats`' answer on the authority's wire, as `tui_usage` projects it: `last_prompt_tokens` over
+     * `context_length`, clamped (`context_used`, `context_max` and `context_percent` are not in the dict; they are
+     * derived), and the compactions only where a compressor sized the chat (`context_source`).
+     */
+    private fun statsUsage(stats: JsonObject): ContextUsage {
+        val last = stats["last_prompt_tokens"]?.jsonPrimitive?.longOrNull ?: 0L
+        val length = stats["context_length"]?.jsonPrimitive?.longOrNull ?: 0L
+        val used = if (last > 0 && length > 0) minOf(last, length) else null
+        val sized = stats["context_source"]?.let { it !is JsonNull } == true
+        return ContextUsage(
+            model = stats.text("model"),
+            used = used,
+            max = length.takeIf { used != null },
+            percent = used?.let { Math.round(it * 100.0 / length).toInt().coerceIn(0, 100) },
+            compressions = if (sized) stats["compression_count"]?.jsonPrimitive?.longOrNull?.toInt() ?: 0 else 0,
+        )
+    }
+
+    /** The string [field] names, when it is one; empty when it is not there. */
+    private fun JsonObject.text(field: String): String =
+        (get(field) as? JsonPrimitive)?.takeIf { it.isString }?.contentOrNull.orEmpty()
+
+    /** BL-65: the compression of the chat on screen, one fenced write on the session authority ([ContextCompressRpc]). */
+    private val compressRpc = ContextCompressRpc()
+
+    /** BL-65: the compression whose answer was lost, and the generation its write was fenced by; a read since that moved it says it was done. */
+    @Volatile private var compressionLost: Pair<String, Long>? = null
+
+    /**
+     * BL-65: Compress conversation (F21.03) on the chat on screen, and how it ended ([ContextCompression]). On Hermes 1.0's
+     * session authority it is one fenced write, `session.mutate` with `operation: "compress"`, under a request limit of
+     * its own; the counters are read before and after for the row (F21.04), where both are known, and after Done the
+     * transcript is read again as a reconnect reads it: it is another one now, with other row ids. On the older wire it
+     * is `session.compress`, read as that gateway answers it. A write whose answer was lost is never sent again by
+     * itself: the next tap is told by the chat's generation as a read taught the client since (another one than the
+     * fenced means it was done, and the transcript is read again), else a new write goes.
+     */
+    override suspend fun compressContext(): ContextCompression {
+        val client = awaitOnline() ?: return ContextCompression.Unconfirmed
+        val sessionId = settledSession()?.runtimeSessionId ?: return ContextCompression.Failed(null)
+        compressionLost?.takeIf { it.first == sessionId }?.let { lost ->
+            compressionLost = null
+            val now = client.sessionFence(sessionId)
+            if (now != null && now.executionGeneration != lost.second) {
+                rereadAfterCompression(client)
+                return ContextCompression.Done(before = null, after = contextUsage()?.used, removed = null)
+            }
+        }
+        if (!client.isSessionAuthority) return compressLegacy(client, sessionId)
+        // a tap that came while one is under way is answered by that one: no counters of its own are read
+        if (compressRpc.underWay(sessionId)) return compressRpc.compress(compressWire(client), sessionId, compressFences(client))
+        val before = contextUsage()?.used
+        val result = try {
+            compressRpc.compress(compressWire(client), sessionId, compressFences(client))
+        } catch (timeout: TimeoutCancellationException) {
+            currentCoroutineContext().ensureActive()
+            ContextCompression.Unconfirmed
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (failure: Exception) {
-            android.util.Log.w(TAG, "compressContext: failed: ${failure.javaClass.simpleName}")
-            null
+            android.util.Log.w(TAG, "compressContext: unconfirmed: ${failure.javaClass.simpleName}")
+            ContextCompression.Unconfirmed
         }
+        if (result is ContextCompression.Done) {
+            rereadAfterCompression(client)
+            return ContextCompression.Done(before = before, after = contextUsage()?.used, removed = result.removed)
+        }
+        return result
+    }
+
+    /** BL-65: the socket as it is now, for the client [client]: one call, waited for in the write's own time; a client replaced meanwhile fails it. */
+    private fun compressWire(client: GatewayClient) = object : ContextCompressRpc.Wire {
+        override suspend fun request(method: String, params: JsonObject, timeoutMs: Long): GatewayFrame.Response {
+            check(clients.value === client)
+            return client.requestWithin(method, params, timeoutMs)
+        }
+    }
+
+    /** BL-65: what the write needs of the port for the client [client]: the fence it holds, the chat's id after a read, and a lost answer kept for the next tap. */
+    private fun compressFences(client: GatewayClient) = object : ContextCompressRpc.Fences {
+        override fun fence(sessionId: String): GatewayClient.SessionFence? = client.sessionFence(sessionId)
+
+        override fun learn(sessionId: String, revision: Long, generation: Long) =
+            client.updateSessionFence(sessionId, revision, generation, authoritative = false)
+
+        override suspend fun reread(sessionId: String): String {
+            val snapshot = resumeSnapshot(client, sessions.own()?.storedSessionId ?: sessionId)
+            return snapshot?.get("session_id")?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() } ?: sessionId
+        }
+
+        override fun lost(sessionId: String, generation: Long) {
+            compressionLost = sessionId to generation
+        }
+    }
+
+    /**
+     * BL-65: the chat read again as a reconnect reads it, after a compression committed: the transcript is another one
+     * now, and the rows' ids with it, so the screen's rows come from this read. A read that fails leaves the rows as
+     * they are; the next reconnect reads them.
+     */
+    private suspend fun rereadAfterCompression(client: GatewayClient) {
+        try {
+            val own = sessions.own()?.takeUnless { leftForNew.value } ?: return
+            val stored = own.storedSessionId ?: return
+            withEventsHeld(scope, client, startsGoThrough = false) { answered ->
+                settling.withLock {
+                    val askedAt = System.nanoTime()
+                    val resumed = client.sessionResume(SessionResumeParams(sessionId = stored, source = "karga"), onAnswer = answered)
+                    rememberRuntime(resumed)
+                    if (resumed.result.running == true) nameRunning(resumed.ids) else endTurn()
+                    sendRows(resumed, askedAt, running = resumed.result.running == true)
+                }
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            android.util.Log.w(TAG, "compressContext: the chat was not read again: ${failure.javaClass.simpleName}")
+        }
+    }
+
+    /**
+     * BL-65: the older wire's `session.compress`, as that gateway answers it (`methods_session.py`, `_compress_live`): the
+     * replacement transcript with its counts, a summary that wrote nothing (`aborted`), a lock held elsewhere, or
+     * `session_busy` as 4009. Its own client limit stands: a lost answer is Unconfirmed.
+     */
+    private suspend fun compressLegacy(client: GatewayClient, sessionId: String): ContextCompression = try {
+        val response = client.request("session.compress", buildJsonObject { put("session_id", sessionId) })
+        val error = response.frame.error
+        if (error != null) {
+            return if (error.code == 4009) ContextCompression.Busy else ContextCompression.Failed(null)
+        }
+        val result = response.frame.result as? JsonObject ?: return ContextCompression.Failed(null)
+        val summary = result["summary"] as? JsonObject
+        val headline = summary?.get("headline")?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+        val flagged = listOf("aborted", "blocked_by_data_policy", "refused_would_grow").any { summary?.get(it)?.jsonPrimitive?.booleanOrNull == true }
+        when {
+            result["lock_held"]?.jsonPrimitive?.booleanOrNull == true -> return ContextCompression.Busy
+            summary?.get("noop")?.jsonPrimitive?.booleanOrNull == true -> return ContextCompression.Noop
+            flagged || result["status"]?.jsonPrimitive?.contentOrNull == "aborted" -> return ContextCompression.Failed(headline)
+        }
+        rereadAfterCompression(client)
+        ContextCompression.Done(
+            before = result["before_tokens"]?.jsonPrimitive?.longOrNull,
+            after = result["after_tokens"]?.jsonPrimitive?.longOrNull,
+            removed = result["removed"]?.jsonPrimitive?.longOrNull?.toInt(),
+        )
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (failure: Exception) {
+        android.util.Log.w(TAG, "compressContext: unconfirmed: ${failure.javaClass.simpleName}")
+        ContextCompression.Unconfirmed
     }
 
     /** The goal lines Hermes streams for the session being listened to (F20.04). */

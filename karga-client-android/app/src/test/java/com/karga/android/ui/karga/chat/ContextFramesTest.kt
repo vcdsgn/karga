@@ -75,10 +75,11 @@ class ContextFramesTest {
     }
 
     @Test
-    fun `F21 03 while compressing the turns are counted and the composer is busy`() {
+    fun `F21 03 while compressing the row says so without a turn count, and the composer is busy`() {
         compose.setContent { ContextFlowScene(ContextFrame.Compressing) }
         compose.onNodeWithText("Compressing context").assertIsDisplayed()
-        compose.onNodeWithText("42 older turns").assertIsDisplayed()
+        // BL-65: Hermes says how many turns it summarized only when it answers, so nothing is counted while it runs
+        compose.onAllNodesWithText("42 older turns").assertCountEquals(0)
         save("F21.03-compressing")
     }
 

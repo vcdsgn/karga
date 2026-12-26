@@ -302,8 +302,21 @@ internal sealed interface ChatOpen {
 /** The context counters for this chat (F21), from session.usage. A null field is unknown, and nothing is guessed. */
 internal data class ContextUsage(val model: String, val used: Long?, val max: Long?, val percent: Int?, val compressions: Int)
 
-/** What a compression changed (F21.03): the token counts before and after, and the turns summarized. */
-internal data class ContextCompressed(val before: Long, val after: Long, val turns: Int)
+/**
+ * BL-65: how the compression of the chat on screen ended (F21.03, F21.04). [Done]: Hermes committed a summary in
+ * place of the older turns; [before] and [after] are the context counters read before and after, when both are known,
+ * and [removed] the turns the server says it summarized, where its wire says so: the row shows what is known, never
+ * a guess. [Noop]: nothing to compress, nothing written. [Busy]: a reply runs in the chat. [Failed]: Hermes refused or
+ * could not, in [words] when it gave any. [Unconfirmed]: the answer was lost; nothing is claimed and nothing is sent
+ * again by itself.
+ */
+internal sealed interface ContextCompression {
+    data class Done(val before: Long?, val after: Long?, val removed: Int?) : ContextCompression
+    data object Noop : ContextCompression
+    data object Busy : ContextCompression
+    data class Failed(val words: String?) : ContextCompression
+    data object Unconfirmed : ContextCompression
+}
 
 /** The models the server can use (F18.02): the model this chat uses now, and the rows the sheet lists. */
 internal data class ModelChoices(
@@ -631,8 +644,8 @@ internal fun interface TypedChatPort {
     /** Turns reasoning streaming on or off on the server (`/reasoning show|hide`): what the server did with it. */
     suspend fun setShowReasoning(show: Boolean): SettingResult = SettingResult.Refused
 
-    /** Compresses the older turns of an idle chat (F21.03). Null when it was not compressed. */
-    suspend fun compressContext(): ContextCompressed? = null
+    /** Compresses the older turns of the chat on screen (F21.03, BL-65): how it ended ([ContextCompression]). */
+    suspend fun compressContext(): ContextCompression = ContextCompression.Failed(null)
 
     /** Slash commands that match a draft starting with a slash (F20). Empty when there is nothing to offer. */
     suspend fun commandsFor(text: String): List<KargaCommand> = emptyList()
@@ -2993,8 +3006,8 @@ internal open class TypedChatController(
 
     open suspend fun setShowReasoning(show: Boolean): SettingResult = port.setShowReasoning(show)
 
-    /** Compresses the older turns of an idle chat (F21.03). */
-    open suspend fun compressContext(): ContextCompressed? = port.compressContext()
+    /** Compresses the older turns of the chat on screen (F21.03, BL-65): how it ended. */
+    open suspend fun compressContext(): ContextCompression = port.compressContext()
 
     /** Slash commands for the draft (F20). */
     suspend fun commandsFor(text: String): List<KargaCommand> = port.commandsFor(text)

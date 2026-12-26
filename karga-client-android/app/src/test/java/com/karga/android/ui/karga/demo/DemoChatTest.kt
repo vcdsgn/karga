@@ -17,6 +17,7 @@ import com.karga.android.ui.chat.ChatRenameResult
 import com.karga.android.ui.chat.ChatOpen
 import com.karga.android.ui.chat.ChatListRead
 import com.karga.android.ui.chat.ChatSummary
+import com.karga.android.ui.chat.ContextCompression
 import com.karga.android.ui.chat.ConnectionNote
 import com.karga.android.ui.chat.ContextUsage
 import com.karga.android.ui.chat.PromptSource
@@ -258,7 +259,7 @@ class DemoChatTest {
         assertNull(port.setDefaultModel("other", "provider"))
         assertEquals(SettingResult.Refused, port.setReasoningEffort("low"))
         assertEquals(SettingResult.Refused, port.setShowReasoning(false))
-        assertNull(port.compressContext())
+        assertEquals(ContextCompression.Failed(null), port.compressContext())
         assertNull(port.runCommand("/goal pause"))
         assertEquals(false, port.setAutomationPaused("job", true))
         assertEquals(ScheduleVerdict.Unavailable, port.parseSchedule("daily at 9"))

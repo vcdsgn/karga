@@ -46,8 +46,20 @@ internal object KargaContextCopy {
     fun banner(percent: Int): String = "Context is $percent% full."
     const val DETAILS = "Details"
     fun usage(percent: Int, used: String, limit: String): String = "$percent% · $used / $limit"
-    fun turns(count: Int): String = "$count older turns"
-    fun compressed(before: String, after: String, turns: Int): String = "$before → $after tokens · $turns turns summarized"
+    /** BL-65: how a compression ended, in a word above the composer. */
+    const val NOTHING_TO_COMPRESS = "There is nothing to compress yet."
+    const val BUSY = "A reply is still running. Compress when it has ended."
+    const val COULD_NOT_COMPRESS = "Hermes couldn’t compress this chat."
+    const val UNCONFIRMED = "Compression not confirmed. Check the context again in a moment."
+
+    /**
+     * BL-65: the compressed row's line (F21.04): the tokens before and after where both are known, the turns summarized
+     * where the server said so; what is not known is left out, never guessed.
+     */
+    fun compressed(before: String?, after: String?, turns: Int?): String = listOfNotNull(
+        if (before != null && after != null) "$before → $after tokens" else null,
+        turns?.let { "$it turns summarized" },
+    ).joinToString(" · ")
     fun afterCompression(percent: Int): String = "Context at $percent%. Recent turns kept word for word."
     fun subtitle(model: String): String = "$model · this chat"
 }
@@ -104,26 +116,30 @@ private fun UsageTrack(percent: Int) {
     }
 }
 
-/** The row shown while the context is being compressed (Figma `Compressing`): a spinner, the title, and the turn count. */
+/**
+ * The row shown while the context is being compressed (F21.03), where the compressed row will stand: a spinner and the
+ * title. No turn count: Hermes says how many it summarized only when it answers (BL-65).
+ */
 @Composable
-fun KargaCompressingRow(turns: Int, modifier: Modifier = Modifier) {
+fun KargaCompressingRow(modifier: Modifier = Modifier) {
     Row(modifier.fillMaxWidth().padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
         KargaSpinner(size = 16.dp)
-        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            BasicText(KargaContextCopy.COMPRESSING, style = KargaTokenType.captionStrong.copy(color = KargaTokenColors.textPrimary))
-            BasicText(KargaContextCopy.turns(turns), style = KargaTokenType.caption.copy(color = KargaTokenColors.textSecondary))
-        }
+        BasicText(KargaContextCopy.COMPRESSING, style = KargaTokenType.captionStrong.copy(color = KargaTokenColors.textPrimary))
     }
 }
 
-/** The row kept at the top of the chat after compression (Figma `Compressed`): a check, the title, and the saving. */
+/**
+ * The row kept at the top of the chat after compression (F21.04): a check, the title, and what is known of the saving
+ * (BL-65): a null count is left out, never guessed.
+ */
 @Composable
-fun KargaCompressedRow(before: String, after: String, turns: Int, modifier: Modifier = Modifier) {
+fun KargaCompressedRow(before: String?, after: String?, turns: Int?, modifier: Modifier = Modifier) {
     Row(modifier.fillMaxWidth().padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
         Image(painterResource(R.drawable.karga_approval_check), null, Modifier.size(16.dp), colorFilter = ColorFilter.tint(KargaTokenColors.statusOk))
         Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
             BasicText(KargaContextCopy.COMPRESSED, style = KargaTokenType.captionStrong.copy(color = KargaTokenColors.textPrimary))
-            BasicText(KargaContextCopy.compressed(before, after, turns), style = KargaTokenType.caption.copy(color = KargaTokenColors.textSecondary))
+            val line = KargaContextCopy.compressed(before, after, turns)
+            if (line.isNotEmpty()) BasicText(line, style = KargaTokenType.caption.copy(color = KargaTokenColors.textSecondary))
         }
     }
 }

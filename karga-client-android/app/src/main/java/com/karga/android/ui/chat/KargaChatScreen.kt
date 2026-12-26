@@ -43,6 +43,7 @@ import com.karga.android.theme.KargaTokenType
 import com.karga.android.ui.karga.chat.KargaAlwaysAllowDialog
 import com.karga.android.ui.karga.chat.KargaAttachSheet
 import com.karga.android.ui.karga.chat.KargaCompressedRow
+import com.karga.android.ui.karga.chat.KargaCompressingRow
 import com.karga.android.ui.karga.chat.KargaConnectionCopy
 import com.karga.android.ui.karga.chat.connectionNoticeText
 import com.karga.android.ui.karga.chat.KargaGoal
@@ -232,10 +233,17 @@ internal fun KargaChatScreen(
     goal: KargaGoal? = null,
     onGoalPause: () -> Unit,
     onGoalResume: () -> Unit,
-    /** The compression result row at the top of the chat (F21.04): token counts before and after. */
+    /**
+     * BL-65: the compression of the chat on screen. [compressing]: the row that stands where the compressed row will
+     * (F21.03) until the answer. The compressed row (F21.04) shows what is known: token counts before and after where
+     * both are, the turns summarized where the server said so.
+     */
+    compressing: Boolean = false,
+    /** The compressed row is on screen: a compression of this chat ended Done. */
+    compressed: Boolean = false,
     compressedBefore: String? = null,
     compressedAfter: String? = null,
-    compressedTurns: Int = 0,
+    compressedTurns: Int? = null,
     /** Slash commands for a draft that is one slash token (F20.01); tapping one fills the composer, never sends. */
     commands: List<KargaCommand> = emptyList(),
     /**
@@ -281,13 +289,11 @@ internal fun KargaChatScreen(
         // K72: under the full-width top bar, everything reads in one column: the window's width on a phone, the
         // reading width, centred, on a wider window
         KargaReadingColumn {
-            if (compressedBefore != null && compressedAfter != null) {
-                KargaCompressedRow(
-                    before = compressedBefore,
-                    after = compressedAfter,
-                    turns = compressedTurns,
-                    modifier = Modifier.padding(start = metrics.gutter(16.dp), end = metrics.gutter(16.dp)),
-                )
+            val rowModifier = Modifier.padding(start = metrics.gutter(16.dp), end = metrics.gutter(16.dp))
+            if (compressing) {
+                KargaCompressingRow(modifier = rowModifier)
+            } else if (compressed) {
+                KargaCompressedRow(before = compressedBefore, after = compressedAfter, turns = compressedTurns, modifier = rowModifier)
             }
             if (state.turns.isEmpty() && state.loadingChat) {
                 Column(Modifier.fillMaxWidth().weight(1f)) {

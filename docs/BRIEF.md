@@ -258,15 +258,11 @@ Lane: screens · Size S · Priority 2 · New · *Read*
 **Done.** No sentence on a device names a server the phone is not paired with.
 
 #### BL-65 Compress compresses
-Lane: screens · Size S · Priority 1 · New · *Read*
+Lane: screens · Size S · Priority 1 · Built; a real summary is not proven
 
-**Why.** The context sheet's Compress (F21.03) calls `session.compress` (`compressContext` in `GatewayChatPort`). The session authority does not have that method (-32601 on 0.23.4 to 1.1.0: `H/tui_gateway/ws_legacy_fallback.py`), so the sheet closes and nothing happens, without a word. Deleting a chat had the same fault.
+The context counters come from `session.stats` on the session authority's wire, so the banner shows at 85 % and leads to the sheet, and Compress is that wire's own fenced write (DESIGN.md, Context and compression). Played on an emulator against the fake Hermes (the scenario `compress`).
 
-**Change.** On the authority's wire `session.mutate {operation: "compress", payload: {}}` behind the revision and the generation, as the delete is written (`StoredChatWriteRpc`); its answer read as Hermes gives it, and the row of F21.04 from that. The sheet says that it runs, for a summary takes a while, and a refusal says why: a reply runs, nothing to compress, not confirmed. The older wire keeps its call.
-
-**Tests.** The frames on both wires, busy, a lost answer. A check like `tools/hermes_contract.py`'s that the app calls no session method the authority leaves out.
-
-**Done.** A long test chat is compressed on a device, and the counters fall.
+**Left.** A long test chat on a real Hermes: the banner, Compress, and lower counters after it.
 
 ### Stage 3: fast on a long chat and a slow link
 
