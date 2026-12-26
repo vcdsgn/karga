@@ -201,7 +201,14 @@ class KargaShareRouteTest {
     private val aConversation = ChatOpen.Opened(listOf(TypedChatTurn(prompt = "Hi", reply = "Hello", status = TypedChatTurn.Status.Complete)))
     private val WHEN_CONNECTED = KargaShareCopy.WHEN_CONNECTED
 
-    private fun ready() = compose.waitUntil(10_000) { state().staged.all { it.attachment.state == KargaAttachState.Ready } }
+    /**
+     * The tiles are ready. A picture's small copy is made off the main thread and comes back as a message to it, which
+     * `waitUntil` alone never runs: a copy that took longer than the share's own wait was waited for in vain.
+     */
+    private fun ready() = compose.waitUntil(10_000) {
+        shadowOf(android.os.Looper.getMainLooper()).idle()
+        state().staged.all { it.attachment.state == KargaAttachState.Ready }
+    }
 
     private fun runReply() {
         port.running = true
