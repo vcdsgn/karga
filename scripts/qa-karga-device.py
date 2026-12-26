@@ -934,6 +934,35 @@ def delete_chat(phone, args):
 
 
 @check
+def offline_list(phone, args):
+    """Without a network the drawer keeps the chats it had and says they may be out of date; with it back the line goes by itself (BL-25)."""
+    on_test_bot(phone, args)
+    send(phone, "Reply with LIST-42 and nothing else")
+    settled(phone, "^LIST-42$", 60)
+    phone.tap("Menu")
+    phone.wait(re.compile("· Online$"))
+    time.sleep(4)
+    chats = [text for text, box, _ in phone.nodes() if text and phone.find("Today") and box[1] > phone.find("Today")[0][3] and box[0] > 200]
+    chats = [text for text in chats if "·" not in text and text not in ("Settings", "Previous 7 days", "Older")][:3]
+    if not chats:
+        raise Failed("the drawer lists no chats")
+    line = "These chats may be out of date."
+    phone.offline(True)
+    try:
+        phone.wait(line, 60)
+        seen = phone.texts()
+        phone.shot("offline")
+    finally:
+        phone.offline(False)
+    if missing := [chat for chat in chats if chat not in seen]:
+        raise Failed(f"without a network the drawer lost {missing}")
+    if any(text.endswith("· Online") for text in seen):
+        raise Failed("without a network the drawer says Online")
+    phone.wait_gone(line, 90)
+    phone.shot("online-again")
+
+
+@check
 def screen(phone, args):
     """What is on screen now, as text and a screencap. Taps nothing."""
     phone.shot("screen")
