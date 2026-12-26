@@ -77,6 +77,21 @@ internal fun filterChats(rows: List<ChatSummary>, query: String): List<ChatSumma
 }
 
 /**
+ * BL-26: what the search shows for [query]: the chats [loaded] whose title holds it, in their order, then the server's
+ * [matches] that are not among them. A match of the server's is not filtered again by the app's own rule (the gateway
+ * searches title and id, and without punctuation: "an94" finds "AN-94"), and each chat is shown once by id. A match
+ * the loaded rows know keeps what they know of it, its pin.
+ */
+internal fun searchResults(loaded: List<ChatSummary>, matches: List<ChatSummary>, query: String): List<ChatSummary> {
+    val shown = filterChats(loaded, query)
+    val ids = shown.asSequence().map { it.id }.toHashSet()
+    val known = loaded.asSequence().associateBy { it.id }
+    return shown + matches.mapNotNull { match ->
+        if (ids.add(match.id)) known[match.id] ?: match else null
+    }
+}
+
+/**
  * The saved chats (Flow 17): the drawer's list, search, and each chat's actions — pin (K33), branch (K37, K38),
  * export (K34), rename and delete. The drawer is also the way into Automations, Capabilities and Settings, which
  * [KargaChatRoute] opens. This function is always composed by the route, so its state lives as long as the route.
@@ -131,6 +146,11 @@ internal fun KargaChatsHost(
     LaunchedEffect(connection) {
         if (connection == ConnectionNote.Online && (drawer || searching)) lists.read(list) { chat.chats() }
     }
+    // BL-26: the server is asked for the query on screen after a pause in typing, and its matches are kept beside the
+    // list; a search closed forgets them. The rules are [KargaChatList.search]'s.
+    LaunchedEffect(searching, searchQuery) {
+        lists.search(list, if (searching) searchQuery else null) { chat.searchChats(it) }
+    }
     // BL-25: without a connection the person does not wait for the read's 15 s: not Online for 2 s with the drawer or
     // the search open, and the line is there
     var offline by remember { mutableStateOf(false) }
@@ -156,8 +176,10 @@ internal fun KargaChatsHost(
     // BL-25: the list's state is read where it is drawn, inside the drawer's and the search's own scopes, and when a row's
     // actions are asked for: a value taken in this scope would stay behind the list
     fun retryList() = lists.read(list) { chat.chats() }
-    fun chatActions(id: String) {
-        actionsFor = lists.rows(list).orEmpty().firstOrNull { it.id == id }
+    // BL-26: a chat is looked up where its actions are asked for: the drawer's rows, or the search's results, which hold
+    // the server's matches too
+    fun chatActions(rows: List<ChatSummary>, id: String) {
+        actionsFor = rows.firstOrNull { it.id == id }
     }
     // K34: Export. Hermes renders the redacted Markdown; nothing is written until the user picks a
     // destination in the system Save dialog. The rendered text is held only until that choice.
@@ -247,7 +269,7 @@ internal fun KargaChatsHost(
                     chat.openChat(id)
                     onDrawer(false)
                 },
-                onChatActions = ::chatActions,
+                onChatActions = { id -> chatActions(chatRows, id) },
                 onSettings = {
                     onDrawer(false)
                     if (demo != null) {
@@ -268,15 +290,17 @@ internal fun KargaChatsHost(
     KargaPage(visible = searching) {
         BackHandler(onBack = { searching = false })
         val chatRows = lists.rows(list).orEmpty()
+        // BL-26: the loaded matches first, then the server's that are not among them, read here where they are drawn
+        val results = searchResults(chatRows, lists.matches(list, searchQuery).orEmpty(), searchQuery)
         KargaChatSearch(
             query = searchQuery,
-            results = filterChats(chatRows, searchQuery).map { KargaChatSearchResult(it.id, it.title) },
+            results = results.map { KargaChatSearchResult(it.id, it.title) },
             openId = openId,
             onOpen = { id ->
                 chat.openChat(id)
                 searching = false
             },
-            onActions = ::chatActions,
+            onActions = { id -> chatActions(results, id) },
             onQueryChange = { searchQuery = it },
             onBack = { searching = false },
             modifier = Modifier.windowInsetsPadding(WindowInsets.systemBars),

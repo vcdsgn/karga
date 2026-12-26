@@ -535,6 +535,13 @@ internal fun interface TypedChatPort {
     /** Karga chats for the drawer (F17), newest first, or that they could not be read ([ChatListRead.Failed]; BL-25). */
     suspend fun chats(): ChatListRead = ChatListRead.Rows(emptyList())
 
+    /**
+     * BL-26: the bot's chats whose title or id holds [query], as the server searches them, newest first; no match is
+     * [ChatListRead.Rows] with none. Failed where the server does not search: a wire without the session authority, a
+     * refusal, no connection.
+     */
+    suspend fun searchChats(query: String): ChatListRead = ChatListRead.Failed
+
     /** Opens a stored chat and says what came of it (F17, [ChatOpen]). A port that keeps no chats answers [ChatOpen.Failed]. */
     suspend fun openChat(id: String): ChatOpen = ChatOpen.Failed(null)
 
@@ -2620,6 +2627,9 @@ internal open class TypedChatController(
 
     /** The chats for the drawer (F17), or that they could not be read (BL-25). */
     suspend fun chats(): ChatListRead = port.chats()
+
+    /** BL-26: the chats the server finds for a search's query ([TypedChatPort.searchChats]). */
+    suspend fun searchChats(query: String): ChatListRead = port.searchChats(query)
 
     /** BL-21: whether the wire can branch the chat on screen at a reply's row. */
     fun branchesAtRows(): Boolean = port.branchesAtRows()

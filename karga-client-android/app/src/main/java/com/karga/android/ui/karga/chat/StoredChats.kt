@@ -44,12 +44,35 @@ internal object StoredChats {
 
     const val LIVE_SCOPE: String = "live"
 
+    /**
+     * BL-26: a search ends at this many matches. The gateway searches title and id over the whole store behind the same
+     * cursor as a listing, so a query most chats hold would read every page; the search reads until it has this many,
+     * the pages' bound aside.
+     */
+    const val SEARCH_MATCHES: Int = 50
+
+    /** BL-26: the longest `query` the gateway takes (`gateway/session_listing.py`); a longer one is refused. */
+    const val QUERY_MAX_CHARS: Int = 200
+
     /** `session.list`'s params for one page, as the canonical gateway reads them (`gateway/session_controls.py`). */
-    fun params(cursor: String?, picker: Boolean): JsonObject = buildJsonObject {
+    fun params(cursor: String?, picker: Boolean, query: String? = null): JsonObject = buildJsonObject {
         put("scope", SCOPE)
         put("limit", PAGE)
         if (picker) put("picker", true)
+        if (query != null) put("query", query)
         if (cursor != null) put("cursor", cursor)
+    }
+
+    /**
+     * BL-26: [text] as the gateway's `query` takes it, or null where it cannot be one: trimmed, and cut to
+     * [QUERY_MAX_CHARS] characters (code points, as the gateway counts them), never in the middle of one. A query that
+     * is blank once trimmed is refused by the gateway, and is no search: null.
+     */
+    fun searchQuery(text: String): String? {
+        val trimmed = text.trim()
+        if (trimmed.isEmpty()) return null
+        if (trimmed.codePointCount(0, trimmed.length) <= QUERY_MAX_CHARS) return trimmed
+        return trimmed.substring(0, trimmed.offsetByCodePoints(0, QUERY_MAX_CHARS))
     }
 
     /** `session.list`'s params for the open chats, the live feed (karga-dev #30): one page, as the canonical gateway reads it. */

@@ -417,6 +417,27 @@ def delete_the_restored_chat(phone, rig):
     on_screen(phone, "say NEXT-42", "NEXT-42")
 
 
+@scenario("BL-26")
+def search_an_old_chat(phone, rig):
+    """A chat older than the thousand the drawer reads is found by its title, and opens."""
+    now = time.time()
+    for number in range(1100):
+        rig.gateway.seed_chat(BOTS[0], 2, title=f"Chat number {number}", started_at=now - 3600 * (number + 1))
+    rig.gateway.seed_chat(BOTS[0], 4, title="The needle of 42", started_at=now - 86400 * 400)
+    new_chat(phone)
+    phone.tap("Menu")
+    phone.wait("Chat number 0", 40)
+    phone.tap("Search chats")
+    phone.type("needle")
+    phone.wait("The needle of 42", 15)
+    phone.shot("found")
+    if len(asked := [p for _, p in rig.gateway.calls("session.list") if p.get("query")]) > 6:
+        raise Failed(f"the server was asked {len(asked)} times for one word")
+    phone.tap("The needle of 42")
+    phone.wait("Copy", 30)
+    phone.shot("opened")
+
+
 def drive_the_release():
     """The scripts drive the app's real name from here on. An emulator's own answer is asked for first: on a phone that
     name is somebody's chat."""

@@ -157,7 +157,7 @@ Written 2026-12-22 from a read of the whole repository at `a2ff4516`, the open i
 | Server push | `C/observer.rs` | BL-05 |
 | Chat core | `A/ui/karga/chat/GatewayChatPort.kt`, `A/ui/chat/TypedChat.kt` | BL-61, BL-63, BL-54, BL-57, BL-56, BL-40, BL-31, BL-32 |
 | Notices | `A/notify/`, `A/ClientRuntime.kt`, `A/MainActivity.kt` | BL-14, BL-15, BL-62, BL-35, BL-33 |
-| Screens | `A/ui/chat/KargaChatScreen.kt`, `KargaChatStage.kt`, `KargaChatsHost.kt` | BL-26, BL-27, BL-64, BL-65, then BL-36, BL-37, BL-46 |
+| Screens | `A/ui/chat/KargaChatScreen.kt`, `KargaChatStage.kt`, `KargaChatsHost.kt` | BL-27, BL-64, BL-65, then BL-36, BL-37, BL-46 |
 | Mac | `karga-client-macos/` | BL-50, BL-51, BL-52 |
 | Any | tools, CI, single files | BL-17, BL-30, BL-34, BL-38, BL-39, BL-42 to BL-45, BL-47, BL-53, BL-55, BL-60 |
 
@@ -252,17 +252,6 @@ A return to a reply that ended meanwhile, also with a background job that ends a
 **Left.** Post the evidence on both issues and close them.
 
 ### Stage 2: every control does what it says
-
-#### BL-26 Search finds every chat
-Lane: screens · Size M · Priority 3 · F17.03 · *Read*
-
-**Why.** Search filters the titles already loaded, at most 1,000 rows. Hermes 1.0 searches titles and ids on the server (`session.list {scope: "stored", query}`), and `picker` rows carry `preview` and `last_reply`.
-
-**Change.** Filter the loaded rows at once, ask the server after a short pause in typing, and merge by id. Drop the answer to an older query. An older gateway keeps today's behaviour. Search inside messages stays an open question (§5).
-
-**Tests.** Merge, a late answer, a refusal, and a blank query.
-
-**Done.** A chat outside the first pages is found on a device.
 
 #### BL-64 Sentences name the server and the reason they mean
 Lane: screens · Size S · Priority 2 · New · *Read*

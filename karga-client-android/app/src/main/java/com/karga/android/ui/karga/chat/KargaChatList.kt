@@ -28,6 +28,10 @@ import kotlinx.coroutines.launch
  * - [say]: the newest line replaces the one before and goes after [TRANSIENT_LINE_MS]. A pending one stays until its
  *   result replaces it or [endPending] ends it without one. A result that comes when neither the drawer nor the search
  *   is open ([open]) goes to the chat's toast instead of nowhere.
+ * - BL-26, the search's server matches ([search], [matches]): asked [SEARCH_ASK_MS] after the last keystroke, for a query
+ *   with a non-blank character; the ask before is cancelled and its answer dropped, also one that comes back despite
+ *   the cancellation. Kept beside the lists, for the bot on screen and as long as the search is open; the same query
+ *   again shows the answer it has, and a failure keeps nothing.
  */
 @Stable
 internal class KargaChatList(private val scope: CoroutineScope, private val onToast: (String) -> Unit) {
@@ -47,6 +51,14 @@ internal class KargaChatList(private val scope: CoroutineScope, private val onTo
 
     // a state map: the entry of a list is made by its first read, after the scopes that draw it have looked for it once
     private val lists = mutableStateMapOf<Key, Kept>()
+
+    // BL-26: a state map too, read where the search's rows are drawn
+    /** The server's matches for each query asked in the search open now, by the query as sent. */
+    private val found = mutableStateMapOf<String, List<ChatSummary>>()
+
+    /** The list the matches are the bot's of; null with no search. */
+    private var foundFor by mutableStateOf<Key?>(null)
+    private var asking: Job? = null
 
     /** Whether the drawer or the search is open, as the host last composed it. */
     var open: Boolean = false
@@ -136,8 +148,48 @@ internal class KargaChatList(private val scope: CoroutineScope, private val onTo
 
     /** Changes the chats kept in place (a pin, a title, a delete the server confirmed); nothing is read. */
     fun amend(key: Key, change: (List<ChatSummary>) -> List<ChatSummary>) {
-        val list = lists[key] ?: return
-        list.rows?.let { list.rows = change(it) }
+        lists[key]?.let { kept -> kept.rows?.let { kept.rows = change(it) } }
+        // BL-26: the server's matches kept for the same list are the same chats
+        if (foundFor == key) for ((query, rows) in found.toMap()) found[query] = change(rows)
+    }
+
+    /**
+     * BL-26: [query] is the one on screen in the search, or null with the search closed. The server is asked
+     * [SEARCH_ASK_MS] after the last keystroke, through [ask] with the query trimmed, for a query with a non-blank
+     * character; the ask before is cancelled and an answer to it is dropped, also one that comes back despite the
+     * cancellation. An answer is kept for the list on screen ([key]) and as long as the search is open: the same query
+     * again shows it at once, and a failure keeps nothing, so the next ask goes again.
+     */
+    fun search(key: Key, query: String?, ask: suspend (String) -> ChatListRead) {
+        asking?.cancel()
+        asking = null
+        if (query == null) {
+            found.clear()
+            foundFor = null
+            return
+        }
+        if (foundFor != key) {
+            found.clear()
+            foundFor = key
+        }
+        val needle = query.trim()
+        if (needle.isEmpty() || found.containsKey(needle)) return
+        asking = scope.launch {
+            delay(SEARCH_ASK_MS)
+            val answer = ask(needle)
+            // an ask cancelled mid-request may come back all the same: its answer is dropped all the same
+            ensureActive()
+            if (answer is ChatListRead.Rows) found[needle] = answer.rows
+        }
+    }
+
+    /**
+     * BL-26: the server's matches for [query] as the search shows them, or null where the query is blank, nothing was
+     * asked for it yet or what was failed. Read where the search's rows are drawn.
+     */
+    fun matches(key: Key, query: String): List<ChatSummary>? {
+        if (foundFor != key) return null
+        return found[query.trim()]
     }
 
     /**
@@ -164,3 +216,6 @@ internal class KargaChatList(private val scope: CoroutineScope, private val onTo
         said = null
     }
 }
+
+/** BL-26: how long after the last keystroke the server is asked for a search's query. */
+private const val SEARCH_ASK_MS = 300L

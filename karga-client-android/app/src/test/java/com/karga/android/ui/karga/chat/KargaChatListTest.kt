@@ -18,6 +18,7 @@ import org.junit.Test
 /**
  * The drawer's chat lists as the host keeps them (BL-25): what a read answers goes into the list it was asked for, a
  * read that is not whole drops nothing, a failure keeps what there is with the line, and the one transient line goes.
+ * The search's server matches (BL-26) are kept beside them.
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 class KargaChatListTest {
@@ -51,6 +52,27 @@ class KargaChatListTest {
 
     /** The lines that went to the chat's toast, the drawer and the search being closed. */
     private val toasts = mutableListOf<String>()
+
+    /** BL-26: what the server answers a search, and the gate a search waits at when set; a search answers what it saw when it began. */
+    private class Search {
+        var answer: (String) -> ChatListRead = { ChatListRead.Failed }
+        var gate: CompletableDeferred<Unit>? = null
+        val asked = mutableListOf<String>()
+
+        /** A search cancelled while it waited comes back all the same: a port mid-request may. */
+        var comesBackCancelled = false
+
+        suspend fun search(query: String): ChatListRead {
+            asked += query
+            val seen = answer
+            try {
+                gate?.await()
+            } catch (cancelled: CancellationException) {
+                if (!comesBackCancelled) throw cancelled
+            }
+            return seen(query)
+        }
+    }
 
     private fun TestScope.list() = KargaChatList(backgroundScope) { toasts += it }
 
@@ -303,5 +325,131 @@ class KargaChatListTest {
         held.complete(Unit)
         runCurrent()
         assertEquals("the answer made before the write is dropped: a does not come back", listOf(b), list.rows(karga))
+    }
+
+    // BL-26: the server's matches for the search on screen
+
+    @Test
+    fun `a search is asked three hundred milliseconds after the last keystroke, never for a blank query, and its matches are the bot's on screen`() = runTest {
+        val list = list()
+        val server = Search().apply { answer = { ChatListRead.Rows(listOf(a, c)) } }
+        list.search(karga, "") { server.search(it) }
+        advanceTimeBy(10_000)
+        runCurrent()
+        assertEquals("a blank query asks nothing", emptyList<String>(), server.asked)
+        assertNull(list.matches(karga, ""))
+
+        list.search(karga, "  a  ") { server.search(it) }
+        advanceTimeBy(299)
+        runCurrent()
+        assertEquals("nothing before the pause", emptyList<String>(), server.asked)
+        assertNull(list.matches(karga, "a"))
+        advanceTimeBy(1)
+        runCurrent()
+        assertEquals("the query as sent, trimmed", listOf("a"), server.asked)
+        assertEquals(listOf(a, c), list.matches(karga, "a"))
+        assertEquals("the query on screen is matched trimmed", listOf(a, c), list.matches(karga, " a "))
+        assertNull("another bot's search shows none of them", list.matches(ops, "a"))
+    }
+
+    @Test
+    fun `fast typing asks once, for the last query, and an answer to the query before changes nothing`() = runTest {
+        val list = list()
+        val slow = CompletableDeferred<Unit>()
+        val server = Search().apply {
+            answer = { q -> if (q == "a") ChatListRead.Rows(listOf(a)) else ChatListRead.Rows(listOf(b)) }
+            gate = slow
+            comesBackCancelled = true
+        }
+        list.search(karga, "a") { server.search(it) }
+        advanceTimeBy(300)
+        runCurrent()
+        assertEquals(listOf("a"), server.asked)
+
+        // typed on before the answer: the ask before is cancelled
+        server.gate = null
+        list.search(karga, "ab") { server.search(it) }
+        advanceTimeBy(299)
+        runCurrent()
+        list.search(karga, "abc") { server.search(it) }
+        advanceTimeBy(299)
+        runCurrent()
+        assertEquals("the pause starts again at the last keystroke", listOf("a"), server.asked)
+        assertNull("nothing shows while the pause lasts", list.matches(karga, "abc"))
+        advanceTimeBy(1)
+        runCurrent()
+        assertEquals("one ask, for the last query", listOf("a", "abc"), server.asked)
+        assertEquals(listOf(b), list.matches(karga, "abc"))
+
+        // the first answer comes back despite its cancellation
+        slow.complete(Unit)
+        runCurrent()
+        assertNull("the answer to the query before lands nowhere", list.matches(karga, "a"))
+        assertEquals(listOf(b), list.matches(karga, "abc"))
+    }
+
+    @Test
+    fun `the same query again uses the answer it has, and asks once more after a failure`() = runTest {
+        val list = list()
+        val server = Search().apply { answer = { q -> if (q == "x") ChatListRead.Failed else ChatListRead.Rows(listOf(a)) } }
+        list.search(karga, "x") { server.search(it) }
+        advanceTimeBy(300)
+        runCurrent()
+        assertNull("a failure keeps nothing", list.matches(karga, "x"))
+        list.search(karga, "x") { server.search(it) }
+        advanceTimeBy(300)
+        runCurrent()
+        assertEquals("so the next ask goes again", listOf("x", "x"), server.asked)
+
+        list.search(karga, "y") { server.search(it) }
+        advanceTimeBy(300)
+        runCurrent()
+        assertEquals(listOf(a), list.matches(karga, "y"))
+        list.search(karga, "") { server.search(it) }
+        advanceTimeBy(300)
+        runCurrent()
+        list.search(karga, "y") { server.search(it) }
+        advanceTimeBy(300)
+        runCurrent()
+        assertEquals("blank and back: the answer it has", listOf("x", "x", "y"), server.asked)
+        assertEquals(listOf(a), list.matches(karga, "y"))
+    }
+
+    @Test
+    fun `the search closed forgets the matches, and the answer of an ask under way lands nowhere`() = runTest {
+        val list = list()
+        val slow = CompletableDeferred<Unit>()
+        val server = Search().apply {
+            answer = { ChatListRead.Rows(listOf(a)) }
+            gate = slow
+            comesBackCancelled = true
+        }
+        list.search(karga, "y") { server.search(it) }
+        advanceTimeBy(300)
+        runCurrent()
+        assertEquals(listOf("y"), server.asked)
+        list.search(karga, null) { server.search(it) }
+        slow.complete(Unit)
+        runCurrent()
+        assertNull(list.matches(karga, "y"))
+        server.gate = null
+        list.search(karga, "y") { server.search(it) }
+        advanceTimeBy(300)
+        runCurrent()
+        assertEquals("the search opened again asks again", listOf("y", "y"), server.asked)
+    }
+
+    @Test
+    fun `a change made in place changes the server's matches with the list`() = runTest {
+        val list = list()
+        val server = Search().apply { answer = { ChatListRead.Rows(listOf(a, c)) } }
+        list.search(karga, "c") { server.search(it) }
+        advanceTimeBy(300)
+        runCurrent()
+        list.amend(karga) { rows -> rows.map { if (it.id == "c") it.copy(title = "Renamed") else it } }
+        assertEquals(listOf(a, c.copy(title = "Renamed")), list.matches(karga, "c"))
+        list.amend(karga) { rows -> rows.filterNot { it.id == "c" } }
+        assertEquals(listOf(a), list.matches(karga, "c"))
+        assertNull("nothing was read into the list itself", list.rows(karga))
     }
 }

@@ -34,7 +34,7 @@ import org.robolectric.annotation.Config
  * bot's store is read from both its feeds, the open chats first and the stored pages after (karga-dev #30); a
  * gateway that refuses a page is asked another way; a server on an older wire is asked as before. A read that
  * could not be made says so (BL-25): a failure is never an empty list, and a list a page or a feed is missing
- * from is not whole. The ids are synthetic.
+ * from is not whole. The search (BL-26) asks the stored pages with the gateway's query. The ids are synthetic.
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
@@ -423,6 +423,116 @@ class GatewayChatChatsTest {
         runCurrent()
         bot = "ops"
         answer("""{"sessions":[${row("k-1", "karga")}]}""")
+        runCurrent()
+        assertEquals(ChatListRead.Failed, read.await())
+    }
+
+    // BL-26: the search asks the stored pages with the gateway's query, as the drawer's listing reads them
+
+    @Test
+    fun `a search asks the stored pages with its query, page by page behind the cursor, and keeps the bot's own chats`() = wired {
+        val read = scope.async { port.searchChats("  backup ") }
+        runCurrent()
+        assertEquals("""{"scope":"stored","limit":200,"picker":true,"query":"backup"}""", asked().toString())
+        assertEquals("the live feed is not asked: an open chat is not in the pages a search reads", 0, liveListings().size)
+
+        answer(page(row("t-1", "telegram", title = "Backup bot") + "," + row("k-2", "karga", title = "Nightly backup") + "," + row("c-3", "cron"), cursor = "page-2"))
+        runCurrent()
+        assertEquals("the cursor is the gateway's, bound to the query", """{"scope":"stored","limit":200,"picker":true,"query":"backup","cursor":"page-2"}""", asked().toString())
+        answer(page(row("l-4", "local", title = "Backup plan")))
+        runCurrent()
+        assertEquals("two pages, in the gateway's order, other platforms' rows left out", listOf("k-2", "l-4"), ids(read.await()))
+    }
+
+    @Test
+    fun `a search stops once fifty chats are found`() = wired {
+        val read = scope.async { port.searchChats("Chat") }
+        runCurrent()
+        answer(page((1..50).joinToString(",") { row("k-$it", "karga") } + "," + row("t-9", "telegram"), cursor = "page-2"))
+        runCurrent()
+        assertEquals("fifty found: the rest of the store is not read", 1, listings().size)
+        assertEquals((1..50).map { "k-$it" }, ids(read.await()))
+
+        // fewer than fifty on a page: the next is read, and the one after that is not
+        val more = scope.async { port.searchChats("Chat") }
+        runCurrent()
+        answer(page((1..30).joinToString(",") { row("k-$it", "karga") }, cursor = "page-2"))
+        runCurrent()
+        answer(page((31..60).joinToString(",") { row("k-$it", "karga") }, cursor = "page-3"))
+        runCurrent()
+        assertEquals("the page that crosses fifty is the last", 3, listings().size)
+        assertEquals(60, ids(more.await()).size)
+    }
+
+    @Test
+    fun `a search's page refused fails it, with no other way asked`() = wired {
+        val read = scope.async { port.searchChats("backup") }
+        runCurrent()
+        refuse()
+        runCurrent()
+        assertEquals("not without the picker fields, and not the older call: a search is the stored pages' or nothing", 1, listings().size)
+        assertEquals(ChatListRead.Failed, read.await())
+    }
+
+    @Test
+    fun `a wire without the session authority does not search`() = wired(sessionAuthority = false) {
+        assertEquals(ChatListRead.Failed, port.searchChats("backup"))
+        assertEquals(0, allListings().size)
+    }
+
+    @Test
+    fun `no connection for fifteen seconds is a search that failed, and asks nothing`() = wired(connect = false) {
+        val read = scope.async { port.searchChats("backup") }
+        runCurrent()
+        scope.advanceTimeBy(15_000)
+        runCurrent()
+        assertEquals(ChatListRead.Failed, read.await())
+        assertEquals(0, allListings().size)
+    }
+
+    @Test
+    fun `a page after the first that is refused leaves the matches read so far, not whole`() = wired {
+        val read = scope.async { port.searchChats("backup") }
+        runCurrent()
+        answer(page(row("k-1", "karga"), cursor = "page-2"))
+        runCurrent()
+        refuse(code = 5006, message = "db locked")
+        runCurrent()
+        assertEquals(ChatListRead.Rows(listOf(chat("k-1")), whole = false), read.await())
+    }
+
+    @Test
+    fun `a long query is cut to two hundred characters, none cut in two`() = wired {
+        val read = scope.async { port.searchChats("a".repeat(250)) }
+        runCurrent()
+        assertEquals("a".repeat(200), asked()["query"]!!.jsonPrimitive.content)
+        answer(page(""))
+        runCurrent()
+        ids(read.await())
+
+        // 199 characters, an emoji (two UTF-16 units, one character) and more: the cut is after the emoji, not in it
+        val emoji = scope.async { port.searchChats("a".repeat(199) + "😀" + "b".repeat(20)) }
+        runCurrent()
+        assertEquals("a".repeat(199) + "😀", asked()["query"]!!.jsonPrimitive.content)
+        answer(page(""))
+        runCurrent()
+        ids(emoji.await())
+    }
+
+    @Test
+    fun `a blank query is a search that failed, and asks nothing`() = wired {
+        assertEquals(ChatListRead.Failed, port.searchChats("   "))
+        assertEquals(0, allListings().size)
+    }
+
+    @Test
+    fun `a bot switched between a search's pages fails it`() = wired {
+        val read = scope.async { port.searchChats("backup") }
+        runCurrent()
+        answer(page(row("k-1", "karga"), cursor = "page-2"))
+        runCurrent()
+        bot = "ops"
+        answer(page(row("k-2", "karga")))
         runCurrent()
         assertEquals(ChatListRead.Failed, read.await())
     }

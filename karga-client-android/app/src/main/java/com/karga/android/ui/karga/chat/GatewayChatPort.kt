@@ -2680,19 +2680,24 @@ internal class GatewayChatPort(
 
     /**
      * The bot's store, page by page behind `next_cursor` (karga-dev #26): the stored half of the drawer's list
-     * (karga-dev #30). Each page is asked for with its picker fields, which carry a chat's last activity and its first
-     * prompt; a gateway that refuses them is asked again without, and one that refuses the stored scope altogether
-     * gets the older call. A page that fails after the first ends the listing with the pages read so far, not whole
-     * (BL-25); the first page's failure is the feed's. A page that lands for another bot than [bot] fails the read.
+     * (karga-dev #30), and a search's pages (BL-26) when [query] is given. Each page is asked for with its picker
+     * fields, which carry a chat's last activity and its first prompt; a gateway that refuses them is asked again
+     * without, and one that refuses the stored scope altogether gets the older call. A page that fails after the first
+     * ends the listing with the pages read so far, not whole (BL-25); the first page's failure is the feed's. A page
+     * that lands for another bot than [bot] fails the read.
+     *
+     * BL-26: with [query], the gateway searches title and id over the store (`session.list {query}`), and the cursor
+     * is bound to it; a search has no older way to be asked, so its first page refused is the search's failure, and it
+     * ends once [StoredChats.SEARCH_MATCHES] chats are found, whatever pages that took.
      */
-    private suspend fun storedChats(client: GatewayClient, bot: String): ChatListRead {
+    private suspend fun storedChats(client: GatewayClient, bot: String, query: String? = null): ChatListRead {
         var picker = true
         var pages = 0
         var cursor: String? = null
         val rows = ArrayList<List<StoredChats.Row>>(StoredChats.MAX_PAGES)
         while (pages < StoredChats.MAX_PAGES) {
             val response = try {
-                client.request("session.list", StoredChats.params(cursor, picker))
+                client.request("session.list", StoredChats.params(cursor, picker, query))
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (failure: Exception) {
@@ -2705,6 +2710,7 @@ internal class GatewayChatPort(
                 android.util.Log.w(TAG, "chats: stored page ${pages + 1} refused: ${refusal.code}")
                 // Only a first page can be asked another way: an older gateway, before the picker fields or the stored scope.
                 if (pages == 0 && cursor == null) {
+                    if (query != null) return ChatListRead.Failed
                     if (picker) {
                         picker = false
                         continue
@@ -2717,10 +2723,35 @@ internal class GatewayChatPort(
             val result = response.frame.result ?: return if (pages == 0) ChatListRead.Failed else ChatListRead.Rows(StoredChats.listed(rows), whole = false)
             rows += withContext(compute) { StoredChats.rows(result) }
             pages += 1
+            if (query != null && StoredChats.listed(rows).size >= StoredChats.SEARCH_MATCHES) break
             cursor = StoredChats.nextCursor(result) ?: break
             if (!stillFor(client, bot)) return ChatListRead.Failed
         }
         return ChatListRead.Rows(StoredChats.listed(rows))
+    }
+
+    /**
+     * BL-26: the bot's stored chats whose title or id holds [query], as the gateway searches them on Hermes 1.0's wire
+     * (`session.list {scope: "stored", query}`: a substring, whatever the case, and one without punctuation finds a
+     * title with it; never the preview, which names a chat Hermes left untitled). [StoredChats.searchQuery] is what goes
+     * on the wire: trimmed, and cut to the gateway's 200 characters. An open chat is not among them (the listing's live
+     * feed is). A wire without the session authority, a refusal, no connection and a bot switched meanwhile answer
+     * [ChatListRead.Failed]; no match is [ChatListRead.Rows] with none. A page after the first that fails leaves the
+     * matches read so far, not whole.
+     */
+    override suspend fun searchChats(query: String): ChatListRead {
+        val needle = StoredChats.searchQuery(query) ?: return ChatListRead.Failed
+        val client = awaitOnline() ?: return ChatListRead.Failed
+        if (!client.isSessionAuthority) return ChatListRead.Failed
+        val bot = profile()
+        return try {
+            storedChats(client, bot, needle)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            android.util.Log.w(TAG, "chats: search failed: ${failure.javaClass.simpleName}")
+            ChatListRead.Failed
+        }
     }
 
     override suspend fun setPinned(chat: ChatSummary, pinned: Boolean, requestKey: String): com.karga.android.ui.chat.ChatPinResult = try {
