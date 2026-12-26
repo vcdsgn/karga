@@ -1604,6 +1604,137 @@ class GatewayChatPicturesTest {
         assertEquals("the next send's upload goes out at once, behind no wait of the stopped one's", listOf("image.attach_bytes"), h.calls(from))
     }
 
+    /** `session.resume`'s answer at an open, in Hermes' shape, for the chat [stored] as the server holds it under [session]. */
+    private fun resumedAs(session: String, stored: String) =
+        plainRows.replace("\"rt-1\"", "\"$session\"").replace("\"stored-1\"", "\"$stored\"")
+
+    /** A file goes up in the open chat, and Hermes answers with the reference [ref] for it. */
+    private fun TestScope.filed(h: Harness, controller: TypedChatController, name: String, ref: String) {
+        val before = h.frames("file.attach").size
+        controller.addAttachment(name, "12 KB", KargaAttachKind.File, "application/pdf", byteArrayOf(1, 2, 3))
+        runCurrent()
+        assertEquals("the file goes up at once on an idle chat", before + 1, h.frames("file.attach").size)
+        h.transport.answerLatest("file.attach", """{"attached":true,"name":"$name","path":"/home/user/cache/attachments/$ref","ref_path":"attachments/$ref","ref_text":"@file:$ref","uploaded":true}""")
+        settle()
+        assertEquals("@file:$ref", controller.state.value.staged.last().ref)
+    }
+
+    /** The chat [stored], under [session] on the server, is opened from the drawer and read: its rows are answered, the join's too. */
+    private fun TestScope.opened(h: Harness, controller: TypedChatController, stored: String, session: String) {
+        assertTrue(controller.openChat(stored))
+        runCurrent()
+        repeat(2) {
+            h.transport.answerLatest("session.resume", resumedAs(session, stored))
+            settle()
+        }
+        assertFalse("the chat is on screen", controller.state.value.loadingChat)
+    }
+
+    /**
+     * BL-63: a picture and a file staged in one chat go with the draft to another, on the wire of ids: the file goes up
+     * again in the chat opened once it is open, and the picture inside its message's send there, named by its submit; the
+     * chat before's next prompt names nothing of them and puts nothing up.
+     */
+    @Test
+    fun `a picture and a file staged in one chat go with the draft to another, put up again there, and the chat before's next prompt takes neither`() = wired { h ->
+        val controller = openChat(h)
+        attached(h, controller, "one.png", "/home/user/cache/images/upload-1.png")
+        filed(h, controller, "report.pdf", "report.pdf")
+        controller.edit("see this")
+        val from = h.transport.sent.size
+
+        opened(h, controller, "stored-2", "rt-2")
+        assertEquals("nothing is asked of the server for the chat before", emptyList<String>(), h.calls(from).filter { it != "session.resume" })
+        assertEquals("the file goes up again in the chat opened, and only it", 2, h.frames("file.attach").size)
+        assertEquals("rt-2", h.params("file.attach").getValue("session_id").jsonPrimitive.content)
+        h.transport.answerLatest("file.attach", """{"attached":true,"name":"report.pdf","path":"/home/user/cache/attachments/report-2.pdf","ref_path":"attachments/report-2.pdf","ref_text":"@file:report-2.pdf","uploaded":true}""")
+        settle()
+        assertEquals("@file:report-2.pdf", controller.state.value.staged[1].ref)
+        assertEquals("the picture is the phone's, with its bytes: nothing comes off the server", 0, h.frames("image.detach").size)
+        assertNull(controller.state.value.staged[0].path)
+
+        controller.send()
+        runCurrent()
+        assertEquals("the picture goes up inside its message, in that chat", 2, h.frames("image.attach_bytes").size)
+        assertEquals("rt-2", h.params("image.attach_bytes").getValue("session_id").jsonPrimitive.content)
+        h.transport.answerLatest("image.attach_bytes", staged("/home/user/cache/images/upload-2.png"))
+        settle()
+        val submit = h.params("prompt.submit")
+        assertEquals("rt-2", submit.getValue("session_id").jsonPrimitive.content)
+        assertEquals(listOf("image/png /home/user/cache/images/upload-2.png"), h.named())
+        assertEquals("see this @file:report-2.pdf", submit.getValue("text").jsonPrimitive.content)
+        answered(h)
+        h.transport.frame(complete("rt-2", 1))
+        settle()
+        assertFalse(controller.state.value.busy)
+
+        // back in the chat before, its next prompt takes nothing of them
+        val again = h.transport.sent.size
+        opened(h, controller, "stored-1", "rt-1")
+        controller.edit("later")
+        controller.send()
+        runCurrent()
+        assertEquals("no picture goes up for it", 2, h.frames("image.attach_bytes").size)
+        assertFalse("and its prompt names none", h.params("prompt.submit").containsKey("attachments"))
+        assertEquals("rt-1", h.params("prompt.submit").getValue("session_id").jsonPrimitive.content)
+        assertEquals("later", h.params("prompt.submit").getValue("text").jsonPrimitive.content)
+        assertTrue("nothing else was asked of the server", h.calls(again).none { it == "image.detach" })
+    }
+
+    /**
+     * BL-63, the older wire: the picture that is up comes off the chat before's session before the other chat is read, so
+     * the next prompt there takes it no more, and its tile says to attach it again; the file goes up again in the chat
+     * opened, and its prompt there names no picture.
+     */
+    @Test
+    fun `on the older wire the picture comes off the chat before's session first, and the chat before's next prompt takes none of it`() = wired(authority = false) { h ->
+        val controller = openChat(h)
+        attached(h, controller, "one.png", "/home/user/cache/images/upload-1.png")
+        filed(h, controller, "report.pdf", "report.pdf")
+        controller.edit("see this")
+        val from = h.transport.sent.size
+
+        assertTrue(controller.openChat("stored-2"))
+        runCurrent()
+        assertEquals("the picture comes off the chat before's session before that chat is read", listOf("image.detach", "session.resume"), h.calls(from))
+        val off = h.frames("image.detach").single().getValue("params").jsonObject
+        assertEquals("rt-1", off.getValue("session_id").jsonPrimitive.content)
+        assertEquals("/home/user/cache/images/upload-1.png", off.getValue("path").jsonPrimitive.content)
+        h.transport.answerLatest("image.detach", """{"detached":true,"count":0}""")
+        repeat(2) {
+            h.transport.answerLatest("session.resume", resumedAs("rt-2", "stored-2"))
+            settle()
+        }
+        assertEquals("nothing is left to send it by", KargaAttachState.Failed(KargaChatCopy.ATTACH_AGAIN_OR_REMOVE), controller.state.value.staged[0].attachment.state)
+        assertEquals("and nothing is said", null, controller.state.value.composerNote)
+        assertEquals("the file goes up again in the chat opened", 2, h.frames("file.attach").size)
+        assertEquals("rt-2", h.params("file.attach").getValue("session_id").jsonPrimitive.content)
+        h.transport.answerLatest("file.attach", """{"attached":true,"name":"report.pdf","path":"/home/user/cache/attachments/report-2.pdf","ref_path":"attachments/report-2.pdf","ref_text":"@file:report-2.pdf","uploaded":true}""")
+        settle()
+
+        // the cross is how a person sends without the picture
+        controller.removeAttachment(controller.state.value.staged[0].id)
+        runCurrent()
+        controller.send()
+        runCurrent()
+        assertEquals("rt-2", h.params("prompt.submit").getValue("session_id").jsonPrimitive.content)
+        assertEquals("see this @file:report-2.pdf", h.params("prompt.submit").getValue("text").jsonPrimitive.content)
+        assertFalse(h.params("prompt.submit").containsKey("attachments"))
+        answered(h)
+        h.transport.frame(complete("rt-2", 1))
+        settle()
+        assertFalse(controller.state.value.busy)
+
+        // back in the chat before, its next prompt takes nothing of it: nothing is staged on another session to be moved
+        opened(h, controller, "stored-1", "rt-1")
+        controller.edit("later")
+        controller.send()
+        runCurrent()
+        assertEquals("no picture goes up or is moved for it", 1, h.frames("image.attach_bytes").size)
+        assertEquals("rt-1", h.params("prompt.submit").getValue("session_id").jsonPrimitive.content)
+        assertEquals("later", h.params("prompt.submit").getValue("text").jsonPrimitive.content)
+    }
+
     private companion object {
         /** The calls these tests read, in the order the wire shows them. */
         val CALLS = listOf("runtime.describe", "image.attach_bytes", "image.detach", "session.create", "session.resume", "prompt.submit")

@@ -18,6 +18,7 @@ import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -84,6 +85,12 @@ internal data class StagedAttachment(
     val held: HeldAttachment? = null,
     /** BL-12: the type the server read from the picture's bytes, as `image.attach_bytes` answered: its submit names it by this and [path]. */
     val mime: String? = null,
+    /**
+     * BL-63: a file's bytes, kept from the moment it is added, as a picture's are ([held]) and apart from them: a send
+     * puts up every picture that has [held] as a picture, and a file's reference is made in the chat it went up in. A
+     * file that goes to another chat goes up again there, from these ([TypedChatController.forAnotherChat]).
+     */
+    val fileBytes: HeldAttachment? = null,
 ) {
     /** BL-12: the picture is on the server: the message's submit names it, as `{path, mime}`. */
     val onServer: Boolean get() = attachment.kind == KargaAttachKind.Image && path != null && mime != null
@@ -1054,11 +1061,11 @@ internal data class TypedChatTurn(
 
 /**
  * BL-12: Hermes has the message (the admission, a complete, a row that holds it): the bytes of its pictures, kept to
- * put them up again should the server lose their paths, are let go. A turn that ended before that keeps them, as long
- * as Retry may need them; their place on the server stays for a Retry of a turn Hermes had.
+ * put them up again should the server lose their paths, are let go, and so are a file's (BL-63), kept only for a chat
+ * change. A turn that ended before that keeps them, as long as Retry may need them; their place on the server stays for a Retry of a turn Hermes had.
  */
 internal fun TypedChatTurn.letGoPictures(): TypedChatTurn =
-    if (staged.any { it.held != null }) copy(staged = staged.map { it.copy(held = null) }) else this
+    if (staged.any { it.held != null || it.fileBytes != null }) copy(staged = staged.map { it.copy(held = null, fileBytes = null) }) else this
 
 /**
  * BL-12: the server no longer holds the message's pictures and the phone has no bytes to put them up again: its
@@ -1966,7 +1973,27 @@ internal open class TypedChatController(
      * message that names them, and nothing names these.
      */
     private suspend fun takeOff(items: List<StagedAttachment>) {
-        if (port.repeatsUnderId() == false) items.forEach { item -> item.path?.let { path -> port.detach(path) } }
+        if (port.repeatsUnderId() == false) items.forEach { item -> item.path?.let { detachQuietly(it) } }
+    }
+
+    /** BL-63: takes [path] off the server's session, and says nothing whatever comes of it. */
+    private suspend fun detachQuietly(path: String) {
+        try {
+            port.detach(path)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+        }
+    }
+
+    /**
+     * BL-63: [items] are staged in a chat that is left for another: on the older wire its pictures that are up come off
+     * its session now, before the port moves on ([takeOff]), since the next prompt there would take them. Started at
+     * once, so the port still knows the chat left when it is asked.
+     */
+    private fun comeOff(items: List<StagedAttachment>) {
+        val pictures = items.filter { it.path != null }
+        if (pictures.isNotEmpty()) scope.launch(start = CoroutineStart.UNDISPATCHED) { takeOff(pictures) }
     }
 
     /** karga-dev #24, #21: Edit on a waiting message (F44.06): it goes back to the composer, its text before what is typed now. BL-11: it leaves the outbox; sent again, it is a new message with a new id. */
@@ -2398,11 +2425,12 @@ internal open class TypedChatController(
 
     /**
      * No chat is current from this moment, before the screen shows a new one: a read for the new chat must not find the
-     * chat before's session while its record is still being forgotten (karga-dev #27).
+     * chat before's session while its record is still being forgotten (karga-dev #27). The work is the caller's to wait
+     * for (BL-63: a file staged in the chat before goes up again in the new one once it is forgotten).
      */
-    private fun leaveForNewChat() {
+    private fun leaveForNewChat(): Job? {
         port.leaveChat()
-        scope.launch { port.forgetSession(); bringBack(emptyList()) }
+        return scope.launch { port.forgetSession(); bringBack(emptyList()) }
     }
 
     /** The turn the port marked as running in a transcript it read: none when the server has nothing in flight. */
@@ -2450,6 +2478,9 @@ internal open class TypedChatController(
      * chat's in the outbox. The chat on screen already ([shows]), or on its way there, is not read again and its reply
      * is not left: the drawer or the search closes, and that is all; unless the line of a chat that could not be opened
      * is showing, which goes as any open does. Returns true when the chat asked for is on screen or being loaded.
+     *
+     * BL-63: what is staged goes with the draft, made fit for the chat being opened ([forAnotherChat]); when the chat
+     * cannot be opened it is the composer's still, once, whatever chat is on screen then.
      */
     fun openChat(id: String): Boolean {
         val current = mutableState.value
@@ -2462,8 +2493,11 @@ internal open class TypedChatController(
         val before = mutableState.value
         // the chat being opened shows placeholders at once, not the previous chat and not the empty greeting, and is the
         // chat on screen from now on (its id marks it in the drawer). The draft stays and can be edited: what is typed
-        // and staged from here on is the chat's when it opens
-        mutableState.write { TypedChatState(draft = before.draft, draftSource = before.draftSource, loadingChat = true, openId = id) }
+        // and staged from here on is the chat's when it opens. BL-63: what was staged goes with it
+        val staged = before.staged.map { it.forAnotherChat() }
+        mutableState.write { TypedChatState(draft = before.draft, draftSource = before.draftSource, staged = staged, loadingChat = true, openId = id) }
+        comeOff(before.staged)
+        startAgain(staged)
         tell(ChatOpening.Started(PaintTiming.Kind.OPEN))
         // BL-11: the message that waited for the connection is not put back as it was: its send was given up with the
         // open, so the outbox brings it back, and sends it again under its id, with the chat's waiting ones behind it
@@ -2485,11 +2519,11 @@ internal open class TypedChatController(
                 live.copy(loadingChat = false, openFailed = true, openId = null)
             } else {
                 // the chat before comes back as it was, with what was typed and staged meanwhile (what was sent is back in
-                // the composer, and the chat's own waiting alone stays): the port never moved
+                // the composer, and the chat's own waiting alone stays): the port never moved. BL-63: what was staged
+                // before went with the draft, and is the composer's still, once
                 live.copy(
                     turns = (if (unsent) before.turns.dropLast(1) else before.turns) + live.turns,
                     runningTurnId = before.runningTurnId ?: live.runningTurnId,
-                    staged = before.staged + live.staged,
                     waiting = before.waiting + live.waiting,
                     loadingChat = false,
                     openFailed = true,
@@ -2503,26 +2537,32 @@ internal open class TypedChatController(
     /**
      * Bots (F38.01–F38.05): the bot on screen changed. The chat on screen is left as it is on the server — a reply
      * still running keeps running in its own bot — and [id], that bot's chat, opens in its place with [draft] in the
-     * composer; null opens a new chat. A chat that cannot be opened leaves that bot's new chat, with the line that says
-     * so, never the other bot's.
+     * composer and [staged], what was staged in that bot's composer when it was left (BL-63, made fit for the chat it
+     * opens, [forAnotherChat]); null opens a new chat. A chat that cannot be opened leaves that bot's new chat, with the
+     * line that says so, never the other bot's.
      */
-    fun switchBot(id: String?, draft: String) {
+    fun switchBot(id: String?, draft: String, staged: List<StagedAttachment> = emptyList()) {
         generation++
         shown.write { it + 1 }
         active?.cancel()
         opening?.cancel()
+        val before = mutableState.value
+        comeOff(before.staged)
+        val travelled = staged.map { it.forAnotherChat() }
         if (id == null) {
             // BL-11: what waits in the chat left, and what has not left the phone, stays the outbox's under its key, and
             // comes back in that bot's next new chat
             opens++
-            leaveForNewChat()
-            mutableState.write { TypedChatState(draft = draft) }
+            val left = leaveForNewChat()
+            mutableState.write { TypedChatState(draft = draft, staged = travelled) }
+            startAgain(travelled, left)
             tell(ChatOpening.Started(PaintTiming.Kind.BOT))
             tell(ChatOpening.Answered(0))
             return
         }
         val mine = ++opens
-        mutableState.write { TypedChatState(draft = draft, loadingChat = true, openId = id) }
+        mutableState.write { TypedChatState(draft = draft, staged = travelled, loadingChat = true, openId = id) }
+        startAgain(travelled)
         tell(ChatOpening.Started(PaintTiming.Kind.BOT))
         open(
             mine,
@@ -2790,56 +2830,126 @@ internal open class TypedChatController(
         }
         val id = ++attachmentSeq
         val tile = KargaAttachment(name, size, kind, KargaAttachState.Uploading(null))
-        mutableState.write { it.copy(staged = it.staged + StagedAttachment(id, tile, ref = null)) }
-        scope.launch {
-            // the tiles show the photo itself where the phone can open one (F19.03–F19.05); a file keeps its glyph.
-            // Made before the upload so the ring runs over the picture, and off the main thread.
-            val preview = if (kind != KargaAttachKind.Image) {
-                null
-            } else {
-                runCatching { withContext(previewDispatcher) { picturePreview(bytes) } }.getOrNull()
+        // BL-63: its bytes are the tile's from here, a picture's as [StagedAttachment.held] and a file's as [StagedAttachment.fileBytes]:
+        // a tile that goes to another chat before its upload answers starts again there, from them ([forAnotherChat])
+        val kept = HeldAttachment(mime, bytes)
+        mutableState.write {
+            it.copy(staged = it.staged + StagedAttachment(id, tile, ref = null, held = kept.takeIf { kind == KargaAttachKind.Image }, fileBytes = kept.takeIf { kind == KargaAttachKind.File }))
+        }
+        scope.launch { upload(id, name, kind, kept, ATTACH_FAILED_REASON) }
+    }
+
+    /**
+     * The upload of the tile [id] (F19), from the bytes [kept]: the tiles show the photo itself where the phone can open
+     * one (F19.03–F19.05); a file keeps its glyph. Made before the upload so the ring runs over the picture, and off the
+     * main thread. Then Uploading until the server takes it, then Ready, or Failed with [refused]. Only a ready attachment
+     * is sent with the message. BL-63: a tile that left for another chat meanwhile ([forAnotherChat]) is left to the
+     * upload started there: this one's answer lands on nothing, and on the older wire its picture comes off the session
+     * it went up on.
+     */
+    private suspend fun upload(id: Int, name: String, kind: KargaAttachKind, kept: HeldAttachment, refused: String) {
+        val bytes = kept.bytes()
+        val preview = if (kind != KargaAttachKind.Image || bytes == null) {
+            null
+        } else {
+            runCatching { withContext(previewDispatcher) { picturePreview(bytes) } }.getOrNull()
+        }
+        mutableState.write {
+            it.withStaged(id) { item ->
+                item.copy(attachment = item.attachment.copy(preview = preview))
             }
+        }
+        // karga-dev #21: while a reply runs, or a message waits, the picture stays on the phone: the server hands what it
+        // holds to whichever turn starts next. It goes up right before its own message.
+        if (mutableState.value.let { it.busy || it.waiting.isNotEmpty() }) {
             mutableState.write {
                 it.withStaged(id) { item ->
-                    item.copy(attachment = item.attachment.copy(preview = preview))
+                    item.copy(attachment = item.attachment.copy(state = KargaAttachState.Ready), held = kept)
                 }
             }
-            // karga-dev #21: while a reply runs, or a message waits, the picture stays on the phone: the server hands what it
-            // holds to whichever turn starts next. It goes up right before its own message.
-            if (mutableState.value.let { it.busy || it.waiting.isNotEmpty() }) {
-                mutableState.write {
-                    it.withStaged(id) { item ->
-                        item.copy(attachment = item.attachment.copy(state = KargaAttachState.Ready), held = HeldAttachment(mime, bytes))
+            return
+        }
+        if (bytes == null) {
+            // BL-63: a tile whose kept bytes are gone is one nothing can put up
+            mutableState.write { it.withStaged(id) { item -> item.copy(attachment = item.attachment.copy(state = KargaAttachState.Failed(refused)), held = null, fileBytes = null) } }
+            return
+        }
+        val attached = try {
+            port.attach(name, kept.mime, bytes)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            AttachOutcome.Refused
+        }
+        if (mutableState.value.staged.none { it.id == id }) {
+            // BL-63: the tile is gone from the composer, gone to another chat or removed: its answer lands on nothing, and
+            // on the older wire the picture comes off the session it went up on, for the next prompt there
+            val path = (attached as? AttachOutcome.Up)?.path
+            if (path != null && port.repeatsUnderId() == false) detachQuietly(path)
+            return
+        }
+        mutableState.write {
+            it.withStaged(id) { item ->
+                when (attached) {
+                    is AttachOutcome.Up -> {
+                        // BL-12: on the wire of ids the bytes stay with the picture the server holds, until Hermes has its message
+                        val keeps = kind == KargaAttachKind.Image && attached.path != null && port.repeatsUnderId() != false
+                        item.copy(
+                            attachment = item.attachment.copy(state = KargaAttachState.Ready), ref = attached.ref, path = attached.path, mime = attached.mime,
+                            held = if (keeps) kept else null,
+                        )
                     }
+                    // BL-12: no socket is up, or the upload was lost with the connection: the picture stays on the phone, Ready
+                    // with its bytes, and goes up right before its message ([TypedChatPort.send]). A file has no bytes kept
+                    // for it: its tile is the failed one, as before, and no message goes without it
+                    AttachOutcome.Lost -> if (kind == KargaAttachKind.Image) item.copy(attachment = item.attachment.copy(state = KargaAttachState.Ready), held = kept)
+                    else item.copy(attachment = item.attachment.copy(state = KargaAttachState.Failed(refused)), fileBytes = null)
+                    AttachOutcome.Refused -> item.copy(attachment = item.attachment.copy(state = KargaAttachState.Failed(refused)), held = null, fileBytes = null)
                 }
-                return@launch
             }
-            val attached = try {
-                port.attach(name, mime, bytes)
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (failure: Exception) {
-                AttachOutcome.Refused
+        }
+    }
+
+    /**
+     * BL-63: [this], staged in the chat before, as it goes with the draft to another chat: nothing staged is gone
+     * without a word. A picture with its bytes goes up again inside its message there: Ready, its place on the server
+     * dropped, since the server keeps a picture for the message that names it and another chat may be another bot's, whose
+     * folder is another one. A file's reference was made in the chat before's folder: a file with its bytes goes up again
+     * in the other chat once it is open and online ([startAgain]), Uploading meanwhile, as when it was added; so does a
+     * picture still going up, under an id of its own, so that the answer of the upload it had lands on nothing. Without
+     * bytes a picture or a file is Failed, to attach again or remove; on the wire of ids the server keeps a picture for
+     * the message that names it, so its place stays. A tile that failed stays as it is.
+     */
+    private fun StagedAttachment.forAnotherChat(): StagedAttachment {
+        val state = attachment.state
+        if (state is KargaAttachState.Failed) return this
+        val again = KargaAttachState.Failed(com.karga.android.ui.karga.chat.KargaChatCopy.ATTACH_AGAIN_OR_REMOVE)
+        return when (attachment.kind) {
+            KargaAttachKind.Image -> when {
+                held == null -> copy(path = path.takeIf { port.repeatsUnderId() != false }, attachment = attachment.copy(state = again))
+                state == KargaAttachState.Ready -> copy(path = null, mime = null)
+                else -> copy(id = ++attachmentSeq, path = null, mime = null, attachment = attachment.copy(state = KargaAttachState.Uploading(null)))
             }
-            mutableState.write {
-                it.withStaged(id) { item ->
-                    when (attached) {
-                        is AttachOutcome.Up -> {
-                            // BL-12: on the wire of ids the bytes stay with the picture the server holds, until Hermes has its message
-                            val keeps = kind == KargaAttachKind.Image && attached.path != null && port.repeatsUnderId() != false
-                            item.copy(
-                                attachment = item.attachment.copy(state = KargaAttachState.Ready), ref = attached.ref, path = attached.path, mime = attached.mime,
-                                held = if (keeps) HeldAttachment(mime, bytes) else null,
-                            )
-                        }
-                        // BL-12: no socket is up, or the upload was lost with the connection: the picture stays on the phone, Ready
-                        // with its bytes, and goes up right before its message ([TypedChatPort.send]). A file has no bytes kept
-                        // for it: its tile is the failed one, as before, and no message goes without it
-                        AttachOutcome.Lost -> if (kind == KargaAttachKind.Image) item.copy(attachment = item.attachment.copy(state = KargaAttachState.Ready), held = HeldAttachment(mime, bytes))
-                        else item.copy(attachment = item.attachment.copy(state = KargaAttachState.Failed(ATTACH_FAILED_REASON)))
-                        AttachOutcome.Refused -> item.copy(attachment = item.attachment.copy(state = KargaAttachState.Failed(ATTACH_FAILED_REASON)))
-                    }
-                }
+            KargaAttachKind.File -> fileBytes?.let { copy(id = ++attachmentSeq, ref = null, attachment = attachment.copy(state = KargaAttachState.Uploading(null))) }
+                ?: copy(ref = null, attachment = attachment.copy(state = again))
+        }
+    }
+
+    /**
+     * BL-63: the tiles [forAnotherChat] left going up go up again in the chat they travelled to, once that chat is open
+     * and online, from their bytes as when they were added ([upload]); a chat left for a new one is forgotten first
+     * ([after]). One removed meanwhile goes up for nobody.
+     */
+    private fun startAgain(staged: List<StagedAttachment>, after: Job? = null) {
+        staged.filter { it.attachment.state is KargaAttachState.Uploading }.forEach { tile ->
+            val kept = tile.held ?: tile.fileBytes ?: return@forEach
+            scope.launch {
+                after?.join()
+                port.connection().first { it == ConnectionNote.Online }
+                // a file goes up while nothing runs or waits there: behind a reply its reference could not be made yet
+                mutableState.first { !it.loadingChat && (tile.attachment.kind == KargaAttachKind.Image || (!it.busy && it.waiting.isEmpty())) }
+                if (mutableState.value.staged.none { it.id == tile.id }) return@launch
+                upload(tile.id, tile.attachment.name, tile.attachment.kind, kept, com.karga.android.ui.karga.chat.KargaChatCopy.ATTACH_AGAIN_OR_REMOVE)
             }
         }
     }

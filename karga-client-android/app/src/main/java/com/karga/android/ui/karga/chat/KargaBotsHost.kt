@@ -25,6 +25,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import com.karga.android.R
 import com.karga.android.theme.KargaTokenColors
+import com.karga.android.ui.chat.StagedAttachment
 import com.karga.android.ui.chat.TypedChatController
 import com.karga.android.ui.karga.kit.KargaNoticeSheet
 import com.karga.android.ui.karga.kit.KargaPage
@@ -40,25 +41,32 @@ internal class KargaBotSwitcher(
     private val bots: KargaBotsPort,
     private val chat: TypedChatController,
 ) {
-    /** The draft each bot's chat had when the user left it. */
-    private val drafts = HashMap<String, String>()
+    /** Each bot's composer as the user left it: its text, and what was staged in it (BL-63). */
+    private val drafts = HashMap<String, Draft>()
+
+    /** A bot's composer as it was left: the same tiles as were on screen, moved, not copied. */
+    private data class Draft(val text: String, val staged: List<StagedAttachment>)
 
     /**
      * Switches to [name]. The chat it opens is the controller's to say (BL-10, `TypedChatState.openId`): the bot on
-     * screen marks it from the moment the controller takes the switch.
+     * screen marks it from the moment the controller takes the switch. What was staged in the bot it leaves is kept
+     * with its draft, and what was kept for [name] goes back to its composer with its text (BL-63).
      */
     fun switchTo(name: String) {
         val active = bots.ui.value?.active ?: return
         if (name == active) return
-        drafts[active] = chat.state.value.draft
-        val target = bots.switchTo(name, chat.state.value.openId)
-        chat.switchBot(target, drafts.remove(name).orEmpty())
+        val state = chat.state.value
+        drafts[active] = Draft(state.draft, state.staged)
+        val target = bots.switchTo(name, state.openId)
+        val back = drafts.remove(name)
+        chat.switchBot(target, back?.text.orEmpty(), back?.staged.orEmpty())
     }
 
     /** The bot on screen left the server (F41.02): the chat returns to [name], which the controller is on already. */
     fun returnTo(name: String) {
         val target = bots.switchTo(name, null)
-        chat.switchBot(target, drafts.remove(name).orEmpty())
+        val back = drafts.remove(name)
+        chat.switchBot(target, back?.text.orEmpty(), back?.staged.orEmpty())
     }
 }
 

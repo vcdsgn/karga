@@ -19,6 +19,7 @@ import com.karga.android.audio.VoiceCapture
 import com.karga.android.debug.FrameHostActivity
 import com.karga.android.net.SttSettings
 import com.karga.android.notify.NoticeOpen
+import com.karga.android.net.SentPicture
 import com.karga.android.stt.SttController
 import com.karga.android.stt.StubEngine
 import com.karga.android.ui.attach.ShareFiles
@@ -31,6 +32,7 @@ import com.karga.android.ui.chat.ChatOpen
 import com.karga.android.ui.chat.ChatListRead
 import com.karga.android.ui.chat.ChatSummary
 import com.karga.android.ui.chat.ConnectionNote
+import com.karga.android.ui.chat.StagedAttachment
 import com.karga.android.ui.chat.TypedChatPort
 import com.karga.android.ui.chat.TypedChatTurn
 import com.karga.android.ui.chat.TypedChatUpdate
@@ -50,6 +52,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -89,7 +92,7 @@ class KargaShareRouteTest {
     }
 
     /** The server as the chat sees it: the connection is the test's to change, a reply runs while [running] is set. */
-    private class Port : TypedChatPort {
+    private open class Port : TypedChatPort {
         val link = MutableStateFlow(ConnectionNote.Online)
         override fun connection(): Flow<ConnectionNote> = link
 
@@ -102,7 +105,9 @@ class KargaShareRouteTest {
             return if (running) flow { emit(TypedChatUpdate.Reply("working")); awaitCancellation() } else flow { emit(TypedChatUpdate.Complete) }
         }
 
-        override suspend fun attach(name: String, mime: String, bytes: ByteArray): AttachOutcome {
+        open override fun send(text: String, pictures: List<SentPicture>, id: String, staged: List<StagedAttachment>): Flow<TypedChatUpdate> = send(text)
+
+        open override suspend fun attach(name: String, mime: String, bytes: ByteArray): AttachOutcome {
             attached += name
             return AttachOutcome.Up("@file:$name")
         }
@@ -535,6 +540,47 @@ class KargaShareRouteTest {
         assertEquals(listOf("stored-9"), port.opened)
         assertEquals("page.jpg", state().staged.single().attachment.name)
         assertEquals("see this", state().draft)
+    }
+
+    /** BL-63: what is shared stands in the composer of the chat on screen, and goes with its text to the chat tapped in the drawer. */
+    @Test
+    fun `a picture shared, then a chat tapped in the drawer, is sent there with its text`() {
+        val handed = mutableListOf<List<StagedAttachment>>()
+        port = object : Port() {
+            override suspend fun attach(name: String, mime: String, bytes: ByteArray): AttachOutcome =
+                if (mime.startsWith("image/")) AttachOutcome.Up(null, "/home/user/cache/images/$name", mime) else AttachOutcome.Up("@file:$name")
+            override fun send(text: String, pictures: List<SentPicture>, id: String, staged: List<StagedAttachment>): Flow<TypedChatUpdate> {
+                handed += staged
+                return super.send(text, pictures, id, staged)
+            }
+        }
+        show(port)
+        val uri = files.add("page.jpg", byteArrayOf(1, 2), name = "page.jpg")
+        share(intent(uri, text = "see this"))
+        ready()
+        assertEquals("the picture is up, where the server keeps it for its message", "/home/user/cache/images/page.jpg", state().staged.single().path)
+
+        compose.onNodeWithContentDescription("Menu").performClick()
+        compose.onNodeWithText("A chat").performClick()
+        compose.waitUntil(5_000) { compose.onAllNodesWithText("New chat").fetchSemanticsNodes().isEmpty() }
+        compose.waitUntil(10_000) { !state().loadingChat }
+        assertEquals(listOf("stored-9"), port.opened)
+        compose.runOnIdle {
+            assertEquals("the chat is on screen", listOf("Hi"), state().turns.map { it.prompt })
+            assertEquals("with the draft", "see this", state().draft)
+            val tile = state().staged.single()
+            assertEquals("and the picture, Ready with its bytes for its message's send there", "page.jpg", tile.attachment.name)
+            assertEquals(KargaAttachState.Ready, tile.attachment.state)
+            assertNotNull(tile.held)
+            assertNull("its place was the chat before's", tile.path)
+        }
+
+        compose.runOnIdle { live.chat.send() }
+        compose.waitForIdle()
+        assertEquals("the message is sent there", listOf("see this"), port.sent)
+        assertEquals("and has the picture", listOf("page.jpg"), handed.single().map { it.attachment.name })
+        assertNotNull("with its bytes, for the port to put up right before it", handed.single().single().held)
+        assertEquals(emptyList<StagedAttachment>(), state().staged)
     }
 
     @Test

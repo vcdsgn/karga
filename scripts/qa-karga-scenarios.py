@@ -438,6 +438,26 @@ def search_an_old_chat(phone, rig):
     phone.shot("opened")
 
 
+@scenario("BL-63")
+def picture_to_another_chat(phone, rig):
+    """A picture is staged, another chat is opened from the drawer, and the message sent there has it; the first chat's next one has none."""
+    put_picture(phone, rig, "karga-red.png", (220, 30, 30))
+    new_chat(phone)
+    ask(phone, "say OTHER-42", "OTHER-42")
+    new_chat(phone)
+    ask(phone, "say FIRST-42", "FIRST-42")
+    device.add_picture(phone, "karga-red.png")
+    drawer_row(phone, "say OTHER-42")
+    device.settled(phone, r"^OTHER-42\s*$", 30)
+    phone.wait("karga-red.png", 10)
+    phone.shot("travelled")
+    device.send(phone, "picture")
+    device.settled(phone, r"^1 picture: [0-9a-f]{8}\s*$", 60)
+    drawer_row(phone, "say FIRST-42")
+    device.settled(phone, r"^FIRST-42\s*$", 30)
+    ask(phone, "picture", "No pictures.", 60)
+
+
 def drive_the_release():
     """The scripts drive the app's real name from here on. An emulator's own answer is asked for first: on a phone that
     name is somebody's chat."""
