@@ -156,7 +156,7 @@ Written 2026-12-22 from a read of the whole repository at `a2ff4516`, the open i
 | --- | --- | --- |
 | Chat core | `A/ui/karga/chat/GatewayChatPort.kt`, `A/ui/chat/TypedChat.kt` | BL-54, BL-57, BL-56, BL-40, BL-31, BL-32 |
 | Notices | `A/notify/`, `A/ClientRuntime.kt`, `A/MainActivity.kt` | BL-62, BL-68, BL-35, BL-33 |
-| Screens | `A/ui/chat/KargaChatScreen.kt`, `KargaChatStage.kt`, `KargaChatsHost.kt` | BL-65, BL-64, then BL-36, BL-37, BL-46 |
+| Screens | `A/ui/chat/KargaChatScreen.kt`, `KargaChatStage.kt`, `KargaChatsHost.kt` | BL-64, BL-69, then BL-36, BL-37, BL-46 |
 | Mac | `karga-client-macos/` | BL-50, BL-51, BL-52 |
 | Any | tools, CI, single files | BL-17, BL-30, BL-34, BL-38, BL-39, BL-42 to BL-45, BL-47, BL-53, BL-55 |
 
@@ -217,12 +217,14 @@ Lane: screens · Size S · Priority 2 · New · *Read*
 
 **Done.** No sentence on a device names a server the phone is not paired with.
 
-#### BL-65 Compress compresses
-Lane: screens · Size S · Priority 1 · Built; a real summary is not proven
+#### BL-69 Compress can be reached before the context is nearly full
+Lane: screens · Size S · Priority 3 · New · *Proven* on a device · Needs a decision and a frame
 
-The context counters come from `session.stats` on the session authority's wire, so the banner shows at 85 % and leads to the sheet, and Compress is that wire's own fenced write (DESIGN.md, Context and compression). Played on an emulator against the fake Hermes (the scenario `compress`).
+**Why.** The only way to the Context sheet, and so to Compress, is the banner at 85 %. Hermes 1.1.0 compresses by itself at 50 % unless its configuration says otherwise, so on a usual server the banner, the sheet and the button are never seen.
 
-**Left.** A long test chat on a real Hermes: the banner, Compress, and lower counters after it.
+**Change.** A place where the sheet can always be opened. Which one is to be decided.
+
+**Done.** On a device: a chat at 12 % shows its context and can be compressed.
 
 ### Stage 3: fast on a long chat and a slow link
 
