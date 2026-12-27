@@ -148,6 +148,34 @@ class BackgroundHoldTest {
     }
 
     @Test
+    fun `an approval answered in the app is over with its turn, with no withdrawal from Hermes`() = runTest {
+        val h = Harness(this)
+        h.hold.onGatewayEvent(GatewayEvents.MESSAGE_START, "chat-a")
+        // BL-67: a resume and a replay that list the request say it again
+        repeat(3) { h.hold.onPrompt(approval("srq-1", "chat-a")) }
+        h.hold.onPrompt(approval("srq-2", "chat-b"))
+        h.hold.onGatewayEvent(GatewayEvents.MESSAGE_COMPLETE, "chat-a")
+        h.foreground = false
+        h.hold.onBackgrounded()
+        assertEquals("the other chat's request is open still", HoldReason.TURN, h.hold.heldBecause())
+        h.hold.onPrompt(AgentPrompt.Cancelled("srq-2", "chat-b", "approval", "resolved"))
+        h.elapse(PushWakeMachine.IDLE_GRACE_MS)
+        assertEquals("asleep after the warm minutes, not at the ceiling", 1, h.service.stops)
+        assertEquals(1, h.parks)
+    }
+
+    @Test
+    fun `a request said three times and withdrawn once holds nothing`() = runTest {
+        val h = Harness(this)
+        repeat(3) { h.hold.onPrompt(approval("srq-1", "chat-a")) }
+        h.hold.onPrompt(AgentPrompt.Cancelled("srq-1", "chat-a", "approval", "resolved"))
+        h.foreground = false
+        h.hold.onBackgrounded()
+        h.elapse(PushWakeMachine.IDLE_GRACE_MS)
+        assertEquals(1, h.service.stops)
+    }
+
+    @Test
     fun `an error event ends the turn like a completion does - grace, warm minutes, one release`() = runTest {
         val h = Harness(this)
         h.machine.onTurnStart("chat")

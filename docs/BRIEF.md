@@ -164,17 +164,6 @@ Written 2026-12-22 from a read of the whole repository at `a2ff4516`, the open i
 
 ### Stage 1: nothing is lost, and every answer arrives
 
-#### BL-67 The app goes to sleep after an approval
-Lane: notices · Size S · Priority 1 · New · Seen on a device, the cause *read*, not yet reproduced
-
-**Why.** After an approval on a phone the silent service and the process stayed well past the three minutes of K53: in one run the service outlived the turn by many minutes, in another the process still ran after seven. Runs with no approval ended 189 to 226 s after the app was left. What the code offers as the cause: `PushWakeMachine` counts open requests with a number, `BackgroundHold.onPrompt` adds one for every request said on `prompts`, and `GatewayClient.rememberOpenRequests` says a request again at every resume and replay that lists it. A withdrawal takes off one. A request said twice then never comes back to zero, and only the 15 minutes of the ceiling end the hold. Reproduce it with a failing test first.
-
-**Change.** The machine holds the ids of open requests, not a number: said twice is once, and a withdrawal, an answer Hermes took and a resume that no longer lists it each take it out.
-
-**Tests.** One request said three times and withdrawn; one answered elsewhere while the phone was away; two open, one answered.
-
-**Done.** On a device: an approval answered in the app, the app left, its service gone within four minutes.
-
 #### BL-68 A wake tells what is new, once
 Lane: notices · Size S · Priority 2 · New · All *proven* on a device but the last, seen once
 

@@ -136,10 +136,10 @@ class BackgroundHold(
     fun onPrompt(prompt: AgentPrompt) {
         when (prompt) {
             is AgentPrompt.Active -> {
-                machine.onPromptOpened()
+                machine.onPromptOpened(prompt.srqId, prompt.sessionId)
                 machine.onNotified()
             }
-            is AgentPrompt.Cancelled -> machine.onPromptClosed()
+            is AgentPrompt.Cancelled -> machine.onPromptClosed(prompt.srqId)
         }
         onHoldStateChanged()
     }

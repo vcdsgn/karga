@@ -127,7 +127,8 @@ class PushWakeMachine(
 
     private var _foreground: Boolean = true
     private val liveTurns = linkedSetOf<String>()
-    private var openPrompts = 0
+    /** BL-67: the open requests by id, with the chat each was asked in: one said again (a resume, a replay) is one still. */
+    private val openPrompts = HashMap<String, String?>()
     private var lastTerminalAt: Long? = null
     /** KARGA-WARM (K53): when the app last left the foreground; the idle grace counts from here. */
     private var idleSinceAt: Long? = null
@@ -170,7 +171,7 @@ class PushWakeMachine(
             // N14 edge rule: a submit racing onStop (message sent, turn not yet
             // started on the wire) gets the same 90 s grace as a terminal event —
             // the in-flight reply keeps the socket instead of dying in the park.
-            if (liveTurns.isEmpty() && openPrompts == 0 && lastTerminalAt == null) {
+            if (liveTurns.isEmpty() && openPrompts.isEmpty() && lastTerminalAt == null) {
                 lastTerminalAt = now()
             }
             // KARGA-WARM (K53): the socket stays for the idle grace after every backgrounding, so a return
@@ -185,20 +186,24 @@ class PushWakeMachine(
         if (sessionId != null) liveTurns += sessionId
     }
 
+    /** The turn's requests end with it: one answered in the app is withdrawn by nobody (BL-67). */
     fun onTurnTerminal(sessionId: String?) {
-        if (sessionId != null) liveTurns -= sessionId
+        if (sessionId != null) {
+            liveTurns -= sessionId
+            openPrompts.values.removeAll { it == sessionId }
+        }
         lastTerminalAt = now()
     }
 
-    fun onPromptOpened() {
-        openPrompts += 1
+    fun onPromptOpened(id: String, sessionId: String?) {
+        openPrompts[id] = sessionId
     }
 
-    fun onPromptClosed() {
-        if (openPrompts > 0) openPrompts -= 1
+    fun onPromptClosed(id: String) {
+        openPrompts.remove(id)
         // all prompts answered: the turn's message.start may still be in flight —
         // the grace bridges it exactly like a terminal event would
-        if (openPrompts == 0) lastTerminalAt = now()
+        if (openPrompts.isEmpty()) lastTerminalAt = now()
     }
 
     /** A notif-worthy event arrived (message.complete / a prompt): §5b's window is served. */
@@ -218,7 +223,7 @@ class PushWakeMachine(
      */
     fun onClientParked() {
         liveTurns.clear()
-        openPrompts = 0
+        openPrompts.clear()
         lastTerminalAt = null
         idleSinceAt = null
         holdAnchorAt = null
@@ -235,7 +240,7 @@ class PushWakeMachine(
         val t = now()
         val anchor = holdAnchorAt
         if (anchor != null && t >= anchor + ceilingMs) return HoldDecision.Release // §7 ceiling, even mid-turn
-        if (liveTurns.isNotEmpty() || openPrompts > 0) return hold(HoldReason.TURN)
+        if (liveTurns.isNotEmpty() || openPrompts.isNotEmpty()) return hold(HoldReason.TURN)
         lastTerminalAt?.let { if (t < it + graceMs) return hold(HoldReason.GRACE) }
         idleSinceAt?.let { if (t < it + idleGraceMs) return hold(HoldReason.IDLE) }
         if (wakeFetchUntil != null && !wakeNotified && !genericPosted) {

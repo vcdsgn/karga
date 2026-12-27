@@ -70,6 +70,17 @@ def awaited(phone, title, seconds):
     raise Failed(f"no {title!r} within {seconds} s; there was {sorted(others)}")
 
 
+def gone(phone, seconds):
+    """The app was just left: it holds nothing any more within [seconds], and its process ends."""
+    left = time.time()
+    while phone.pid():
+        if time.time() - left > seconds:
+            raise Failed(f"the app still runs {seconds} s after it was left")
+        time.sleep(12)
+        phone.shell(f"am kill {device.PACKAGE}")  # takes an app that holds nothing in the foreground, and no other
+    say(f"the app ended {time.time() - left:.0f} s after it was left")
+
+
 def asleep(phone):
     """The app runs nowhere, its shade is empty and the screen is off."""
     unlock(phone)
@@ -78,16 +89,10 @@ def asleep(phone):
     phone.wait(re.compile("^(Menu|Search chats)$"), 60)
     time.sleep(3)
     phone.home()
-    left = time.time()
-    while phone.pid():
-        if time.time() - left > 1000:
-            raise Failed("the app still runs a quarter of an hour after it was left")
-        time.sleep(12)
-        phone.shell(f"am kill {device.PACKAGE}")  # takes an app that holds nothing in the foreground, and no other
+    gone(phone, 1000)
     if seen := phone.notices():
         raise Failed(f"the shade is not empty before the test: {[notice['title'] for notice in seen]}")
     phone.shell("input keyevent SLEEP")
-    say(f"the app ended {time.time() - left:.0f} s after it was left")
 
 
 def second(args, prompt, until):
@@ -104,7 +109,7 @@ def second(args, prompt, until):
 
 
 def approval(phone, args):
-    """An approval asked while the app does not run wakes it; the notice's tap opens the card, and Run runs the command (BL-05)."""
+    """An approval asked while the app does not run wakes it; the notice's tap opens the card, Run runs the command (BL-05), and the app sleeps again within minutes (BL-67)."""
     asleep(phone)
     second(args, device.APPROVAL, "^Run$")
     awaited(phone, "Approval needed", 200)
@@ -113,6 +118,10 @@ def approval(phone, args):
     time.sleep(4)  # the chat is still being joined as its card appears
     phone.tap("Run")
     phone.wait(re.compile("^CHECK-42"), 120)
+    device.settled(phone, "^CHECK-42", 120)
+    # BL-67: the approval is over, so the app sleeps after its warm minutes, not at the quarter of an hour's ceiling
+    phone.home()
+    gone(phone, 240)
 
 
 def muted(phone, args):

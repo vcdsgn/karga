@@ -183,10 +183,10 @@ class PushWakeMachineTest {
         val m = machine()
         m.onBackgrounded()
         now = PushWakeMachine.IDLE_GRACE_MS // past both graces
-        m.onPromptOpened()
+        m.onPromptOpened("srq-1", "s1")
         assertEquals(HoldReason.TURN, reason(m))
         now += 1_000
-        m.onPromptClosed()
+        m.onPromptClosed("srq-1")
         assertEquals(HoldReason.GRACE, reason(m))
         now += PushWakeMachine.GRACE_MS
         assertEquals(HoldDecision.Release, m.evaluate())
