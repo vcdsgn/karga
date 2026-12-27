@@ -3,6 +3,41 @@
 What changed in each release of the Android app and the server, newest first. The version is the app's
 `versionName`, with its Play `versionCode`. Decisions are numbered as in [docs/BRIEF.md](docs/BRIEF.md).
 
+## 0.1.17 (versionCode 19), 2026-12-27
+
+### Security
+
+- **A secret you show while you type it is hidden again when you leave the app.**
+
+### Added
+
+- **Share into Karga.** Photos, files, text and links from other apps stand in the message you are writing. Nothing is
+  sent until you send it; a file goes up to your server as it is added.
+- **Tool rows open.** A tap shows what the tool was given and what came back, also in a chat opened again.
+- **Branch from here** starts a new chat from any finished reply.
+- **Search finds every chat by its title**, however old it is.
+- **A chat that is nearly full says so**, and can be compressed. Hermes often does that by itself before.
+
+### Fixed
+
+- **Copy, Select text and Retry work, and act on the reply they stand under.** Retry always took the newest message.
+- **Delete deletes a chat.** On Hermes 0.23.4 and later it did nothing, without a word.
+- **Another chat opens while a reply runs.** The reply goes on in its own chat.
+- **The chat list stays when the connection is bad**, and says that it may be out of date.
+- **Pictures and files you added go along when you open another chat.** They were dropped, and only the text stayed.
+- **The microphone can be refused, and allowed later.** The question no longer covers the chat until a restart.
+- **A new chat's first reply is not doubled when the connection drops.**
+- **The notification of a scheduled job opens its result**, where the chat could be blank.
+- **The app goes to sleep a few minutes after an approval.** It could stay awake for a quarter of an hour.
+
+### Server
+
+- An approval for several scheduled jobs at once can be allowed. The card lists the jobs, and Run allows all of them.
+
+This version was tried with Hermes 1.1.0. Known there: now and then a question that waits may not show after the app was
+closed and opened again, and a very long reply that ended while the app was away can read as interrupted (karga #32).
+Install the update on the phone; the server change arrives with `karga update`, which follows release tags (K61).
+
 ## 0.1.16 (versionCode 18), 2026-12-24
 
 ### Fixed
