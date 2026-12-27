@@ -157,7 +157,7 @@ Written 2026-12-22 from a read of the whole repository at `a2ff4516`, the open i
 | Server push | `C/observer.rs` | BL-05 |
 | Chat core | `A/ui/karga/chat/GatewayChatPort.kt`, `A/ui/chat/TypedChat.kt` | BL-61, BL-54, BL-57, BL-56, BL-40, BL-31, BL-32 |
 | Notices | `A/notify/`, `A/ClientRuntime.kt`, `A/MainActivity.kt` | BL-14, BL-15, BL-62, BL-35, BL-33 |
-| Screens | `A/ui/chat/KargaChatScreen.kt`, `KargaChatStage.kt`, `KargaChatsHost.kt` | BL-65, BL-64, BL-66, then BL-36, BL-37, BL-46 |
+| Screens | `A/ui/chat/KargaChatScreen.kt`, `KargaChatStage.kt`, `KargaChatsHost.kt` | BL-65, BL-64, then BL-36, BL-37, BL-46 |
 | Mac | `karga-client-macos/` | BL-50, BL-51, BL-52 |
 | Any | tools, CI, single files | BL-17, BL-30, BL-34, BL-38, BL-39, BL-42 to BL-45, BL-47, BL-53, BL-55, BL-60 |
 
@@ -266,15 +266,6 @@ The context counters come from `session.stats` on the session authority's wire, 
 
 ### Stage 3: fast on a long chat and a slow link
 
-#### BL-66 A stored chat comes up as fast as before its tools were drawn
-Lane: screens · Size M · Priority 2 · Built; the phone's numbers are open
-
-Since each tool call of a stored chat is a row (F10.03), a chat of 5,000 rows opened in 1,891 and 2,110 ms on a phone (1,358 to 1,373 in BL-30's tables) and its transcript came 0.7 s later on a cold start. Reading a transcript makes no detail any more; the tap that opens a row does. On an emulator, the chat of 5,000 rows, two tables each but for the middle one: 3,692 and 3,295 ms before the rows, 4,281 ms with them, 3,781 and 3,690 ms now. The emulator's tables are noisy (one gave 2,295 ms for 500 rows).
-
-**Left.** `scripts/bench-karga-device.py` on the phone of BL-30, this build and the one before the tool rows on the same day.
-
-**Done.** The numbers for 5,000 rows are within BL-30's.
-
 #### BL-30 Speed is measured before it is changed
 Lane: any, first of this stage · Size S · Priority 1 · Needs V10
 
@@ -290,7 +281,7 @@ Lane: any, first of this stage · Size S · Priority 1 · Needs V10
 
 Slow frames: 93–95 % while a reply streams (a tenth of them over 61–65 ms), 3–5 % while the drawer scrolls. What stands out: a return after the connection was parked reads the whole chat again (BL-31, BL-32), and hardly a frame is on time while a reply streams (BL-36, BL-37).
 
-**Left.** The budgets, set from these numbers (V10); later items quote before and after against them. The return needs `--returns 3` before a change to it is judged: one alone varies by a third.
+**Left.** The budgets, set from these numbers (V10); later items quote before and after against them. The return needs `--returns 3` before a change to it is judged: one alone varies by a third. Compare two builds on one day over one link, never with this table alone: opening a chat downloads it, and the composer's time does not show a slow link. Compared so, over one slow link, a chat of 5,000 rows opened in 5,385 ms on the build of this table and in 5,094 ms on the newest.
 
 **Done.** The budgets stand here.
 
