@@ -472,6 +472,7 @@ internal fun KargaChatScreen(
                                     onBranch = { onMessageAction(KargaMessageAction.BranchFromHere, turn) },
                                     onMore = { onMessageMore(turn) },
                                     branch = offersBranch(turn),
+                                    retry = turn.prompt.isNotBlank(),
                                     onOpenPicture = onOpenPicture,
                                 )
                             }
@@ -508,7 +509,7 @@ internal fun KargaChatScreen(
                             if (turn.status == TypedChatTurn.Status.Interrupted) {
                                 KargaWarningBanner(
                                     text = KargaChatStateCopy.INTERRUPTED,
-                                    actionLabel = KargaChatCopy.RETRY,
+                                    actionLabel = KargaChatCopy.RETRY.takeIf { turn.prompt.isNotBlank() },
                                     // BL-21: the turn the banner stands under, old or new
                                     onAction = { onMessageAction(KargaMessageAction.Retry, turn) },
                                 )
@@ -518,7 +519,7 @@ internal fun KargaChatScreen(
                             if (turn.status == TypedChatTurn.Status.Failed) {
                                 KargaWarningBanner(
                                     text = KargaChatStateCopy.failed(turn.failure),
-                                    actionLabel = KargaChatCopy.RETRY,
+                                    actionLabel = KargaChatCopy.RETRY.takeIf { turn.prompt.isNotBlank() },
                                     onAction = { onMessageAction(KargaMessageAction.Retry, turn) },
                                     tone = com.karga.android.ui.karga.chat.Tone.Danger,
                                 )
@@ -814,6 +815,8 @@ private fun KargaReplyTail(
     onBranch: () -> Unit,
     /** BL-21: whether the Branch icon is drawn under this reply. */
     branch: Boolean,
+    /** BL-14: whether the Retry icon is: a turn the bot began by itself has no message to send again. */
+    retry: Boolean,
     onMore: () -> Unit,
     onOpenPicture: (String, List<String>, Int) -> Unit,
 ) {
@@ -826,6 +829,7 @@ private fun KargaReplyTail(
         onMore = onMore,
         showActions = complete,
         branch = branch,
+        retry = retry,
         // a streaming tail may hold half a tag: files and pictures appear once the reply is complete
         mediaBlocks = if (sessionId != null && delivery != null && complete) {
             { com.karga.android.ui.karga.chat.KargaReplyFiles(tail, sessionId, delivery, scope, decoder) { pictures, index -> onOpenPicture(sessionId, pictures, index) } }

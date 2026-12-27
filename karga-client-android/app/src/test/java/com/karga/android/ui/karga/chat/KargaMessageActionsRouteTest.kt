@@ -290,6 +290,17 @@ class KargaMessageActionsRouteTest {
     }
 
     @Test
+    fun `a turn the bot began by itself is on screen with its reply, and offers no Retry`() {
+        val port = Port().apply { rows = listOf(complete("", "The job ran: JOB-42.")) }
+        show(port)
+        compose.onNodeWithText("The job ran: JOB-42.").assertIsDisplayed()
+        assertTrue("no icon", compose.onAllNodesWithContentDescription(KargaChatCopy.RETRY).fetchSemanticsNodes().isEmpty())
+        compose.onNodeWithContentDescription(KargaChatCopy.MORE).performClick()
+        assertTrue(shown(KargaAgentCopy.SELECT_TEXT))
+        assertFalse("no row", shown(KargaChatCopy.RETRY))
+    }
+
+    @Test
     fun `and none on a wire that does not branch at rows, rows or no rows`() {
         val port = Port().apply { rows = conversation; branchable = false }
         show(port)

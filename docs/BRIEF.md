@@ -154,9 +154,8 @@ Written 2026-12-22 from a read of the whole repository at `a2ff4516`, the open i
 
 | Lane | Files | Order |
 | --- | --- | --- |
-| Server push | `C/observer.rs` | BL-05 |
 | Chat core | `A/ui/karga/chat/GatewayChatPort.kt`, `A/ui/chat/TypedChat.kt` | BL-61, BL-54, BL-57, BL-56, BL-40, BL-31, BL-32 |
-| Notices | `A/notify/`, `A/ClientRuntime.kt`, `A/MainActivity.kt` | BL-14, BL-15, BL-62, BL-35, BL-33 |
+| Notices | `A/notify/`, `A/ClientRuntime.kt`, `A/MainActivity.kt` | BL-67, BL-62, BL-68, BL-35, BL-33 |
 | Screens | `A/ui/chat/KargaChatScreen.kt`, `KargaChatStage.kt`, `KargaChatsHost.kt` | BL-65, BL-64, then BL-36, BL-37, BL-46 |
 | Mac | `karga-client-macos/` | BL-50, BL-51, BL-52 |
 | Any | tools, CI, single files | BL-17, BL-30, BL-34, BL-38, BL-39, BL-42 to BL-45, BL-47, BL-53, BL-55, BL-60 |
@@ -165,30 +164,27 @@ Written 2026-12-22 from a read of the whole repository at `a2ff4516`, the open i
 
 ### Stage 1: nothing is lost, and every answer arrives
 
-#### BL-05 A sleeping phone is woken for an approval and a question
-Lane: server push · Size M · Priority 1 · New · Built; the device step is open
+#### BL-67 The app goes to sleep after an approval
+Lane: notices · Size S · Priority 1 · New · *Proven* on a device, the cause *read*
 
-The wake watcher rings at once, and once per prompt, for the events and the requests by which Hermes asks, for a prompt that already waits when it attaches to a chat, and for a chat it does not hold (DESIGN.md, Notifications).
+**Why.** After an approval the app keeps its socket and its silent service for the 15 minutes of the ceiling, where three are meant (K53): seen three times on a phone, let go at the ceiling to the second, while an app that had no approval slept after 190 to 230 s. `PushWakeMachine` counts open requests with a number. `GatewayClient` says a request again on `prompts` at every resume and replay that lists it (`rememberOpenRequests`), so one request counts several times, and answering it in the app takes it off the client's map without a word on `prompts`, so it never counts down.
 
-**Left.** Not run: a server in Instant mode that a test phone is paired with.
+**Change.** The machine holds the ids of open requests, not a number: said twice is once, and an answer that Hermes took, a withdrawal and a resume that no longer lists it each take it out.
 
-**Done.** On a device in Instant mode, with the app closed: a command that needs approval brings a notice, and the tap opens the card (BL-14).
+**Tests.** One request said three times and answered; one answered elsewhere while the phone was away; two open, one answered.
 
-#### BL-14 A tapped notice opens what it announced
-Lane: notices · Size S · Priority 1 · #22 requirement 3 · Built; a job result's notice is not proven
+**Done.** On a device: an approval answered in the app, the app left, its service gone within four minutes.
 
-A tap on a reply's or a question's notice opens its chat, over another one and from an app that does not run (DESIGN.md, Notifications).
+#### BL-68 A wake tells what is new, once
+Lane: notices · Size S · Priority 2 · New · *Proven* on a device
 
-**Done.** On a device: a job result's notice, tapped with the app closed and with it open.
+**Why.** Three small faults beside each other. A wake for an approval or a job also posted "Reply ready" for a chat whose reply had been read on the phone minutes before: what the digest compares with (`wakeMarks`) moves with a wake alone, not with what the open app showed. The generic "New activity — open Karga" stays in the shade after the app was opened, where the others go. And a Run tapped the moment its card appeared, as the chat was still being joined, did nothing and said nothing (seen once; `answer` in `GatewayChatPort` returns false for a request it does not hold yet).
 
-#### BL-15 A muted bot is silent
-Lane: notices · Size S · Priority 2 · D4 · Built; the device step is open
+**Change.** A chat on screen moves its mark as its rows arrive. Opening the app clears the generic notice. An answer that cannot be taken yet waits for the join, or says so. Whether a wake that finds nothing posts at all is decision V4.
 
-A wake whose news was skipped by choice is served (DESIGN.md, Notifications). What a wake that finds nothing for this user does is V's open question (§6, decision V4).
+**Tests.** A reply read in the open app, then a wake for another chat; the generic notice and `onForegrounded`; an answer during a join.
 
-**Left.** Not run: a server in Instant mode that a test phone is paired with.
-
-**Done.** On a device in Instant mode with one bot muted, a finished turn there leaves the shade empty.
+**Done.** `scripts/qa-karga-wakes.py approval` and `job` report no other notice.
 
 #### BL-58 A question that came just before the app was left is announced
 Lane: notices · Size S · Priority 2 · New · Seen on a device
@@ -548,7 +544,7 @@ V1, V5 and V6 were answered on 2026-12-22: K82, K84 and K83.
 | --- | --- | --- | --- |
 | V2 | The lines for a list that could not be read. | As built: "These chats may be out of date." over the chats read before, "Couldn’t read your chats." where there are none, both with Retry | none |
 | V3 | Does the 1.4 s splash (K47) stay when the chat is ready sooner? | Keep the identity, end it when the chat is ready | BL-38 |
-| V4 | May a wake that finds nothing new still post "New activity — open Karga"? | No; only when the check itself failed | BL-15 |
+| V4 | May a wake that finds nothing new still post "New activity — open Karga"? | No; only when the check itself failed | BL-68 |
 | V7 | The Mac's code cites a decision K81 (approvals go through `approval.respond`) that this file does not have. | Write it down as K81 | none |
 | V8 | May the app offer "Copy diagnostics": the last connection, push and media lines, no content, on a tap? | Yes; it replaces asking users for `adb logcat` | a new item |
 | V10 | The speed budgets, on the phone and build of BL-30. | Composer 1.5 s, transcript 2 s, opening a chat 0.7 s, a return 1 s and at most 50 KB, each whatever the length of the chat; slow frames under 10 % while a reply streams and under 5 % in the drawer | BL-30, then stage 3 |

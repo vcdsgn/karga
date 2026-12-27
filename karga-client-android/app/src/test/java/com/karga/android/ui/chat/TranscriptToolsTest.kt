@@ -98,7 +98,7 @@ class TranscriptToolsTest {
     }
 
     @Test
-    fun `a tool row before the first message is dropped, as an assistant row is`() {
+    fun `a tool row with nothing before it is dropped`() {
         val turns = transcriptTurns(listOf(tool("early"), user("hello"), reply("Hi.")))
         assertEquals(listOf(TypedChatTurn("hello", "Hi.", status = TypedChatTurn.Status.Complete)), turns)
     }

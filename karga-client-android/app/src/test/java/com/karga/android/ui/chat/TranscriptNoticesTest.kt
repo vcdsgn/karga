@@ -141,6 +141,30 @@ class TranscriptNoticesTest {
     }
 
     @Test
+    fun `a chat only a scheduled job wrote in shows the job's note, the tools and the reply, with no prompt`() {
+        val job = "[Cronjob \"nightly\" output — scheduled job, not the user.]\n\nJOB-42"
+        val turns = transcriptTurns(
+            listOf(
+                row(job, "internal_notification"), reply("Looking."),
+                TranscriptMessage(role = "tool", name = "terminal", toolCallId = "c1", content = JsonPrimitive("ok")),
+                reply("It ran: JOB-42."), row("thanks"), reply("Any time."),
+            ),
+        )
+        assertEquals(listOf("", "thanks"), turns.map { it.prompt })
+        assertEquals("Looking.\n\nIt ran: JOB-42.", turns[0].reply)
+        assertEquals(listOf(job), turns[0].notices)
+        assertEquals(listOf("c1"), turns[0].tools.map { it.id })
+        assertEquals("the person's own turn has nothing of the job's", emptyList<String>(), turns[1].notices)
+    }
+
+    @Test
+    fun `a job's note nobody has answered yet is shown too`() {
+        val turns = transcriptTurns(listOf(row("[Cronjob \"nightly\" output — scheduled job, not the user.]\n\nJOB-42", "internal_notification")))
+        assertEquals(1, turns.single().notices.size)
+        assertEquals("", turns.single().prompt)
+    }
+
+    @Test
     fun `tool rows and blank text change nothing`() {
         val turns = transcriptTurns(
             listOf(

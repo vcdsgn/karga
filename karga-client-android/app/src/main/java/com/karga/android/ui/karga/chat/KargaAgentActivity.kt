@@ -211,7 +211,7 @@ internal fun KargaMessageSheet(
         title = KargaAgentCopy.MESSAGE_TITLE,
         rows = buildList {
             if (words) add(KargaSheetRow(R.drawable.karga_list_copy, KargaAgentCopy.COPY) { onAction(KargaMessageAction.Copy, turn) })
-            if (turn.status != TypedChatTurn.Status.Sending) add(KargaSheetRow(R.drawable.karga_list_retry, KargaChatCopy.RETRY) { onAction(KargaMessageAction.Retry, turn) })
+            if (turn.status != TypedChatTurn.Status.Sending && turn.prompt.isNotBlank()) add(KargaSheetRow(R.drawable.karga_list_retry, KargaChatCopy.RETRY) { onAction(KargaMessageAction.Retry, turn) })
             if (canBranch && turn.replyRow != null) add(KargaSheetRow(R.drawable.karga_list_branch, KargaAgentCopy.BRANCH_FROM_HERE) { onAction(KargaMessageAction.BranchFromHere, turn) })
             if (words) add(KargaSheetRow(R.drawable.karga_list_select, KargaAgentCopy.SELECT_TEXT) { onAction(KargaMessageAction.SelectText, turn) })
         },

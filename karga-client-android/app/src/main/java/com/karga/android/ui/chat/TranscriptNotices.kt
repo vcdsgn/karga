@@ -101,7 +101,7 @@ internal fun failedTurnReason(message: TranscriptMessage): String? {
  * BL-22: a tool row is the call as it happened ([toolCallFromTranscript]): it stands in the turn's tools, done, and in
  * its timeline at the reply's length at that moment, so the screen draws it between the words it followed and those that
  * came after, as a live turn draws its calls. The reply's text is as it was; the assistant row that states a call and
- * says nothing is not text. A row of a tool before the first message is dropped as an assistant row is.
+ * says nothing is not text. A row of a tool with nothing before it is dropped.
  *
  * BL-66: a turn's tools and marks are gathered as its rows come and copied into the turn once, when the turn is done:
  * before, each tool row copied both lists, for every row of a stored chat.
@@ -146,9 +146,19 @@ internal fun transcriptTurns(
         tools.clear()
         marks.clear()
     }
+    // BL-14: what the bot wrote before any message of a person's is a turn of no prompt, with the notes that came before
+    // it: a chat that only scheduled jobs wrote in was read whole and shown blank
+    fun unasked() {
+        if (turns.isNotEmpty()) return
+        turns += TypedChatTurn(prompt = "", status = TypedChatTurn.Status.Complete, notices = early.toList())
+        open = turns.lastIndex
+        early.clear()
+    }
     messages.forEachIndexed { index, message ->
         if (message.role == "tool") {
-            // BL-22: the call at the reply's length as the rows stand, between the words it followed and those after it
+            if (early.isNotEmpty()) unasked()
+            // BL-22: the call at the reply's length as the rows stand, between the words it followed and those after it;
+            // one with neither a note nor words before it belongs to nothing on screen
             val last = turns.lastOrNull() ?: return@forEachIndexed
             val call = toolCallFromTranscript(message, place = index)
             tools += call
@@ -175,7 +185,8 @@ internal fun transcriptTurns(
                 }
             }
             "assistant" -> {
-                val last = turns.lastOrNull() ?: return@forEachIndexed
+                unasked()
+                val last = turns.last()
                 turns[turns.lastIndex] = if (message.displayKind == "failed_turn") {
                     // Hermes' boundary row: the turn ended without a reply; its reason rides display_metadata
                     last.copy(status = TypedChatTurn.Status.Failed, failure = failedTurnReason(message) ?: text)
@@ -187,6 +198,7 @@ internal fun transcriptTurns(
             else -> Unit
         }
     }
+    if (early.isNotEmpty()) unasked()
     close()
     return turns
 }

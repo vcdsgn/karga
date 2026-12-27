@@ -767,6 +767,8 @@ fun KargaAssistantMessage(
     mediaBlocks: (@Composable () -> Unit)? = null,
     /** BL-21: whether Branch can be offered under this reply (it has a row the server keeps, on a wire that branches at rows): else the icon is not drawn. */
     branch: Boolean = true,
+    /** BL-14: whether there is a message to send again: a turn the bot began by itself has none, and no Retry icon. */
+    retry: Boolean = true,
 ) {
     Column(modifier.fillMaxWidth()) {
         // a reply can be selected and copied in part (V, 2026-11-26: "links are not selectable")
@@ -783,7 +785,7 @@ fun KargaAssistantMessage(
             androidx.compose.foundation.layout.Spacer(Modifier.height(8.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 ActionIcon(R.drawable.karga_chat_copy, KargaChatCopy.COPY, onCopy)
-                ActionIcon(R.drawable.karga_chat_retry, KargaChatCopy.RETRY, onRetry)
+                if (retry) ActionIcon(R.drawable.karga_chat_retry, KargaChatCopy.RETRY, onRetry)
                 if (branch) ActionIcon(R.drawable.karga_chat_branch, KargaChatCopy.BRANCH, onBranch)
                 ActionIcon(R.drawable.karga_chat_more, KargaChatCopy.MORE, onMore)
             }
