@@ -165,22 +165,22 @@ Written 2026-12-22 from a read of the whole repository at `a2ff4516`, the open i
 ### Stage 1: nothing is lost, and every answer arrives
 
 #### BL-67 The app goes to sleep after an approval
-Lane: notices · Size S · Priority 1 · New · *Proven* on a device, the cause *read*
+Lane: notices · Size S · Priority 1 · New · Seen on a device, the cause *read*, not yet reproduced
 
-**Why.** After an approval the app keeps its socket and its silent service for the 15 minutes of the ceiling, where three are meant (K53): seen three times on a phone, let go at the ceiling to the second, while an app that had no approval slept after 190 to 230 s. `PushWakeMachine` counts open requests with a number. `GatewayClient` says a request again on `prompts` at every resume and replay that lists it (`rememberOpenRequests`), so one request counts several times, and answering it in the app takes it off the client's map without a word on `prompts`, so it never counts down.
+**Why.** After an approval on a phone the silent service and the process stayed well past the three minutes of K53: in one run the service outlived the turn by many minutes, in another the process still ran after seven. Runs with no approval ended 189 to 226 s after the app was left. What the code offers as the cause: `PushWakeMachine` counts open requests with a number, `BackgroundHold.onPrompt` adds one for every request said on `prompts`, and `GatewayClient.rememberOpenRequests` says a request again at every resume and replay that lists it. A withdrawal takes off one. A request said twice then never comes back to zero, and only the 15 minutes of the ceiling end the hold. Reproduce it with a failing test first.
 
-**Change.** The machine holds the ids of open requests, not a number: said twice is once, and an answer that Hermes took, a withdrawal and a resume that no longer lists it each take it out.
+**Change.** The machine holds the ids of open requests, not a number: said twice is once, and a withdrawal, an answer Hermes took and a resume that no longer lists it each take it out.
 
-**Tests.** One request said three times and answered; one answered elsewhere while the phone was away; two open, one answered.
+**Tests.** One request said three times and withdrawn; one answered elsewhere while the phone was away; two open, one answered.
 
 **Done.** On a device: an approval answered in the app, the app left, its service gone within four minutes.
 
 #### BL-68 A wake tells what is new, once
-Lane: notices · Size S · Priority 2 · New · *Proven* on a device
+Lane: notices · Size S · Priority 2 · New · The first two *proven* on a device, the third seen once
 
-**Why.** Three small faults beside each other. A wake for an approval or a job also posted "Reply ready" for a chat whose reply had been read on the phone minutes before: what the digest compares with (`wakeMarks`) moves with a wake alone, not with what the open app showed. The generic "New activity — open Karga" stays in the shade after the app was opened, where the others go. And a Run tapped the moment its card appeared, as the chat was still being joined, did nothing and said nothing (seen once; `answer` in `GatewayChatPort` returns false for a request it does not hold yet).
+**Why.** Three small faults beside each other. A wake for an approval or a job also posted "Reply ready" for a chat whose reply had been read on the phone minutes before: what the digest compares with (`wakeMarks`) moves with a wake alone, not with what the open app showed. The generic "New activity — open Karga" stays in the shade after the app was opened, where the others go: `WakeNotifier` posts it past the keys that `onForegrounded` clears. And a Run tapped the moment its card appeared, as the chat was still being joined, left the card as it was with no word; the same tap later ran the command. The cause is not known: `answer` in `GatewayChatPort` returns false without a word when it does not hold the request or is not online.
 
-**Change.** A chat on screen moves its mark as its rows arrive. Opening the app clears the generic notice. An answer that cannot be taken yet waits for the join, or says so. Whether a wake that finds nothing posts at all is decision V4.
+**Change.** A chat on screen moves its mark as its rows arrive. Opening the app clears the generic notice. Find why the early tap was lost; an answer that cannot be taken yet waits for the join, or says so. Whether a wake that finds nothing posts at all is decision V4.
 
 **Tests.** A reply read in the open app, then a wake for another chat; the generic notice and `onForegrounded`; an answer during a join.
 
