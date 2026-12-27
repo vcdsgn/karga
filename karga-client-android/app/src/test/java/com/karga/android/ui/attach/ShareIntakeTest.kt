@@ -60,7 +60,9 @@ class ShareIntakeTest {
             start.countDown()
             val taken = takes.sumOf { it.get(10, TimeUnit.SECONDS) }
             offers.forEach { it.get(10, TimeUnit.SECONDS) }
-            assertEquals("every offer is taken exactly once", 200, taken)
+            // an offer slower than the last take waits, as it should: the next take has it
+            val late = ShareIntake.take { true }.size
+            assertEquals("every offer is taken exactly once", 200, taken + late)
             assertEquals(emptyList<Shared>(), ShareIntake.pending.value)
         } finally {
             pool.shutdownNow()
