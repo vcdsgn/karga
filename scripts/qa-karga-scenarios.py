@@ -487,8 +487,7 @@ def drive_the_release():
     name is somebody's chat."""
     if device.Phone("release").shell("getprop ro.kernel.qemu").strip() != "1":
         sys.exit("--release is for an emulator: on a phone the app of that name is in use")
-    device.PACKAGE = "com.karga.android"
-    device.ACTIVITY = f"{device.PACKAGE}/com.karga.android.MainActivity"
+    device.drive("com.karga.android")
 
 
 def play(name, args):

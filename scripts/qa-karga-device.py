@@ -42,6 +42,12 @@ class Failed(Exception):
     """A check that did not hold, in words."""
 
 
+def drive(package):
+    """The scripts drive the build named [package] from here on."""
+    global PACKAGE, ACTIVITY
+    PACKAGE, ACTIVITY = package, f"{package}/com.karga.android.MainActivity"
+
+
 class Phone:
     """The phone over adb: what is on screen, taps by what they say, text, and the evidence of a run."""
 
