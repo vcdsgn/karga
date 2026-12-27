@@ -1025,12 +1025,13 @@ internal class GatewayChatPort(
     /**
      * Listens for this session's requests and, while the open chat has no watcher (M2.0), for its events. It starts
      * before the prompt goes out, so the first delta or approval is not missed. While [watch] follows the chat, its one
-     * router covers every turn of the chat, the phone's own included, and these collectors stay out of its way.
+     * router covers every turn of the chat, the phone's own included, and these collectors stay out of its way. An event
+     * that comes again after a reconnect is known here by the same numbers as there ([passedOnAlready], BL-61).
      */
     private fun ProducerScope<TypedChatUpdate>.subscribe(client: GatewayClient, sessionId: String): List<Job> {
         fun isThisTurn(id: String?): Boolean = id != null && (id == sessionId || id == runningSession)
         val events = launch(start = CoroutineStart.UNDISPATCHED) {
-            client.events.filter { isThisTurn(it.frame.params.sessionId) }.collect { if (!routerRunning) route(this, client, it) }
+            client.events.filter { isThisTurn(it.frame.params.sessionId) }.collect { if (!routerRunning && !passedOnAlready(it)) route(this, client, it) }
         }
         val asks = launch(start = CoroutineStart.UNDISPATCHED) {
             client.prompts.collect { if (!routerRunning && isThisTurn(promptSession(it))) routePrompt(it) }
@@ -1370,7 +1371,7 @@ internal class GatewayChatPort(
         }
     }
 
-    /** Whether the router passed this event on already, by its number in its epoch; one without a number is never held back. */
+    /** Whether the router, or a send's own listener ([subscribe]), passed this event on already, by its number in its epoch; one without a number is never held back. */
     private fun passedOnAlready(event: GatewayFrame.Event): Boolean {
         val session = event.frame.params.sessionId ?: return false
         val seq = event.frame.params.seq ?: return false

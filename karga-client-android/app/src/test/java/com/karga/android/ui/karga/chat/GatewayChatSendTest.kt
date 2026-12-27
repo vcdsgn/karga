@@ -438,6 +438,33 @@ class GatewayChatSendTest {
         assertEquals(listOf("Hi", "Hello again", "From the Mac"), controller.state.value.turns.map { it.prompt })
     }
 
+    /** BL-61: a reconnect replays from a watermark up to two seconds old, so events of the first reply come again. */
+    @Test
+    fun `a new chat's first reply has nothing twice when a replay begins before the last event shown`() = wired { h ->
+        val controller = TypedChatController(h.port, backgroundScope)
+        runCurrent()
+        controller.edit("Hi")
+        controller.send()
+        runCurrent()
+        h.transport.answerLatest("session.create", freshCreated)
+        settle()
+        h.transport.answerLatest("prompt.submit", """{"status":"streaming","user_row_id":5}""")
+        settle()
+        h.transport.frame(start("rt-9", 20, "t20"))
+        h.transport.frame(delta("rt-9", 21, "One "))
+        h.transport.frame(delta("rt-9", 22, "two "))
+        settle()
+        assertEquals("One two ", controller.state.value.turns.last().reply)
+        h.transport.frame(delta("rt-9", 21, "One "))
+        h.transport.frame(delta("rt-9", 22, "two "))
+        h.transport.frame(delta("rt-9", 23, "three"))
+        settle()
+        assertEquals("One two three", controller.state.value.turns.last().reply)
+        h.transport.frame(complete("rt-9", 24))
+        settle()
+        assertEquals(TypedChatTurn.Status.Complete, controller.state.value.turns.last().status)
+    }
+
     @Test
     fun `New chat, a message of the chat before's text, its start before the answer asks about the new chat alone`() = wired { h ->
         val controller = openChat(h)

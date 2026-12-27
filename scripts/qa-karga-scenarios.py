@@ -256,7 +256,7 @@ def socket_lost_in_a_reply(phone, rig):
     ran(rig, BOTS[0], "say WARM-42", "story 60 END-42")
 
 
-@scenario("BL-61", waits_for="BL-61")
+@scenario("BL-61")
 def socket_lost_in_a_first_reply(phone, rig):
     """The same in a new chat's first reply, which another part of the app follows."""
     new_chat(phone)

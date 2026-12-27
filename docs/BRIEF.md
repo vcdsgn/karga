@@ -176,13 +176,13 @@ Lane: notices · Size S · Priority 1 · New · Seen on a device, the cause *rea
 **Done.** On a device: an approval answered in the app, the app left, its service gone within four minutes.
 
 #### BL-68 A wake tells what is new, once
-Lane: notices · Size S · Priority 2 · New · The first two *proven* on a device, the third seen once
+Lane: notices · Size S · Priority 2 · New · All *proven* on a device but the last, seen once
 
-**Why.** Three small faults beside each other. A wake for an approval or a job also posted "Reply ready" for a chat whose reply had been read on the phone minutes before: what the digest compares with (`wakeMarks`) moves with a wake alone, not with what the open app showed. The generic "New activity — open Karga" stays in the shade after the app was opened, where the others go: `WakeNotifier` posts it past the keys that `onForegrounded` clears. And a Run tapped the moment its card appeared, as the chat was still being joined, left the card as it was with no word; the same tap later ran the command. The cause is not known: `answer` in `GatewayChatPort` returns false without a word when it does not hold the request or is not online.
+**Why.** Four small faults beside each other. The first wake after a pairing has no marks to compare with (`WakeDigest.changed` takes the list as its start), so an approval asked then brings "New activity — open Karga" and not "Approval needed"; the next ones are right. A wake for an approval or a job also posted "Reply ready" for a chat whose reply had been read on the phone minutes before: what the digest compares with (`wakeMarks`) moves with a wake alone, not with what the open app showed. The generic "New activity — open Karga" stays in the shade after the app was opened, where the others go: `WakeNotifier` posts it past the keys that `onForegrounded` clears. And a Run tapped the moment its card appeared, as the chat was still being joined, left the card as it was with no word; the same tap later ran the command. The cause is not known: `answer` in `GatewayChatPort` returns false without a word when it does not hold the request or is not online.
 
-**Change.** A chat on screen moves its mark as its rows arrive. Opening the app clears the generic notice. Find why the early tap was lost; an answer that cannot be taken yet waits for the join, or says so. Whether a wake that finds nothing posts at all is decision V4.
+**Change.** A chat on screen moves its mark as its rows arrive, and the marks exist from the first time the app is left. Opening the app clears the generic notice. Find why the early tap was lost; an answer that cannot be taken yet waits for the join, or says so. Whether a wake that finds nothing posts at all is decision V4.
 
-**Tests.** A reply read in the open app, then a wake for another chat; the generic notice and `onForegrounded`; an answer during a join.
+**Tests.** The first wake after a pairing, with a new chat that waits for an approval; A reply read in the open app, then a wake for another chat; the generic notice and `onForegrounded`; an answer during a join.
 
 **Done.** `scripts/qa-karga-wakes.py approval` and `job` report no other notice.
 
@@ -210,17 +210,6 @@ Lane: any · Size M · Priority 1 · New · *Read*, on Hermes v1.1.0
 **Tests.** The two ways an answer goes up, with and without `include`, against the key check of `respond`. A prompt without `jobs` never gets the key.
 
 **Done.** A card for two jobs is allowed on a device and both jobs exist.
-
-#### BL-61 A new chat's first reply is not doubled by a lost connection
-Lane: chat core · Size S · Priority 1 · New · *Proven* on a device, build of 2026-12-24
-
-**Why.** A reconnect replays from the watermark on disk, which is up to two seconds old, and the router leaves out what it passed on already by its number (`passedOnAlready`). The first turn of a new chat is not the router's: `subscribe` in `GatewayChatPort` passes its events on without that check. So up to two seconds of the reply stand twice in the text. Once the reply also stayed "Thinking" after its end. The second turn of the same chat, and a chat opened from the drawer, are whole.
-
-**Change.** One place decides what was passed on, for both listeners; or the router follows a new chat from its first event on.
-
-**Tests.** The scenario `socket-lost-in-a-first-reply` (`scripts/qa-karga-scenarios.py`), and a unit test with a replay that begins before the last event shown.
-
-**Done.** That scenario passes three times in a row and no longer waits for this item.
 
 #### BL-62 A refused replay does not keep the phone offline
 Lane: notices · Size S · Priority 2 · New · *Proven* with a fake Hermes
