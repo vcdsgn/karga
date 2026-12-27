@@ -154,7 +154,7 @@ Written 2026-12-22 from a read of the whole repository at `a2ff4516`, the open i
 
 | Lane | Files | Order |
 | --- | --- | --- |
-| Chat core | `A/ui/karga/chat/GatewayChatPort.kt`, `A/ui/chat/TypedChat.kt` | BL-54, BL-57, BL-56, BL-40, BL-31, BL-32 |
+| Chat core | `A/ui/karga/chat/GatewayChatPort.kt`, `A/ui/chat/TypedChat.kt` | BL-70, BL-71, BL-54, BL-57, BL-56, BL-40, BL-31, BL-32 |
 | Notices | `A/notify/`, `A/ClientRuntime.kt`, `A/MainActivity.kt` | BL-62, BL-68, BL-35, BL-33 |
 | Screens | `A/ui/chat/KargaChatScreen.kt`, `KargaChatStage.kt`, `KargaChatsHost.kt` | BL-64, BL-69, then BL-36, BL-37, BL-46 |
 | Mac | `karga-client-macos/` | BL-50, BL-51, BL-52 |
@@ -185,6 +185,24 @@ Lane: notices · Size S · Priority 2 · New · Seen on a device
 **Tests.** `NotificationCoordinator`: an open request in another chat, in the chat on screen, in a muted bot, and one answered before the app is left.
 
 **Done.** On a device, the same steps bring the notice.
+
+#### BL-70 A waiting question is on screen after a cold start, every time
+Lane: chat core · Size S · Priority 1 · New · Seen once, in the nightly scenarios
+
+**Why.** The scenario `question-after-kill` failed once on GitHub's emulator, on the code of 0.1.16: the app was ended while a question waited, and after the start the chat stood on "Thinking" without the card for 40 s. The server had answered both resumes with the chat's open question, and the replay of its three events came after them. All other runs passed, so it is an order of answers that is seldom met. What drops the request is not known; `routeAsk` and `holding` in `GatewayChatPort` are where to look.
+
+**Change.** Reproduce it in `GatewayChatWatchTest` with the answers in that order, then keep the request until its chat is on screen.
+
+**Done.** The failing order is a test, and the scenario passes ten times in a row on an emulator.
+
+#### BL-71 A reply that ended after a compaction comes back as that reply
+Lane: chat core · Size M · Priority 1 · New · Issue #32 · Reported, not reproduced
+
+**Why.** A long turn that Hermes compacted while the app was away came back as "Reply interrupted" with Retry, though its reply was finished: the turn on screen is matched to the rows by its prompt or its message id, and a compaction leaves neither. Retry then asks for the same work again. The evidence and the likely cause are in the issue.
+
+**Change.** Match a turn by something a compaction keeps, and offer Retry only for a message that has no answer.
+
+**Done.** A turn compacted while the app is away, played by the fake Hermes, comes back whole and without Retry.
 
 #### BL-62 A refused replay does not keep the phone offline
 Lane: notices · Size S · Priority 2 · New · *Proven* with a fake Hermes
