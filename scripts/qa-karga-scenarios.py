@@ -316,7 +316,7 @@ def shared_file_refused(phone, rig):
 @scenario("BL-23")
 def microphone_refused(phone, rig):
     """The microphone is refused twice, by Karga's question and by Android's: typing goes on, and a yes in the settings is seen without a restart."""
-    rig.offer_dictation()
+    rig.offer_dictation(phone)
     phone.stop()  # the next start reads it as it connects
     new_chat(phone)
     question, off = "Allow Karga to record audio?", "Microphone is off for Karga"

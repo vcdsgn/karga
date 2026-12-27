@@ -97,9 +97,14 @@ class Rig:
                 self.process.wait()
             self.process = None
 
-    def offer_dictation(self):
+    def offer_dictation(self, phone):
         """The server has dictation set up, over a speech API that is never asked: the microphone is on screen, and no
         recording has anywhere to go. The phone reads this as it connects."""
+        host, port = self.bind.rsplit(":", 1)
+        if self.phone_host != host:
+            # the server names the address it is bound to for speech; on an emulator that is the emulator itself, so its
+            # port leads here
+            phone.raw("reverse", f"tcp:{port}", f"tcp:{port}")
         self.stop_core()
         secret = self.folder / "dictation.secret"
         secret.write_text(secrets.token_hex(32))
