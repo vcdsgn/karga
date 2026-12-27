@@ -537,9 +537,10 @@ internal fun KargaChatStage(
         onMessageMore = { messageSheetFor = it },
         onMessageSheetClose = { messageSheetFor = null },
         // BL-22 (F10.03): the detail of the row tapped; Back, the scrim and a tapped notice close it alone. A copy puts
-        // the block as shown on the clipboard and says so to accessibility alone: the sheet stays, no toast
+        // the block as shown on the clipboard and says so to accessibility alone: the sheet stays, no toast.
+        // BL-66: a stored chat's row makes its detail here, by the tap, where before every call made one as the chat was read
         toolDetail = toolDetail,
-        onToolOpen = { toolDetail = it.detail },
+        onToolOpen = { toolDetail = it.detail() },
         onToolDetailClose = { toolDetail = null },
         onCopyToolText = { text ->
             clipboard.setText(AnnotatedString(text))

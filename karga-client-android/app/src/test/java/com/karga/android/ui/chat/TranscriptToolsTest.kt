@@ -15,6 +15,7 @@ import kotlinx.serialization.json.put
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -50,12 +51,15 @@ class TranscriptToolsTest {
         id = id,
     )
 
+    /** A stored chat's row as the screen shows it: its detail made, as a tap makes it (BL-66); what the rows of a read are compared to. */
+    private fun ToolCall.shown(): ToolCall = copy(detail = detail(), stored = null)
+
     @Test
     fun `a tool between two reply rows stands at its place, with its input and without an output the transcript keeps`() {
         val turns = transcriptTurns(listOf(user("check the disk"), reply("Let me look."), tool("t1"), reply("The disk is fine.")))
         val turn = turns.single()
         assertEquals("Let me look.\n\nThe disk is fine.", turn.reply)
-        assertEquals(listOf(settled("t1", "terminal", "df -h", null)), turn.tools)
+        assertEquals(listOf(settled("t1", "terminal", "df -h", null)), turn.tools.map { it.shown() })
         assertEquals(listOf(TurnMark("Let me look.".length, toolId = "t1")), turn.timeline)
         assertTrue(turn.tools.single().opensDetail)
     }
@@ -87,9 +91,9 @@ class TranscriptToolsTest {
         val wrote = tool("t1", name = "write_file", command = "/home/user/notes.md", content = "Successfully wrote to /home/user/notes.md (12 lines).", args = buildJsonObject { put("path", "/home/user/notes.md"); put("content", "# Notes\n\n- first") })
         val turn = transcriptTurns(listOf(user("write it down"), wrote, reply("Done."))).single()
         val call = turn.tools.single()
-        assertEquals("path: /home/user/notes.md\ncontent: # Notes\n\n- first", call.detail?.input)
-        assertEquals("Successfully wrote to /home/user/notes.md (12 lines).", call.detail?.output)
-        assertFalse(call.detail?.storedWithoutOutput == true)
+        assertEquals("path: /home/user/notes.md\ncontent: # Notes\n\n- first", call.detail()?.input)
+        assertEquals("Successfully wrote to /home/user/notes.md (12 lines).", call.detail()?.output)
+        assertFalse(call.detail()?.storedWithoutOutput == true)
         assertTrue(call.opensDetail)
     }
 
@@ -127,23 +131,40 @@ class TranscriptToolsTest {
         assertEquals(live.kind, stored.kind)
         assertEquals(live.title, stored.title)
         assertEquals(live.target, stored.target)
-        assertEquals(live.detail?.inputLanguage, stored.detail?.inputLanguage)
+        assertEquals(live.detail?.inputLanguage, stored.detail()?.inputLanguage)
         assertEquals("df -h", live.detail?.input)
-        assertEquals("df -h", stored.detail?.input)
+        assertEquals("df -h", stored.detail()?.input)
         // the live row runs and has no output yet; the stored one is done, with nothing to show for it
         assertTrue(live.running)
         assertFalse(live.opensDetail)
         assertNull(live.detail?.output)
         assertFalse(stored.running)
         assertTrue(stored.opensDetail)
-        assertNull(stored.detail?.output)
-        assertTrue(stored.detail?.storedWithoutOutput == true)
+        assertNull(stored.detail()?.output)
+        assertTrue(stored.detail()?.storedWithoutOutput == true)
         // a file call
         val file = toolCallFromTranscript(TranscriptMessage(role = "tool", name = "read_file", toolCallId = "t2", context = "/var/log/backup.log", args = buildJsonObject { put("path", "/var/log/backup.log"); put("limit", 50) }), place = 0)
         assertEquals(ToolCall.Kind.File, file.kind)
         assertEquals("Read file", file.title)
         assertEquals("/var/log/backup.log", file.target)
-        assertEquals("path: /var/log/backup.log\nlimit: 50", file.detail?.input)
+        assertEquals("path: /var/log/backup.log\nlimit: 50", file.detail()?.input)
+    }
+
+    @Test
+    fun `the target of a stored row is the live row's from the arguments too - the command keys, else the first argument, as the live row reads them`() {
+        fun both(name: String, args: JsonObject) = toolCallFromStart(ToolStartPayload(args = args, name = name, toolId = "t")) to
+            toolCallFromTranscript(TranscriptMessage(role = "tool", name = name, toolCallId = "t", args = args), place = 0)
+        val (liveSearch, storedSearch) = both("web_search", buildJsonObject { put("query", "karga release notes"); put("limit", 5) })
+        assertEquals("karga release notes", liveSearch.target)
+        assertEquals(liveSearch.target, storedSearch.target)
+        val (liveCode, storedCode) = both("execute_code", buildJsonObject { put("code", "print(1)"); put("timeout", 30) })
+        assertEquals(liveCode.target, storedCode.target)
+        // no key of the command's: the first argument, a number as JSON
+        val (liveOther, storedOther) = both("grep", buildJsonObject { put("pattern", "todo"); put("max_count", 20) })
+        assertEquals("todo", liveOther.target)
+        assertEquals(liveOther.target, storedOther.target)
+        // a live call's own args_text is its target when it has no preview
+        assertEquals("ls -la", toolCallFromStart(ToolStartPayload(args = null, argsText = " ls -la ", name = "terminal", toolId = "t")).target)
     }
 
     @Test
@@ -151,7 +172,35 @@ class TranscriptToolsTest {
         val turns = transcriptTurns(listOf(user("go"), TranscriptMessage(role = "tool", name = "patch", context = "notes.md", args = buildJsonObject { put("path", "notes.md") }, content = JsonObject(mapOf("success" to JsonPrimitive(true), "lines" to JsonArray(listOf(JsonPrimitive(1), JsonPrimitive(2))))))))
         val call = turns.single().tools.single()
         assertEquals("an id of its own, from its place", "transcript-1", call.id)
-        assertEquals("{\n  \"success\": true,\n  \"lines\": [\n    1,\n    2\n  ]\n}", call.detail?.output)
+        assertEquals("{\n  \"success\": true,\n  \"lines\": [\n    1,\n    2\n  ]\n}", call.detail()?.output)
+    }
+
+    // ── BL-66: the detail of a stored call is made when its row is tapped, not when the chat is read ──────
+
+    @Test
+    fun `BL-66, reading a transcript of many tools builds no detail - a result that cannot be read is not read`() {
+        val rows = (1..200).flatMap { listOf(user("question $it"), reply("answer $it"), terminalRow("t$it", "ls -$it", unreadableResult())) }
+        val turns = transcriptTurns(rows)
+        assertEquals(200, turns.size)
+        val calls = turns.flatMap { it.tools }
+        assertEquals((1..200).map { "t$it" }, calls.map { it.id })
+        assertEquals("the title and the target are made, as the live row's", listOf("Shell" to "ls -1"), calls.take(1).map { it.title to it.target })
+        assertTrue(calls.all { it.opensDetail })
+        assertTrue("nothing of a detail is held until a row is opened", calls.all { it.detail == null && it.stored != null })
+    }
+
+    @Test
+    fun `BL-66, a tap builds the stored call's detail as it was, once`() {
+        val result = CountedResult(disk)
+        val call = transcriptTurns(listOf(user("check the disk"), terminalRow("call-1", "df -h /var/backups", result.content), reply("The disk is fine."))).single().tools.single()
+        assertEquals("the read built nothing", 0, result.reads)
+        assertTrue("it opens all the same", call.opensDetail)
+        val detail = call.detail()
+        assertEquals(ToolDetail("Shell", "terminal · exit 0", "shell", "df -h /var/backups", disk.trim()), detail)
+        val reads = result.reads
+        assertTrue("the tap built it", reads > 0)
+        assertSame("made once", detail, call.detail())
+        assertEquals(reads, result.reads)
     }
 
     // ── the raw rows of the session authority's wire, as the client decodes them ───────────────────
@@ -195,7 +244,7 @@ class TranscriptToolsTest {
         assertEquals(ToolCall.Kind.Terminal, done.kind)
         assertEquals("Shell", done.title)
         assertEquals("the target from the arguments, as a live call without a preview", "df -h /var/backups", done.target)
-        assertEquals(ToolDetail("Shell", "terminal · exit 0", "shell", "df -h /var/backups", disk.trim()), done.detail)
+        assertEquals(ToolDetail("Shell", "terminal · exit 0", "shell", "df -h /var/backups", disk.trim()), done.detail())
         assertEquals(listOf(TurnMark(0, toolId = "call-1")), turn.timeline)
         assertTrue(done.opensDetail)
     }
@@ -213,8 +262,8 @@ class TranscriptToolsTest {
         assertEquals(buildJsonObject { put("path", "/var/log/backup.log"); put("limit", 50) }, rows[3].args)
         val tools = transcriptTurns(decoded(stated + rawReply("Done."))).single().tools
         assertEquals(listOf("Shell" to "df -h", "Read file" to "/var/log/backup.log"), tools.map { it.title to it.target })
-        assertEquals(listOf("ok", "Mar 1 00:00 backup ok"), tools.map { it.detail?.output })
-        assertEquals(listOf("df -h", "path: /var/log/backup.log\nlimit: 50"), tools.map { it.detail?.input })
+        assertEquals(listOf("ok", "Mar 1 00:00 backup ok"), tools.map { it.detail()?.output })
+        assertEquals(listOf("df -h", "path: /var/log/backup.log\nlimit: 50"), tools.map { it.detail()?.input })
     }
 
     @Test
@@ -233,8 +282,8 @@ class TranscriptToolsTest {
         assertNull(rows[1].args)
         val done = transcriptTurns(rows).single().tools.single()
         assertEquals("Grep", done.title)
-        assertEquals("matches: 3", done.detail?.output)
-        assertFalse(done.detail?.storedWithoutOutput == true)
+        assertEquals("matches: 3", done.detail()?.output)
+        assertFalse(done.detail()?.storedWithoutOutput == true)
     }
 
     @Test
@@ -243,7 +292,7 @@ class TranscriptToolsTest {
         assertEquals(listOf("transcript-1", "transcript-2"), turn.tools.map { it.id })
         assertEquals(listOf(TurnMark(0, toolId = "transcript-1"), TurnMark(0, toolId = "transcript-2")), turn.timeline)
         // as the screen draws the marks: each finds the call of its own
-        assertEquals(listOf("first", "second"), turn.timeline.map { mark -> turn.tools.first { it.id == mark.toolId }.detail?.output })
+        assertEquals(listOf("first", "second"), turn.timeline.map { mark -> turn.tools.first { it.id == mark.toolId }.detail()?.output })
     }
 
     @Test
@@ -254,7 +303,7 @@ class TranscriptToolsTest {
         assertEquals("terminal", row.name)
         assertEquals(buildJsonObject { put("command", "df -h") }, row.args)
         assertEquals("df -h", row.context)
-        assertEquals(ToolDetail("Shell", "terminal", "shell", "df -h", "ok"), transcriptTurns(decoded(listOf(rawUser("go"), shown, rawReply("Done.")))).single().tools.single().detail)
+        assertEquals(ToolDetail("Shell", "terminal", "shell", "df -h", "ok"), transcriptTurns(decoded(listOf(rawUser("go"), shown, rawReply("Done.")))).single().tools.single().detail())
     }
 
     /**
@@ -288,7 +337,7 @@ class TranscriptToolsTest {
         assertEquals(1_000, turns.size)
         val last = turns.last().tools.last()
         assertEquals("Read file", last.title)
-        assertEquals("text of file 999", last.detail?.output)
-        assertEquals(output.trim().length, turns.first().tools.first().detail?.output?.length)
+        assertEquals("text of file 999", last.detail()?.output)
+        assertEquals(output.trim().length, turns.first().tools.first().detail()?.output?.length)
     }
 }

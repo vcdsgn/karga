@@ -11,6 +11,7 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import com.karga.android.audio.VoiceCapture
+import com.karga.android.contract.generated.TranscriptMessage
 import com.karga.android.debug.FrameHostActivity
 import com.karga.android.ui.karga.demo.DemoChat
 import com.karga.android.ui.karga.demo.KargaDemoCopy
@@ -19,12 +20,15 @@ import com.karga.android.notify.NoticeOpen
 import com.karga.android.stt.SttController
 import com.karga.android.stt.StubEngine
 import com.karga.android.ui.chat.ChatOpen
+import com.karga.android.ui.chat.CountedResult
 import com.karga.android.ui.chat.ToolCall
 import com.karga.android.ui.chat.ToolDetail
 import com.karga.android.ui.chat.TurnMark
 import com.karga.android.ui.chat.TypedChatPort
 import com.karga.android.ui.chat.TypedChatTurn
 import com.karga.android.ui.chat.TypedChatUpdate
+import com.karga.android.ui.chat.terminalRow
+import com.karga.android.ui.chat.transcriptTurns
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -49,7 +53,8 @@ import com.karga.android.debug.KargaChatRoutePreview
  * A finished tool row opens its detail (BL-22, F10.03) through the real route: over a fake port, the tap opens the sheet
  * with the input and the output; Copy on each block puts that block on the clipboard and leaves the sheet open, with no
  * toast; Back and a tapped notice close the sheet alone; a running row does not open and a stopped one opens with its
- * input; a call a stored chat keeps no output of says so; and in the demo the rows open too.
+ * input; a call a stored chat keeps no output of says so; and in the demo the rows open too. BL-66: a stored chat's
+ * detail is made by the tap that opens it, not by the read, and once.
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], application = android.app.Application::class, qualifiers = "w412dp-h915dp-xxxhdpi")
@@ -264,6 +269,36 @@ class KargaToolDetailRouteTest {
         compose.onNodeWithText("ls -la /var/backups").performClick()
         compose.waitForIdle()
         assertFalse(sheetShown())
+    }
+
+    @Test
+    fun `BL-66, a stored call's detail is made by the tap that opens it, not by the read, and once`() {
+        val result = CountedResult(output)
+        val port = Port().apply {
+            rows = transcriptTurns(
+                listOf(
+                    TranscriptMessage(role = "user", text = "Why did the nightly backup fail?"),
+                    terminalRow("t1", "df -h /var/backups", result.content),
+                    TranscriptMessage(role = "assistant", text = "The disk is 98% full, so the nightly job stopped."),
+                ),
+            )
+        }
+        show(port)
+        assertEquals("the read built no detail", 0, result.reads)
+        compose.onNodeWithText("df -h /var/backups").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithText("terminal · exit 0").assertIsDisplayed()
+        compose.onNodeWithText(KargaAgentCopy.INPUT).assertIsDisplayed()
+        compose.onNodeWithText("/dev/sdb1", substring = true).assertIsDisplayed()
+        val built = result.reads
+        assertTrue("the tap built it", built > 0)
+        // closed and opened again: the row keeps what it made
+        back()
+        compose.waitForIdle()
+        compose.onNodeWithText("df -h /var/backups").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithText("terminal · exit 0").assertIsDisplayed()
+        assertEquals("made once", built, result.reads)
     }
 
     @Test

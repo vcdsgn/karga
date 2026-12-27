@@ -267,15 +267,11 @@ The context counters come from `session.stats` on the session authority's wire, 
 ### Stage 3: fast on a long chat and a slow link
 
 #### BL-66 A stored chat comes up as fast as before its tools were drawn
-Lane: screens · Size M · Priority 2 · New · *Measured*, the cause not proven
+Lane: screens · Size M · Priority 2 · Built; the phone's numbers are open
 
-**Why.** Two tables of `scripts/bench-karga-device.py --quick` on the build of 2026-12-26, against the three of BL-30 on the same phone, for the chat of 5,000 rows: opening it took 1,891 and 2,110 ms (1,358 to 1,373 before), a cold start to its transcript 4,928 and 4,757 ms (3,986 to 4,139 before). With 50 rows the cold start was 3,725 and 4,085 ms (2,943 to 3,088 before). The time to the composer did not change (about 2,000 ms), so the phone was not slower as a whole. Slow frames while the drawer scrolls were 11.9 % and 5.6 % (3 to 5 % before). The older build could not be measured beside it on the same day: the link to the phone failed at pairing each time.
+Since each tool call of a stored chat is a row (F10.03), a chat of 5,000 rows opened in 1,891 and 2,110 ms on a phone (1,358 to 1,373 in BL-30's tables) and its transcript came 0.7 s later on a cold start. Reading a transcript makes no detail any more; the tap that opens a row does. On an emulator, the chat of 5,000 rows, two tables each but for the middle one: 3,692 and 3,295 ms before the rows, 4,281 ms with them, 3,781 and 3,690 ms now. The emulator's tables are noisy (one gave 2,295 ms for 500 rows).
 
-What changed for a stored chat in between is that each tool call is a row with its input and output (F10.03), made for the whole transcript as it is read, though one screen of it is drawn.
-
-**Change.** Measure both builds on one day first. If it holds, make a call's detail when its row is tapped, not when the transcript is read, and look at what the first frame draws. BL-31 shortens what is read at all.
-
-**Tests.** The bench before and after; a unit test that reading a transcript makes no detail.
+**Left.** `scripts/bench-karga-device.py` on the phone of BL-30, this build and the one before the tool rows on the same day.
 
 **Done.** The numbers for 5,000 rows are within BL-30's.
 

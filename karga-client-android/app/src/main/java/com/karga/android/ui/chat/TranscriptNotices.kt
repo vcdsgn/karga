@@ -102,6 +102,9 @@ internal fun failedTurnReason(message: TranscriptMessage): String? {
  * its timeline at the reply's length at that moment, so the screen draws it between the words it followed and those that
  * came after, as a live turn draws its calls. The reply's text is as it was; the assistant row that states a call and
  * says nothing is not text. A row of a tool before the first message is dropped as an assistant row is.
+ *
+ * BL-66: a turn's tools and marks are gathered as its rows come and copied into the turn once, when the turn is done:
+ * before, each tool row copied both lists, for every row of a stored chat.
  */
 /**
  * A row's words: its projected `text`, else its raw `content` — a string, or text parts (`text`, `input_text`,
@@ -132,12 +135,24 @@ internal fun transcriptTurns(
 ): List<TypedChatTurn> {
     val turns = mutableListOf<TypedChatTurn>()
     val early = mutableListOf<String>()
+    // BL-66: the tools and marks of the turn being read, and where it is in [turns]; -1 for none
+    var open = -1
+    val tools = ArrayList<ToolCall>()
+    val marks = ArrayList<TurnMark>()
+    fun close() {
+        if (open < 0) return
+        if (tools.isNotEmpty()) turns[open] = turns[open].copy(tools = tools.toList(), timeline = marks.toList())
+        open = -1
+        tools.clear()
+        marks.clear()
+    }
     messages.forEachIndexed { index, message ->
         if (message.role == "tool") {
             // BL-22: the call at the reply's length as the rows stand, between the words it followed and those after it
             val last = turns.lastOrNull() ?: return@forEachIndexed
             val call = toolCallFromTranscript(message, place = index)
-            turns[turns.lastIndex] = last.copy(tools = last.tools + call, timeline = last.timeline + TurnMark(last.reply.length, toolId = call.id))
+            tools += call
+            marks += TurnMark(last.reply.length, toolId = call.id)
             return@forEachIndexed
         }
         val text = rowText(message)?.takeIf { it.isNotBlank() } ?: return@forEachIndexed
@@ -145,12 +160,14 @@ internal fun transcriptTurns(
             "user" -> {
                 val notice = noticeText(text, message.displayKind)
                 if (notice == null) {
+                    close()
                     val row = promptWithoutPictures(text)
                     turns += TypedChatTurn(
                         prompt = row.text, status = TypedChatTurn.Status.Complete, notices = early.toList(),
                         attachments = if (row.pictures.isEmpty()) emptyList() else pictures(message.rowId, row.pictures),
                         sentAs = sentAs?.getOrNull(index)?.firstOrNull(),
                     )
+                    open = turns.lastIndex
                     early.clear()
                 } else {
                     val last = turns.lastOrNull()
@@ -170,5 +187,6 @@ internal fun transcriptTurns(
             else -> Unit
         }
     }
+    close()
     return turns
 }

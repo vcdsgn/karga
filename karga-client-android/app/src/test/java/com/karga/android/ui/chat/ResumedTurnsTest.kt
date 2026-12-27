@@ -180,7 +180,7 @@ class ResumedTurnsTest {
         assertEquals("the commentary the rows hold, as the text so far", TypedChatTurn("From the Mac", "Let me check.", TypedChatTurn.Status.Sending, turnId = "t11"), turns.last().let { it.copy(tools = emptyList(), timeline = emptyList()) })
         // BL-22: the call the rows hold already stands after those words, done, with what its row keeps of it
         assertEquals(listOf(TurnMark("Let me check.".length, toolId = "transcript-4")), turns.last().timeline)
-        assertEquals("ok", turns.last().tools.single().detail?.output)
+        assertEquals("ok", turns.last().tools.single().detail()?.output)
         assertFalse(turns.last().tools.single().running)
     }
 

@@ -1,9 +1,12 @@
 package com.karga.android.ui.chat
 
 import com.karga.android.contract.Gateway
+import com.karga.android.contract.generated.TranscriptMessage
 import com.karga.android.ui.karga.chat.KargaAttachKind
 import com.karga.android.ui.karga.chat.KargaAttachState
 import com.karga.android.ui.karga.chat.KargaAttachment
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
@@ -269,6 +272,26 @@ class ScreenRowsTest {
         assertEquals("the rows' reply, the one their marks are offsets into", "Let me check.\n\nAll good.", after.reply)
         assertEquals(listOf(call("t1", "live output"), call("t2", null)), after.tools)
         assertEquals(row.timeline, after.timeline)
+    }
+
+    @Test
+    fun `BL-66, a stored call the rows hold keeps the screen's live detail by id, and neither the read nor the merge makes a detail`() {
+        val first = CountedResult("stored output")
+        val second = CountedResult("the file")
+        val read = transcriptTurns(
+            listOf(
+                TranscriptMessage(role = "user", text = "Hi"), terminalRow("t1", "df -h", first.content),
+                TranscriptMessage(role = "tool", name = "read_file", toolCallId = "t2", args = buildJsonObject { put("path", "/var/log/backup.log") }, content = second.content),
+                TranscriptMessage(role = "assistant", text = "All good."),
+            ),
+            sentAs = listOf(listOf("a"), emptyList(), emptyList(), emptyList()),
+        ).single().copy(status = TypedChatTurn.Status.Sending, turnId = "t", replyRow = null)
+        assertEquals("the read made no detail", 0, first.reads + second.reads)
+        val mine = bubble("a", admitted = true, reply = "All good.").copy(status = TypedChatTurn.Status.Sending, turnId = "t", tools = listOf(call("t1", "live output")), timeline = listOf(TurnMark(0, toolId = "t1")))
+        val after = rowsOntoScreen(listOf(mine), rows(listOf(read), "a" to "started")) { false }.single()
+        assertEquals(listOf("t1", "t2"), after.tools.map { it.id })
+        assertSame("the screen's detail, by id, as the row shows it", mine.tools.single().detail, after.tools.first().detail())
+        assertEquals("the merge made no detail", 0, first.reads + second.reads)
     }
 
     @Test

@@ -179,6 +179,7 @@ data class ToolCall(
                 .ifEmpty { "Tool" }
         }
 
-        private val COMMAND_KEYS = listOf("command", "cmd", "code", "query", "path", "url")
+        /** The argument keys a card's command is read from, in this order (Karga's rows read them over the wire's own call: [commandOf]). */
+        internal val COMMAND_KEYS = listOf("command", "cmd", "code", "query", "path", "url")
     }
 }

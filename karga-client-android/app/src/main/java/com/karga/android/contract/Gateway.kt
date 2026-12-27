@@ -350,9 +350,15 @@ object Gateway {
         return ResumeAnswer(decoded, ResumeIds(pendingOf(result), rowIds))
     }
 
-    /** BL-22: a call an assistant row makes, as the raw wire states it. [args] is its `arguments` read once, when they are the text of a JSON object; else none. */
+    /**
+     * BL-22: a call an assistant row makes, as the raw wire states it. [args] is its `arguments`, read once, when they are
+     * the text of a JSON object; else none. BL-66: read when a row asks for them, not when the call is remembered, and
+     * kept: the row's target and, when the row is opened, its detail read the same object.
+     */
     private class StatedCall(val name: String?, val arguments: String?) {
-        val args: JsonObject? = arguments?.trim()?.takeIf { it.startsWith("{") }?.let { runCatching { GatewayJson.parseToJsonElement(it) }.getOrNull() as? JsonObject }
+        val args: JsonObject? by lazy {
+            arguments?.trim()?.takeIf { it.startsWith("{") }?.let { runCatching { GatewayJson.parseToJsonElement(it) }.getOrNull() as? JsonObject }
+        }
     }
 
     /** BL-22: the calls of an assistant row's `tool_calls`, by id, for the tool rows that answer them. A row the decode drops still made them. */

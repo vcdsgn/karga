@@ -3,9 +3,11 @@ package com.karga.android.ui.karga.chat
 import com.karga.android.contract.generated.ToolCompletePayload
 import com.karga.android.contract.generated.ToolStartPayload
 import com.karga.android.contract.generated.TranscriptMessage
+import com.karga.android.ui.chat.StoredToolDetail
 import com.karga.android.ui.chat.ToolCall
 import com.karga.android.ui.chat.ToolDetail
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
@@ -23,21 +25,24 @@ internal fun toolCallFromStart(payload: ToolStartPayload): ToolCall =
 
 /**
  * A transcript's tool row (BL-22): the call as it ended, read where it happened in a stored chat. The same title and
- * target as the live row, from the same mapping; the target from the arguments where the row has no preview (the raw
- * wire). Its detail has the call's input; its output is the row's `content` where it keeps one (every tool on the
- * session authority's wire; `write_file`, `patch`, `skill_manage` and `clarify` alone on the older one), else none, and
- * the detail says so.
+ * target as the live row, from the same mapping, read for those alone (BL-66): the target from the arguments where the row
+ * has no preview (the raw wire). The detail (F10.03) is not made here, where every call of a whole chat paid for one as
+ * the chat was read, but by the tap that opens the row ([ToolCall.detail]): the call's input; as its output the row's
+ * `content` where it keeps one (every tool on the session authority's wire; `write_file`, `patch`, `skill_manage` and
+ * `clarify` alone on the older one), else none, and the detail says so.
  *
  * [place] is the row's place in the transcript: a row that names no call takes its id from it, so two of them are two
  * rows on the screen, which finds each call by the id of its mark.
  */
 internal fun toolCallFromTranscript(message: TranscriptMessage, place: Int): ToolCall {
     val name = message.name.orEmpty()
-    val call = toolCallFrom(name = name, toolId = message.toolCallId?.takeIf { it.isNotBlank() } ?: "transcript-$place", preview = message.context, argsText = null, args = message.args)
-    val output = toolOutput(message.content, resultText = null)
-    return call.copy(
+    return ToolCall(
+        kind = kindOf(name),
+        title = com.karga.android.domain.ToolCall.defaultTitle(name),
+        target = targetOf(name, preview = message.context, argsText = null, args = message.args),
         running = false,
-        detail = call.detail?.copy(subtitle = toolSubtitle(name, message.content, durationS = null), output = output, storedWithoutOutput = output == null),
+        stored = StoredToolDetail(name, message.args, message.context, message.content),
+        id = message.toolCallId?.takeIf { it.isNotBlank() } ?: "transcript-$place",
     )
 }
 
@@ -62,25 +67,14 @@ internal fun toolDetailFromComplete(payload: ToolCompletePayload): ToolDetail =
  * complete says nothing keeps it.
  */
 internal fun toolCallFrom(name: String, toolId: String, preview: String?, argsText: String?, args: JsonObject?): ToolCall {
-    val card = com.karga.android.domain.ToolCall.fromStart(
-        toolId = toolId,
-        name = name,
-        preview = preview,
-        argsText = argsText,
-        args = args?.mapValues { (it.value as? JsonPrimitive)?.contentOrNull ?: it.value.toString() },
-    )
-    val image = if (name == VISION_TOOL) {
-        (args?.get("image_url") as? JsonPrimitive)?.contentOrNull?.let(::imageName)
-    } else {
-        null
-    }
+    val title = com.karga.android.domain.ToolCall.defaultTitle(name)
     return ToolCall(
         kind = kindOf(name),
-        title = card.title,
-        target = if (image != null) listOf(image, card.command).filter { it.isNotBlank() }.joinToString(" · ") else card.command,
+        title = title,
+        target = targetOf(name, preview, argsText, args),
         running = true,
         detail = ToolDetail(
-            heading = card.title,
+            heading = title,
             subtitle = "",
             inputLanguage = toolInputLanguage(name),
             input = toolInput(name, args, preview),
@@ -88,6 +82,33 @@ internal fun toolCallFrom(name: String, toolId: String, preview: String?, argsTe
         id = toolId,
     )
 }
+
+/** The target of a row: a vision call's image before its command, else the command alone. */
+private fun targetOf(name: String, preview: String?, argsText: String?, args: JsonObject?): String {
+    val command = commandOf(preview, argsText, args)
+    val image = if (name == VISION_TOOL) {
+        (args?.get("image_url") as? JsonPrimitive)?.contentOrNull?.let(::imageName)
+    } else {
+        null
+    }
+    return if (image != null) listOf(image, command).filter { it.isNotBlank() }.joinToString(" · ") else command
+}
+
+/**
+ * preview, else args_text, else the command-ish argument, else the first argument: the legacy card's rule
+ * ([com.karga.android.domain.ToolCall.commandOf]) over the call as the wire holds it. BL-66: read for the keys it needs
+ * and mapping nothing out, since a stored chat reads it for every call.
+ */
+private fun commandOf(preview: String?, argsText: String?, args: JsonObject?): String {
+    preview?.takeIf { it.isNotBlank() }?.let { return it.trim() }
+    argsText?.takeIf { it.isNotBlank() }?.let { return it.trim() }
+    if (args.isNullOrEmpty()) return ""
+    for (key in com.karga.android.domain.ToolCall.COMMAND_KEYS) args[key]?.let(::argument)?.takeIf { it.isNotBlank() }?.let { return it.trim() }
+    return args.values.firstOrNull { argument(it).isNotBlank() }?.let(::argument)?.trim().orEmpty()
+}
+
+/** An argument as a row reads it: a string as it is, anything else as JSON. */
+private fun argument(value: JsonElement): String = (value as? JsonPrimitive)?.contentOrNull ?: value.toString()
 
 private const val VISION_TOOL = "vision_analyze"
 

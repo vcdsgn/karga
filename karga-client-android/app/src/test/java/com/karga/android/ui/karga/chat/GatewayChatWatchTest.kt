@@ -2671,7 +2671,7 @@ class GatewayChatWatchTest {
         assertEquals(TypedChatTurn("From the Mac", "Let me check..", TypedChatTurn.Status.Sending, turnId = "joined"), controller.state.value.turns.last().copy(tools = emptyList(), timeline = emptyList()))
         // BL-22: the tool is the rows' alone, done, with the output its row keeps: nothing was rebuilt from the events
         assertEquals(listOf("tc1"), controller.state.value.turns.last().tools.map { it.id })
-        assertEquals(ToolDetail("Shell", "bash", "shell", "", "ok"), controller.state.value.turns.last().tools.single().detail)
+        assertEquals(ToolDetail("Shell", "bash", "shell", "", "ok"), controller.state.value.turns.last().tools.single().detail())
         h.transport.frame(piece("rt-1", 100, "p1", 1, 21, "!"))
         h.transport.frame(piece("rt-1", 102, "p1", 1, 27, " skipped"))
         settle()
@@ -2971,9 +2971,9 @@ class GatewayChatWatchTest {
         settle()
         val turn = controller.state.value.turns.last()
         assertEquals(listOf("tc1"), turn.tools.map { it.id })
-        assertEquals("df -h", turn.tools.single().detail?.input)
-        assertNull("the transcript keeps no output of it", turn.tools.single().detail?.output)
-        assertTrue(turn.tools.single().detail?.storedWithoutOutput == true)
+        assertEquals("df -h", turn.tools.single().detail()?.input)
+        assertNull("the transcript keeps no output of it", turn.tools.single().detail()?.output)
+        assertTrue(turn.tools.single().detail()?.storedWithoutOutput == true)
         assertEquals(listOf(TurnMark("Let me check.".length, toolId = "tc1")), turn.timeline)
         // live: the same call starts and ends
         h.transport.frame(terminalStart("rt-1", 93, "tc1", "df -h"))
@@ -3009,7 +3009,7 @@ class GatewayChatWatchTest {
         settle()
         val turn = controller.state.value.turns.last()
         assertEquals(listOf("tc1"), turn.tools.map { it.id })
-        assertEquals("the output the row keeps, read as a terminal's result", ToolDetail("Shell", "terminal · exit 0", "shell", "df -h", "ok"), turn.tools.single().detail)
+        assertEquals("the output the row keeps, read as a terminal's result", ToolDetail("Shell", "terminal · exit 0", "shell", "df -h", "ok"), turn.tools.single().detail())
         assertEquals(listOf(TurnMark("Let me check.".length, toolId = "tc1")), turn.timeline)
         // live: the same call starts and ends under its id
         h.transport.frame(terminalStart("rt-1", 93, "tc1", "df -h"))

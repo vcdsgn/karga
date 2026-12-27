@@ -13,6 +13,10 @@ import com.karga.android.ui.karga.chat.KargaAttachState
 import com.karga.android.ui.karga.chat.KargaAttachment
 import com.karga.android.ui.karga.chat.KargaSlashCatalog
 import com.karga.android.ui.karga.chat.picturePreview
+import com.karga.android.ui.karga.chat.toolInput
+import com.karga.android.ui.karga.chat.toolInputLanguage
+import com.karga.android.ui.karga.chat.toolOutput
+import com.karga.android.ui.karga.chat.toolSubtitle
 import java.io.IOException
 import java.util.UUID
 import kotlinx.coroutines.CancellationException
@@ -41,6 +45,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonPrimitive
@@ -1106,18 +1111,23 @@ internal object TurnReasoningCopy {
 
 /**
  * One tool call shown as a row (F10.01). Presentation data only; not a wire DTO. A call that no longer runs and has a
- * [detail] opens the tool detail sheet (F10.03): a finished one with what came back, a stopped one with its input alone.
+ * detail to show ([opensDetail], [detail]) opens the tool detail sheet (F10.03): a finished one with what came back, a
+ * stopped one with its input alone. A live call holds its [detail] from its start; a stored chat's row holds how its
+ * detail is made ([stored]), and makes it when the row is opened (BL-66).
  */
 internal data class ToolCall(
     val kind: Kind,
     val title: String,
     val target: String,
     val running: Boolean,
+    /** A live call's detail, from its start and its complete. Null for a row read from a stored chat, whose detail is [stored] until it is opened. */
     val detail: ToolDetail? = null,
     /** The server's id for the call, so its finish can be matched to this row. Empty for a row without one. */
     val id: String = "",
     /** The turn ended before this call finished (interrupted or stopped): shown as stopped, never spinning on. */
     val stopped: Boolean = false,
+    /** BL-66: how a stored chat's row makes its detail, from the row's own pieces; made by [detail], once. Null for a live call. */
+    val stored: StoredToolDetail? = null,
 ) {
     enum class Kind { File, Terminal }
 
@@ -1132,15 +1142,51 @@ internal data class ToolCall(
      */
     fun settled(finished: ToolDetail?): ToolCall = copy(
         running = false,
-        detail = finished?.let { it.copy(heading = title, input = it.input.ifBlank { detail?.input.orEmpty() }) } ?: detail,
+        detail = finished?.let { it.copy(heading = title, input = it.input.ifBlank { detail()?.input.orEmpty() }) } ?: detail,
     )
 
     /**
      * Only a call that is not running and has a detail opens F10.03. A running call shows its progress inline and has
      * no tap action, so it never opens a blank sheet (design requests, section 17). Since BL-22 every call the port
-     * names carries its input from its start, so a stopped one opens with it.
+     * names carries its input from its start, so a stopped one opens with it. BL-66: a stored chat's row opens with what
+     * it keeps to make, and this makes nothing: the sheet is built by the tap ([detail]).
      */
-    val opensDetail: Boolean get() = !running && detail != null
+    val opensDetail: Boolean get() = !running && (detail != null || stored != null)
+
+    /** The detail the sheet shows (F10.03): the one a live call has, else the one a stored chat's row makes from its pieces, once. Null for a row that has neither. */
+    fun detail(): ToolDetail? = detail ?: stored?.detail()
+}
+
+/**
+ * How a stored chat's row makes its detail (BL-66, F10.03): the row's pieces as the decoded answer holds them, the
+ * tool's name, its arguments, its preview and its content, none copied, and the [ToolDetail] built from them once, when
+ * the row is first opened ([ToolCall.detail]). Reading a transcript makes none: one screen of rows is drawn, where
+ * before every call of the whole chat paid for one as the chat was read. The state keeps no more than it did: a row's
+ * content is the answer's own element, already held.
+ *
+ * Equal to any other of its kind: a row is told apart by what it shows and by its id ([ToolCall]), never by what it
+ * keeps for its detail, so two readings of one chat still compare equal and a state that did not change is not written
+ * again.
+ */
+internal class StoredToolDetail(val name: String, val args: JsonObject?, val preview: String?, val content: JsonElement?) {
+    private val made: ToolDetail by lazy {
+        // as the live row's from its complete ([com.karga.android.ui.karga.chat.toolDetailOf]): the input, and as the output the row's content where it keeps one
+        val output = toolOutput(content, resultText = null)
+        ToolDetail(
+            heading = com.karga.android.domain.ToolCall.defaultTitle(name),
+            subtitle = toolSubtitle(name, content, durationS = null),
+            inputLanguage = toolInputLanguage(name),
+            input = toolInput(name, args, preview),
+            output = output,
+            storedWithoutOutput = output == null,
+        )
+    }
+
+    fun detail(): ToolDetail = made
+
+    override fun equals(other: Any?): Boolean = other is StoredToolDetail
+
+    override fun hashCode(): Int = 0
 }
 
 /**
