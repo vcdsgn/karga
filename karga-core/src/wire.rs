@@ -20,7 +20,7 @@
 //! | `session.activate` | `unknown method` | `session.resume {session_id, profile}`, and its answer is read as a resume's |
 //! | `prompt.submit` without a `submission_id` | taken; but the dashboard's relay repairs the frame, and from then on takes the socket for an old client's (below) | with a minted `submission_id`; one the phone sent is left alone |
 //! | `session.interrupt`, `session.steer` | `stale_generation` | with the chat's `execution_generation`, read from its replies and events; a Stop also holds the queue (`hold_queue`), as Hermes' own client sends it |
-//! | `approval.respond {request_id, choice}` | `invalid_params` | `{session_id, execution_generation, prompt_id, choice}` for a question this server knows ([`Prompts`]), remembered with the chat's generation at that moment (the choice words — `once`, `session`, `always`, `deny` — are the same on both sides); a `profile` the phone sent is kept, else the bot the chat is in, since Hermes routes on it first and strips it for this verb itself |
+//! | `approval.respond {request_id, choice}` | `invalid_params` | `{session_id, execution_generation, prompt_id, choice}` for a question this server knows ([`Prompts`]), remembered with the chat's generation at that moment (the choice words — `once`, `session`, `always`, `deny` — are the same on both sides); a `profile` the phone sent is kept, else the bot the chat is in, since Hermes routes on it first and strips it for this verb itself. An allow of a batched schedule card (`jobs`, 1.1.0) names every row the card showed in `include`; without it Hermes refuses the allow |
 //! | `config.get {key: "provider"}` | `invalid_params` | answered here with what `model.options` reports: the same three keys |
 //!
 //! and a chat opened through the gateway is stored as a plain local chat — nothing says Karga opened it — so
@@ -31,7 +31,9 @@
 //! sent it, and what the relay does for an old client is done here, with the bot named
 //! (`web_server_session_relay_prompts.py`, `OldPromptWire`). Hermes asks through `approval.request` /
 //! `clarify.request` events; the phone gets the request it knows, `{"id": "karga-prompt-<prompt_id>",
-//! "method": "approval" | "clarify", "params": …}` ([`prompt_request`]). The phone's answer — a response frame to
+//! "method": "approval" | "clarify", "params": …}` ([`prompt_request`]). A batched schedule card (1.1.0,
+//! `jobs`) comes with one line per job at the end of its `description`, and an allow names every job in
+//! `include`, by both ways an answer goes up. The phone's answer — a response frame to
 //! that id, or a `clarify.lock` on it — goes up as `approval.respond` / `clarify.respond` with the chat, the
 //! generation the prompt was asked at and, when the chat is in a bot other than the default one, its `profile`:
 //! without it the answer lands in the default bot, where Hermes finds no such prompt. A null or missing answer
@@ -200,7 +202,8 @@ impl Kind {
 }
 
 /// A prompt Hermes asked and has not settled: what an answer needs to name it by. The question and every
-/// answer stay out of it: an id, and where and when it was asked.
+/// answer stay out of it: an id, where and when it was asked, and which rows of a schedule card the phone
+/// was shown.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OpenPrompt {
     pub session: String,
@@ -209,6 +212,9 @@ pub struct OpenPrompt {
     pub kind: Kind,
     /// The bot the chat is in: `None` for the default bot, or until a frame of the phone's said which.
     pub bot: Option<String>,
+    /// The rows of a batched schedule card the phone can be shown (`jobs`, Hermes 1.1.0), by index: an
+    /// allow names them in `include`. Indices alone, as the id above; empty for every other card.
+    pub jobs: Vec<i64>,
 }
 
 /// Enough for every prompt open on a machine's bots at once, and then some; the oldest leave first past it.
@@ -1157,12 +1163,14 @@ impl Wire {
         }
     }
 
-    /// `approval.respond`'s parameters in the canonical shape: the four the authority takes, and the bot the
-    /// chat is in when that is another than the default one. Hermes routes on `profile` before it looks at the
-    /// keys (`gateway/session_controls.py`, `_dispatch_checked`) and strips it for this verb itself
+    /// `approval.respond`'s parameters in the canonical shape: the four the authority takes, the bot the
+    /// chat is in when that is another than the default one, and, for an allow of a batched schedule card,
+    /// every row the phone was shown (`include`, Hermes 1.1.0). Hermes routes on `profile` before it looks at
+    /// the keys (`gateway/session_controls.py`, `_dispatch_checked`) and strips it for this verb itself
     /// (`_PROFILE_IMPLICIT`), so its strict check still passes. A `null`, empty or non-string one names no
     /// bot, and is left out: as a leftover key it would be `invalid_params`. The chat, the generation and the
-    /// bot come from the prompt when the phone's frame lacks them; a profile the phone names wins.
+    /// bot come from the prompt when the phone's frame lacks them; a profile the phone names wins. An
+    /// `include` the phone sent is not passed on: the rows are known here, by what the card showed.
     fn approval_params(&self, params: &Map<String, Value>) -> Option<Map<String, Value>> {
         let request_id = params.get("request_id").and_then(Value::as_str)?;
         let choice = params.get("choice").and_then(Value::as_str)?;
@@ -1196,6 +1204,12 @@ impl Wire {
             });
         if let Some(bot) = bot {
             translated.insert("profile".to_owned(), Value::String(bot));
+        }
+        if let Some(include) = prompt
+            .as_ref()
+            .and_then(|prompt| include_of(prompt, choice))
+        {
+            translated.insert("include".to_owned(), json!(include));
         }
         Some(translated)
     }
@@ -1276,9 +1290,9 @@ impl Wire {
     }
 
     /// The gateway's respond call for the phone's answer to `prompt`: the chat, the generation the prompt was
-    /// asked at (when this side knows it), the answer, and the bot when the chat is in one other than the
-    /// default. Minted in this socket's name, so the reply is known to be ours (`minted_reply`); the card
-    /// counts as answered here.
+    /// asked at (when this side knows it), the answer, the bot when the chat is in one other than the
+    /// default, and the rows an allow of a batched schedule card keeps. Minted in this socket's name, so the
+    /// reply is known to be ours (`minted_reply`); the card counts as answered here.
     fn respond(&mut self, prompt_id: &str, prompt: &OpenPrompt, answer: Value) -> Option<String> {
         let generation = [Some(prompt.generation), self.generation(&prompt.session)]
             .into_iter()
@@ -1288,6 +1302,13 @@ impl Wire {
             .as_object()?
             .clone();
         params.extend(answer.as_object()?.clone());
+        if let Some(include) = answer
+            .get("choice")
+            .and_then(Value::as_str)
+            .and_then(|choice| include_of(prompt, choice))
+        {
+            params.insert("include".to_owned(), json!(include));
+        }
         let bots = self.shared.roster.get();
         if let Some(bot) = prompt
             .bot
@@ -1465,6 +1486,7 @@ impl Wire {
                     generation,
                     kind: question.kind,
                     bot,
+                    jobs: question.jobs,
                 },
             );
         }
@@ -1870,6 +1892,7 @@ impl Wire {
                     generation,
                     kind,
                     bot,
+                    jobs: jobs_in(&payload).iter().map(|job| job.index).collect(),
                 },
             );
             self.cards.insert(&id, Card::Up);
@@ -1947,13 +1970,14 @@ fn generation_in(frame: &Value) -> Option<i64> {
     .find_map(Value::as_i64)
 }
 
-/// One question a frame carries: its id, its chat, the generation it was asked at when the frame says, and
-/// which call answers it.
+/// One question a frame carries: its id, its chat, the generation it was asked at when the frame says,
+/// which call answers it, and the rows of a batched schedule card it lists (`jobs_in`).
 struct Question {
     id: String,
     session: String,
     generation: Option<i64>,
     kind: Kind,
+    jobs: Vec<i64>,
 }
 
 /// The questions a frame carries: the backend's own request (a string id, `approval` or `clarify`), the event
@@ -1992,6 +2016,7 @@ fn questions_in(frame: &Value, session: &Option<String>) -> Vec<Question> {
             generation: generation
                 .or_else(|| value.get("execution_generation").and_then(Value::as_i64)),
             kind,
+            jobs: jobs_in(value).iter().map(|job| job.index).collect(),
         });
     }
     let mut out = Vec::new();
@@ -2060,6 +2085,11 @@ fn questions_in(frame: &Value, session: &Option<String>) -> Vec<Question> {
 /// none; and an approval's `timeout_s` is what Hermes says is left of it (`remaining_s`, rounded down: a
 /// snapshot's entry carries it for a prompt with a deadline) where it says, else the timeout it was asked
 /// with.
+///
+/// A batched schedule card (`jobs`, Hermes 1.1.0) is shown whole: its description ends in one line per row,
+/// `1. <name>: <summary>`, after an empty line, unless the description has every row's summary already, as Hermes'
+/// own turn-end card does (`tools/cronjob_turn_proposals.py`, `_ask`). The rows and `why` stay here; the
+/// rows the phone was shown are the ones an allow may name ([`include_of`]).
 fn prompt_request(kind: Kind, session: &str, prompt_id: &str, payload: &Value) -> Value {
     let params = match kind {
         Kind::Approval => {
@@ -2072,6 +2102,27 @@ fn prompt_request(kind: Kind, session: &str, prompt_id: &str, payload: &Value) -
                 if let Some(value) = said(key) {
                     params.insert(key.to_owned(), value.clone());
                 }
+            }
+            let jobs = jobs_in(payload);
+            let text = params
+                .get("description")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            // by the whole summary: a short name can stand in any text, and a job not shown must not be allowed
+            let shown = |job: &Job| !job.summary.is_empty() && text.contains(job.summary);
+            if !jobs.is_empty() && !jobs.iter().all(shown) {
+                let lines: Vec<String> = jobs
+                    .iter()
+                    .map(|job| match job.summary.is_empty() {
+                        true => format!("{}. {}", job.index, job.name),
+                        false => format!("{}. {}: {}", job.index, job.name, job.summary),
+                    })
+                    .collect();
+                let description = match text.trim_end() {
+                    "" => lines.join("\n"),
+                    said => format!("{said}\n\n{}", lines.join("\n")),
+                };
+                params.insert("description".to_owned(), Value::String(description));
             }
             if let Some(left) = payload.get("remaining_s").and_then(Value::as_f64) {
                 params.insert("timeout_s".to_owned(), json!(left.floor() as i64));
@@ -2145,6 +2196,48 @@ fn text_of(value: Option<&Value>) -> String {
         Some(Value::String(text)) => text.clone(),
         Some(other) => other.to_string(),
     }
+}
+
+/// One row of a batched schedule card (`jobs`, Hermes 1.1.0) as the phone can be shown it.
+struct Job<'a> {
+    /// 1-based, as Hermes numbers them and as `include` names them.
+    index: i64,
+    name: &'a str,
+    summary: &'a str,
+}
+
+/// The rows of a card's `jobs` that can be shown: an integer index and a name that is not empty. A summary
+/// that is absent, null or not a string is empty. A row without them is no row the phone could see, and is
+/// left out everywhere: not listed, and not named in an allow.
+fn jobs_in(payload: &Value) -> Vec<Job<'_>> {
+    payload
+        .get("jobs")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|job| {
+            let name = job.get("name")?.as_str()?;
+            if name.is_empty() {
+                return None;
+            }
+            Some(Job {
+                index: job.get("index")?.as_i64()?,
+                name,
+                summary: job
+                    .get("summary")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default(),
+            })
+        })
+        .collect()
+}
+
+/// The rows an allow of a batched schedule card keeps, for `include` (Hermes 1.1.0 refuses an allow without
+/// it, and an `include` on any other card): every row the phone was shown, by index. A deny takes none, and
+/// so does a card with no row to show: then Hermes refuses the allow, as it did before.
+fn include_of<'a>(prompt: &'a OpenPrompt, choice: &str) -> Option<&'a [i64]> {
+    (prompt.kind == Kind::Approval && choice != "deny" && !prompt.jobs.is_empty())
+        .then_some(prompt.jobs.as_slice())
 }
 
 /// An answer from the phone to a question this server no longer knows (settled, or never seen here): nothing
@@ -3411,6 +3504,7 @@ mod tests {
                 generation: 4,
                 kind: Kind::Clarify,
                 bot: None,
+                jobs: vec![],
             }),
             "the ledger keeps the chat, the generation and the kind, and no question"
         );
@@ -4598,6 +4692,7 @@ mod tests {
                 generation: 4,
                 kind: Kind::Approval,
                 bot: None,
+                jobs: vec![],
             })
         );
         assert_eq!(
@@ -5135,5 +5230,286 @@ mod tests {
             json!({"jsonrpc":"2.0","id":15,"result":{"voice_stopped":true,"user_row_id":7}})
                 .to_string();
         assert_eq!(to_phone(&mut wire, frame.clone()), frame);
+    }
+
+    // ── BL-60: several scheduled jobs in one approval can be allowed ─────────────────────────────
+
+    #[test]
+    fn a_job_whose_short_name_stands_in_the_text_by_accident_is_listed() {
+        let mut wire = canonical();
+        let jobs = json!([{"index":1,"name":"a","summary":"runs a script"},{"index":2,"name":"job","summary":""}]);
+        let card: Value = serde_json::from_str(&to_phone(&mut wire, schedule_card("pr-1", jobs, "Schedule these 2 jobs:"))).unwrap();
+        assert_eq!(card["params"]["description"], "Schedule these 2 jobs:\n\n1. a: runs a script\n2. job");
+    }
+
+    /// A batched schedule card as Hermes 1.1.0 asks it (`tools/cronjob_turn_proposals.py`, `_ask`;
+    /// `gateway/session_pending_controls.py`, `register`): `approval_kind` and `jobs`, one row per job, at
+    /// generation 4 in CHAT, with the description given.
+    fn schedule_card(id: &str, jobs: Value, description: &str) -> String {
+        event(
+            "approval.request",
+            json!({"kind":"approval","prompt_id":id,"execution_generation":4,"approval_kind":"schedule","command":"<cronjob_manage> (schedule \"Backup\")","description":description,"choices":["once","deny","session","always"],"jobs":jobs,"why":"You asked for these in this chat."}),
+        )
+    }
+
+    /// Two jobs as Hermes lists them: the summary is its own `_summary` of the job.
+    fn two_jobs() -> Value {
+        json!([
+            {"index":1,"name":"Backup","summary":"\"Backup\" (daily 09:00): copy the folder"},
+            {"index":2,"name":"Report","summary":"\"Report\" (weekly Mon 09:00): write the report"}
+        ])
+    }
+
+    /// The description of a card that said nothing of a job by name, with the two jobs listed.
+    const TWO_LISTED: &str = "Schedule these 2 jobs:\n\n1. Backup: \"Backup\" (daily 09:00): copy the folder\n2. Report: \"Report\" (weekly Mon 09:00): write the report";
+
+    /// The card the phone gets lists the jobs by name and summary, and carries neither `jobs`, `why` nor
+    /// `approval_kind`; an allow names every job in `include`, by both ways an answer goes up; a deny takes
+    /// none, and a card without jobs never gets the key.
+    #[test]
+    fn an_allow_of_a_schedule_card_names_its_jobs_and_a_deny_or_a_card_without_jobs_names_none() {
+        let mut wire = canonical();
+        // By method, as the app answers an approval.
+        let card: Value =
+            serde_json::from_str(&to_phone(&mut wire, schedule_card("pr-1", two_jobs(), "Schedule these 2 jobs:")))
+                .unwrap();
+        assert_eq!(
+            card["params"]["description"], TWO_LISTED,
+            "the jobs are listed, one line each, after an empty line"
+        );
+        for kept in ["jobs", "why", "approval_kind"] {
+            assert!(
+                card["params"].get(kept).is_none(),
+                "{kept} stays between Hermes and karga-core"
+            );
+        }
+        assert_eq!(
+            wire.shared.prompts.get("pr-1").map(|prompt| prompt.jobs),
+            Some(vec![1, 2]),
+            "the ledger keeps the indices alone"
+        );
+        let out = rewritten(wire.on_phone_frame(json!({"jsonrpc":"2.0","id":9,"method":"approval.respond","params":{"request_id":"pr-1","choice":"once"}}).to_string()));
+        assert_eq!(
+            out["params"],
+            json!({"session_id":CHAT,"execution_generation":4,"prompt_id":"pr-1","choice":"once","include":[1,2]}),
+            "an allow by method names every job"
+        );
+        // By response frame.
+        to_phone(&mut wire, schedule_card("pr-2", two_jobs(), "Schedule these 2 jobs:"));
+        let out = rewritten(wire.on_phone_frame(response("karga-prompt-pr-2", json!({"choice":"session"}))));
+        assert_eq!(
+            out["params"],
+            json!({"session_id":CHAT,"execution_generation":4,"prompt_id":"pr-2","choice":"session","include":[1,2]}),
+            "an allow by response frame names every job"
+        );
+        // A deny takes none, by both ways; so does no choice at all, which is a deny.
+        to_phone(&mut wire, schedule_card("pr-3", two_jobs(), "Schedule these 2 jobs:"));
+        let out = rewritten(wire.on_phone_frame(json!({"jsonrpc":"2.0","id":10,"method":"approval.respond","params":{"request_id":"pr-3","choice":"deny"}}).to_string()));
+        assert_eq!(
+            out["params"],
+            json!({"session_id":CHAT,"execution_generation":4,"prompt_id":"pr-3","choice":"deny"}),
+            "a deny by method"
+        );
+        to_phone(&mut wire, schedule_card("pr-4", two_jobs(), "Schedule these 2 jobs:"));
+        let out = rewritten(wire.on_phone_frame(response("karga-prompt-pr-4", json!({"choice":""}))));
+        assert_eq!(
+            out["params"],
+            json!({"session_id":CHAT,"execution_generation":4,"prompt_id":"pr-4","choice":"deny"}),
+            "a deny by response frame"
+        );
+        // A card without jobs never gets the key, by both ways.
+        ask(&mut wire, "approval", "pr-5");
+        let out = rewritten(wire.on_phone_frame(json!({"jsonrpc":"2.0","id":11,"method":"approval.respond","params":{"request_id":"pr-5","choice":"once"}}).to_string()));
+        assert_eq!(
+            out["params"],
+            json!({"session_id":CHAT,"execution_generation":4,"prompt_id":"pr-5","choice":"once"}),
+            "a card without jobs, by method"
+        );
+        ask(&mut wire, "approval", "pr-6");
+        let out = rewritten(wire.on_phone_frame(response("karga-prompt-pr-6", json!({"choice":"once"}))));
+        assert_eq!(
+            out["params"],
+            json!({"session_id":CHAT,"execution_generation":4,"prompt_id":"pr-6","choice":"once"}),
+            "a card without jobs, by response frame"
+        );
+    }
+
+    /// A schedule card that waited when the chat was opened, or when the socket came back, is listed with
+    /// its jobs too: from a resume's `prompts` and from a replay's events; and an answer names them.
+    #[test]
+    fn a_schedule_card_is_listed_with_its_jobs_from_a_resume_and_from_a_replay() {
+        let mut wire = canonical();
+        let mut waiting = listed("approval", "pr-1");
+        waiting["approval_kind"] = json!("schedule");
+        waiting["description"] = json!("Schedule these 2 jobs:");
+        waiting["jobs"] = two_jobs();
+        let out = resume_answer(&mut wire, resumable(json!([waiting]), json!([])));
+        let open = &out["result"]["open_requests"][0];
+        assert_eq!(open["params"]["description"], TWO_LISTED, "from a resume");
+        assert!(open["params"].get("jobs").is_none());
+        assert_eq!(
+            wire.shared.prompts.get("pr-1").map(|prompt| prompt.jobs),
+            Some(vec![1, 2]),
+            "the listing fills the ledger"
+        );
+        let out = rewritten(wire.on_phone_frame(json!({"jsonrpc":"2.0","id":9,"method":"approval.respond","params":{"request_id":"pr-1","choice":"always"}}).to_string()));
+        assert_eq!(out["params"]["include"], json!([1, 2]), "answered from the listing");
+        // From a replay's events.
+        let mut asked = listed("approval", "pr-2");
+        asked["approval_kind"] = json!("schedule");
+        asked["description"] = json!("Schedule these 2 jobs:");
+        asked["jobs"] = two_jobs();
+        let out = replay_answer(&mut wire, replayed(json!([recorded("approval.request", asked, 1)])));
+        let open = &out["result"]["open_requests"][0];
+        assert_eq!(open["params"]["description"], TWO_LISTED, "from a replay");
+        assert_eq!(
+            wire.shared.prompts.get("pr-2").map(|prompt| prompt.jobs),
+            Some(vec![1, 2]),
+            "the replay fills the ledger"
+        );
+        let out = rewritten(wire.on_phone_frame(response("karga-prompt-pr-2", json!({"choice":"once"}))));
+        assert_eq!(out["params"]["include"], json!([1, 2]), "answered from the replay");
+    }
+
+    /// A row with no integer index or no name cannot be shown, so it is neither listed nor included: nobody
+    /// may allow a job the card did not show. A row whose summary is empty is named alone. A card none of
+    /// whose rows can be read comes as it was, and its allow goes up without `include`, for Hermes to refuse
+    /// as it did before.
+    #[test]
+    fn an_unreadable_row_is_neither_shown_nor_included() {
+        let mut wire = canonical();
+        let jobs = json!([
+            {"index":1,"name":"Backup","summary":""},
+            {"index":"2","name":"Report","summary":"a string for an index"},
+            {"index":3,"name":null,"summary":"no name"},
+            {"name":"NoIndex","summary":"no index"},
+            {"index":5,"summary":"no name key"},
+            {"index":6,"name":7,"summary":"a number for a name"}
+        ]);
+        let card: Value =
+            serde_json::from_str(&to_phone(&mut wire, schedule_card("pr-1", jobs, "Schedule these jobs:")))
+                .unwrap();
+        assert_eq!(
+            card["params"]["description"],
+            "Schedule these jobs:\n\n1. Backup",
+            "the readable row alone, by name"
+        );
+        assert_eq!(
+            wire.shared.prompts.get("pr-1").map(|prompt| prompt.jobs),
+            Some(vec![1])
+        );
+        let out = rewritten(wire.on_phone_frame(response("karga-prompt-pr-1", json!({"choice":"once"}))));
+        assert_eq!(out["params"]["include"], json!([1]), "only the row that was shown");
+        // None readable: the card as it came, and no `include`.
+        let card: Value = serde_json::from_str(&to_phone(
+            &mut wire,
+            schedule_card("pr-2", json!([{"index":"1","name":"X"},{"index":2}]), "Schedule these jobs:"),
+        ))
+        .unwrap();
+        assert_eq!(card["params"]["description"], "Schedule these jobs:", "as it came");
+        assert_eq!(
+            wire.shared.prompts.get("pr-2").map(|prompt| prompt.jobs),
+            Some(vec![])
+        );
+        let out = rewritten(wire.on_phone_frame(json!({"jsonrpc":"2.0","id":9,"method":"approval.respond","params":{"request_id":"pr-2","choice":"once"}}).to_string()));
+        assert_eq!(
+            out["params"],
+            json!({"session_id":CHAT,"execution_generation":4,"prompt_id":"pr-2","choice":"once"}),
+            "no include: Hermes refuses the allow, as before"
+        );
+    }
+
+    /// Hermes' own turn-end card names every job in its description already: the jobs are not said twice, and
+    /// an allow still names them all. A description that names only some says all of them again, one line
+    /// each.
+    #[test]
+    fn a_description_that_names_every_job_does_not_say_them_again() {
+        let mut wire = canonical();
+        let said = "Schedule these 2 jobs:\n1. \"Backup\" (daily 09:00): copy the folder\n2. \"Report\" (weekly Mon 09:00): write the report\nYou asked for these in this chat.";
+        let card: Value =
+            serde_json::from_str(&to_phone(&mut wire, schedule_card("pr-1", two_jobs(), said))).unwrap();
+        assert_eq!(card["params"]["description"], said, "as Hermes said it");
+        let out = rewritten(wire.on_phone_frame(response("karga-prompt-pr-1", json!({"choice":"once"}))));
+        assert_eq!(out["params"]["include"], json!([1, 2]), "every row shown is named");
+        // No description at all: the lines alone.
+        let mut bare: Value = serde_json::from_str(&schedule_card("pr-2", two_jobs(), "")).unwrap();
+        bare["params"]["payload"].as_object_mut().unwrap().remove("description");
+        let card: Value = serde_json::from_str(&to_phone(&mut wire, bare.to_string())).unwrap();
+        assert_eq!(
+            card["params"]["description"],
+            TWO_LISTED.strip_prefix("Schedule these 2 jobs:\n\n").unwrap(),
+            "one line per job, and nothing before them"
+        );
+        // Some named: all of them are listed.
+        let partly = "Schedule \"Backup\" and another one:";
+        let card: Value = serde_json::from_str(&to_phone(&mut wire, schedule_card("pr-3", two_jobs(), partly))).unwrap();
+        assert_eq!(
+            card["params"]["description"],
+            format!("{partly}\n\n{}", TWO_LISTED.splitn(3, '\n').nth(2).unwrap()),
+            "one line per job"
+        );
+    }
+
+    /// The ledger is every socket's and every bot's: a card shown in another bot, answered on a new socket
+    /// after a reconnect, goes up with its bot and its jobs, by both ways.
+    #[test]
+    fn a_schedule_card_in_another_bot_is_answered_with_its_jobs_on_a_new_socket() {
+        let shared = two_bots_shared();
+        let mut first = Wire::new(shared.clone());
+        to_phone(&mut first, READY_CANONICAL.to_owned());
+        opened_in_ops(&mut first);
+        to_phone(&mut first, schedule_card("pr-1", two_jobs(), "Schedule these 2 jobs:"));
+        to_phone(&mut first, schedule_card("pr-2", two_jobs(), "Schedule these 2 jobs:"));
+        drop(first);
+        let mut second = Wire::new(shared);
+        to_phone(&mut second, READY_CANONICAL.to_owned());
+        let out = rewritten(second.on_phone_frame(json!({"jsonrpc":"2.0","id":9,"method":"approval.respond","params":{"request_id":"pr-1","choice":"once"}}).to_string()));
+        assert_eq!(
+            out["params"],
+            json!({"session_id":CHAT,"execution_generation":4,"prompt_id":"pr-1","choice":"once","profile":"ops","include":[1,2]}),
+            "by method, from the ledger"
+        );
+        let out = rewritten(second.on_phone_frame(response("karga-prompt-pr-2", json!({"choice":"once"}))));
+        assert_eq!(
+            out["params"],
+            json!({"session_id":CHAT,"execution_generation":4,"prompt_id":"pr-2","choice":"once","profile":"ops","include":[1,2]}),
+            "by response frame, from the ledger"
+        );
+    }
+
+    /// An allow refused as `stale_generation` is sent once more with the generation Hermes named, and
+    /// `include` goes up with it again. By method the refusal is the phone's and the app asks again: that
+    /// answer names the jobs too.
+    #[test]
+    fn an_allow_sent_again_after_a_stale_generation_keeps_include() {
+        let mut wire = canonical();
+        let stale = |id: Value, generation: i64| {
+            json!({"jsonrpc":"2.0","id":id,"error":{"code":4001,"message":"stale_generation","data":{"reason":"stale_generation","execution_generation":generation}}}).to_string()
+        };
+        to_phone(&mut wire, schedule_card("pr-1", two_jobs(), "Schedule these 2 jobs:"));
+        let sent = rewritten(wire.on_phone_frame(response("karga-prompt-pr-1", json!({"choice":"once"}))));
+        let FromHermes::ToHermes(again) =
+            wire.on_hermes_frame(stale(sent["id"].clone(), 5))
+        else {
+            panic!("sent again");
+        };
+        let again: Value = serde_json::from_str(&again).unwrap();
+        assert_eq!(
+            again["params"],
+            json!({"session_id":CHAT,"execution_generation":5,"prompt_id":"pr-1","choice":"once","include":[1,2]}),
+            "the same call, at the generation Hermes named, `include` and all"
+        );
+        // By method: the refusal reaches the phone, and the app's answer again names the jobs.
+        to_phone(&mut wire, schedule_card("pr-2", two_jobs(), "Schedule these 2 jobs:"));
+        let sent = rewritten(wire.on_phone_frame(json!({"jsonrpc":"2.0","id":9,"method":"approval.respond","params":{"session_id":CHAT,"request_id":"pr-2","choice":"once"}}).to_string()));
+        assert_eq!(sent["id"], 9, "the phone's own frame, translated");
+        let out: Value = serde_json::from_str(&to_phone(&mut wire, stale(json!(9), 5))).unwrap();
+        assert_eq!(out["error"]["message"], "stale_generation", "the refusal is the phone's");
+        let out = rewritten(wire.on_phone_frame(json!({"jsonrpc":"2.0","id":10,"method":"approval.respond","params":{"session_id":CHAT,"request_id":"pr-2","choice":"once"}}).to_string()));
+        assert_eq!(
+            out["params"]["include"],
+            json!([1, 2]),
+            "the app's own answer again names the jobs"
+        );
     }
 }

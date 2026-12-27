@@ -809,6 +809,48 @@ def t_approval_clarify(g, tmp):
 
 
 @drained
+def t_schedule_card(g, tmp):
+    """A batched schedule card (`schedule <n>`, Hermes 1.1.0's turn-end card): its `jobs`, and `include` judged as
+    `PendingControls._include` judges it; the reply says what was kept."""
+    c = client(g)
+    sid = chat(g, c)
+    submit(c, sid, "schedule 3")
+    req = c.event("approval.request", sid)["params"]
+    gen, row = req["execution_generation"], req["payload"]
+    base = {"session_id": sid, "execution_generation": gen, "prompt_id": row["prompt_id"]}
+    eq((row["approval_kind"], [j["index"] for j in row["jobs"]]), ("schedule", [1, 2, 3]), "a batched schedule card")
+    check(all(row["description"].count(j["name"]) == 1 for j in row["jobs"]), row["description"])  # each job named once
+    refused(lambda: c.call("approval.respond", {**base, "choice": "once"}), 4001, "invalid_params")  # an allow names its jobs
+    for include in ([], [4], ["1"], [True], 1, None):
+        refused(lambda: c.call("approval.respond", {**base, "choice": "once", "include": include}), 4001, "invalid_params")
+    refused(lambda: c.call("approval.respond", {**base, "choice": "deleted", "include": [1]}), 4001, "invalid_params")  # not a choice
+    eq(c.call("session.resume", {"session_id": sid})["prompts"][0]["jobs"], row["jobs"], "the snapshot lists the jobs")
+    eq(c.call("approval.respond", {**base, "choice": "session", "include": [3, 1, 3]}), {"status": "resolved", "prompt_id": base["prompt_id"]},
+       "the kept jobs, each a row's")
+    eq(reply_of(c, sid), "SAVED 1,3", "the reply says what was kept, once each and in order")
+    c.event("message.complete", sid)
+    # A deny takes none, with or without an `include`.
+    for said in ({}, {"include": [2]}):
+        submit(c, sid, "schedule 2")
+        req = c.event("approval.request", sid)["params"]
+        eq(c.call("approval.respond", {"session_id": sid, "execution_generation": req["execution_generation"],
+                                       "prompt_id": req["payload"]["prompt_id"], "choice": "deny", **said}),
+           {"status": "resolved", "prompt_id": req["payload"]["prompt_id"]}, "a deny")
+        eq(reply_of(c, sid), "rejected", "nothing kept")
+        c.event("message.complete", sid)
+    # A lone job is a card without `jobs`, as Hermes' own: an `include` on it is refused, an allow needs none.
+    submit(c, sid, "schedule 1")
+    req = c.event("approval.request", sid)["params"]
+    check("jobs" not in req["payload"], req["payload"])
+    base = {"session_id": sid, "execution_generation": req["execution_generation"], "prompt_id": req["payload"]["prompt_id"]}
+    refused(lambda: c.call("approval.respond", {**base, "choice": "once", "include": [1]}), 4001, "invalid_params")
+    eq(c.call("approval.respond", {**base, "choice": "once"}), {"status": "resolved", "prompt_id": base["prompt_id"]}, "allowed as a command is")
+    eq(reply_of(c, sid), "SAVED 1", "its one job")
+    c.event("message.complete", sid)
+    c.close()
+
+
+@drained
 def t_verbs(g, tmp):
     c = client(g)
     sid = chat(g, c)
@@ -1126,6 +1168,14 @@ def t_karga_core():
             out = phone.call("approval.respond", {"session_id": sid, "request_id": card["params"]["request_id"], "choice": "once"})
             eq(out.get("resolved"), 1, "approval.respond as the phone sends it")
             eq(reply_of(phone, sid), "run it", "the approved text")
+            phone.event("message.complete", sid)
+            # a batched schedule card: the card names each job once, and the app's answer, which names no job, keeps them all
+            submit(phone, sid, "schedule 2")
+            card = phone.asked("approval")
+            check("jobs" not in card["params"] and card["params"]["description"].count("Job ") == 2, card["params"]["description"])
+            out = phone.call("approval.respond", {"session_id": sid, "request_id": card["params"]["request_id"], "choice": "once"})
+            eq(out.get("resolved"), 1, "an allow with no `include`, as every installed app sends it")
+            eq(reply_of(phone, sid), "SAVED 1,2", "both jobs kept")
             phone.event("message.complete", sid)
             # the second bot: answered by a response frame, which names neither chat nor bot
             ops = phone.call("session.create", {"source": "karga", "profile": "ops"})["session_id"]

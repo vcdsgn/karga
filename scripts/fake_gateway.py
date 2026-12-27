@@ -535,15 +535,15 @@ class Session:
 # ───────────────────────────── the scripted bot ─────────────────────────────
 
 
-VERBS = {"say", "whole", "think", "long", "story", "tool", "approve", "ask", "job", "picture", "fail"}
+VERBS = {"say", "whole", "think", "long", "story", "tool", "approve", "ask", "schedule", "job", "picture", "fail"}
 
 
 def plan(text):
     """The steps of a turn as the bot reads the prompt: a list of `(delay, verb, argument)`.
 
     The first line decides, after an optional `after <seconds>`: `say <text>`, `whole <text>`, `think <text>`, `long <n paragraphs>`,
-    `story <n> <last>`, `tool <name>`, `approve <command>`, `ask <question>[a/b]`, `job <seconds> <text>`, `picture`,
-    `fail <reason>`; any other line is echoed back.
+    `story <n> <last>`, `tool <name>`, `approve <command>`, `ask <question>[a/b]`, `schedule <n jobs>`, `job <seconds> <text>`,
+    `picture`, `fail <reason>`; any other line is echoed back.
     """
     lines = [line.strip() for line in text.splitlines() if line.strip()]
     first, delay = lines[0] if lines else "", 0.0
@@ -691,6 +691,25 @@ class Turn:
         if not self.stop.is_set():
             self.say("SKIPPED" if not p["answer"].strip() else f"CHOSE {p['answer']}")  # an empty answer is a skip
 
+    def schedule(self, arg):
+        """`schedule <n>`: the card of n proposed jobs, as Hermes' turn-end card (`tools/cronjob_turn_proposals.py`, `_ask`):
+        the description names each job and, for more than one, `jobs` lists them (`approval_kind: schedule`); a lone job is
+        a card without `jobs`, as there. The reply says what was kept (`SAVED 1,2`), or `rejected`."""
+        n = max(1, int(arg))
+        jobs = [{"index": i, "name": f"Job {i}", "summary": f"\"Job {i}\" (daily 09:00): do thing {i}"} for i in range(1, n + 1)]
+        description = (f"Schedule {jobs[0]['summary']}\nYou asked for it in this chat." if n == 1 else
+                       "\n".join([f"Schedule these {n} jobs:", *(f"{j['index']}. {j['summary']}" for j in jobs),
+                                  "You asked for it in this chat."]))
+        fields = {"command": f"<cronjob_manage> (schedule \"{jobs[0]['name']}\")", "description": description,
+                  "choices": ["once", "deny", "session", "always"], "approval_kind": "schedule", "why": "You asked for it in this chat."}
+        if n > 1:
+            fields["jobs"] = jobs
+        p = self.s.ask("approval", fields)
+        p["event"].wait()
+        if not self.stop.is_set():
+            kept = p["include"] if p.get("include") is not None else list(range(1, n + 1))
+            self.say("rejected" if p["answer"] == "deny" else "SAVED " + ",".join(str(i) for i in kept))
+
     def job(self, arg):
         """The turn ends at once with `started`; `seconds` later the bot starts a turn of its own with the text, in one
         final send."""
@@ -716,6 +735,25 @@ class Turn:
 
 
 # ───────────────────────────── one bot ─────────────────────────────
+
+
+def include_of(row, params, choice):
+    """The jobs an allow of a batched schedule card keeps, as Hermes 1.1.0's `PendingControls._include` judges it
+    (`gateway/session_pending_controls.py`): None for a card without `jobs`, and for a deny, which takes none; else the
+    sorted indices, each one a row's. A card that lists jobs is refused without `include` on an allow (never read as
+    "every job"), and so is an `include` on a card that lists none, or one that is not a non-empty list of its rows."""
+    jobs = row.get("jobs")
+    if "include" not in params:
+        if jobs and choice != "deny":
+            raise Refusal("invalid_params")
+        return None
+    indices = {job["index"] for job in jobs or ()}
+    include = params["include"]
+    if (not indices or not isinstance(include, list) or not include
+            or any(type(i) is not int or i not in indices for i in include)):
+        raise Refusal("invalid_params")
+    return sorted(set(include))
+
 
 CREATE_SOURCES = ["cli", "tui", "gui", "acp", "tool", "oneshot"]
 
@@ -1173,8 +1211,8 @@ class Bot:
     def respond(self, sock, p, kind):
         """The answer to a running turn's prompt, checked as `SessionAuthority.respond` then `PendingControls.respond`
         check it: the chat, the subscription, a running turn of that generation, the prompt id; then a prompt that is
-        gone is `already_resolved`, never a refusal. An approval takes one of its choices and no `include` (its card has
-        no jobs); a question takes any text, and empty is a skip."""
+        gone is `already_resolved`, never a refusal. An approval takes one of its choices, and a card that lists `jobs`
+        takes `include` on an allow, as `include_of` judges it; a question takes any text, and empty is a skip."""
         s = self.chat(p["session_id"])
         self.g.require_sub(sock, s.id)
         gen, pid = p["execution_generation"], p["prompt_id"]
@@ -1190,10 +1228,12 @@ class Bot:
             prompt = s.prompts.get(pid)
             if prompt is None:
                 return {"status": "already_resolved", "prompt_id": pid}
-            if prompt["kind"] != kind or "include" in p or not isinstance(answer, str):
+            if prompt["kind"] != kind or not isinstance(answer, str):
                 raise Refusal("invalid_params")
-            if kind == "approval" and answer not in prompt["row"]["choices"]:
-                raise Refusal("invalid_params")
+            if kind == "approval":
+                if answer not in prompt["row"]["choices"]:
+                    raise Refusal("invalid_params")
+                prompt["include"] = include_of(prompt["row"], p, answer)
         s.settle(prompt, answer)
         return {"status": "resolved", "prompt_id": pid}
 

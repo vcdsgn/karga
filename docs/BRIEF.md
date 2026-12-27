@@ -154,11 +154,11 @@ Written 2026-12-22 from a read of the whole repository at `a2ff4516`, the open i
 
 | Lane | Files | Order |
 | --- | --- | --- |
-| Chat core | `A/ui/karga/chat/GatewayChatPort.kt`, `A/ui/chat/TypedChat.kt` | BL-61, BL-54, BL-57, BL-56, BL-40, BL-31, BL-32 |
-| Notices | `A/notify/`, `A/ClientRuntime.kt`, `A/MainActivity.kt` | BL-67, BL-62, BL-68, BL-35, BL-33 |
+| Chat core | `A/ui/karga/chat/GatewayChatPort.kt`, `A/ui/chat/TypedChat.kt` | BL-54, BL-57, BL-56, BL-40, BL-31, BL-32 |
+| Notices | `A/notify/`, `A/ClientRuntime.kt`, `A/MainActivity.kt` | BL-62, BL-68, BL-35, BL-33 |
 | Screens | `A/ui/chat/KargaChatScreen.kt`, `KargaChatStage.kt`, `KargaChatsHost.kt` | BL-65, BL-64, then BL-36, BL-37, BL-46 |
 | Mac | `karga-client-macos/` | BL-50, BL-51, BL-52 |
-| Any | tools, CI, single files | BL-17, BL-30, BL-34, BL-38, BL-39, BL-42 to BL-45, BL-47, BL-53, BL-55, BL-60 |
+| Any | tools, CI, single files | BL-17, BL-30, BL-34, BL-38, BL-39, BL-42 to BL-45, BL-47, BL-53, BL-55 |
 
 **Release gates.** The app is ready for people other than V when stages 1 and 2 are done, BL-30's numbers are recorded and BL-42's scenarios pass on a device. Stage 3 and 4 items that are left then are known and listed, not discovered by users.
 
@@ -185,20 +185,6 @@ Lane: notices · Size S · Priority 2 · New · Seen on a device
 **Tests.** `NotificationCoordinator`: an open request in another chat, in the chat on screen, in a muted bot, and one answered before the app is left.
 
 **Done.** On a device, the same steps bring the notice.
-
-#### BL-60 Several scheduled jobs in one approval can be allowed
-Lane: any · Size M · Priority 1 · New · *Read*, on Hermes v1.1.0
-
-**Why.** Since 1.1.0 the bot can ask once for several scheduled jobs: an `approval.request` with `approval_kind: "schedule"` and `jobs`. An allow of that card must name the jobs it keeps in `include`; without it Hermes refuses the answer with `invalid_params` (`H/gateway/session_pending_controls.py`, `_include`). karga-core's `prompt_request` leaves `jobs` and `approval_kind` out of the request it makes for the phone, and `approval_params` and `answer_frame` in `C/wire.rs` send the choice alone. So the card shows no list of jobs, Run is refused, and only Reject works, until the approval times out.
-
-**Change**
-1. karga-core passes `jobs`, `approval_kind` and `why` to the phone, live and from a resume's `prompts`, and `include` back to Hermes.
-2. An app that sends no `include` (every installed one) gets the card's whole list named by karga-core, as Hermes' own older clients keep every job.
-3. The card lists the jobs by name and summary. Leaving one out needs a frame first.
-
-**Tests.** The two ways an answer goes up, with and without `include`, against the key check of `respond`. A prompt without `jobs` never gets the key.
-
-**Done.** A card for two jobs is allowed on a device and both jobs exist.
 
 #### BL-62 A refused replay does not keep the phone offline
 Lane: notices · Size S · Priority 2 · New · *Proven* with a fake Hermes
