@@ -377,6 +377,13 @@ class Session:
             params.update(replay_epoch=s.epoch, seq=s.seq)
             s.ring.append(params)
             viewers = list(s.subs)
+            swallow = s.bot.g.faults["swallow"]
+            if swallow.get(kind, (0, 0))[1]:  # after so many of the kind, so many more reach nobody and are in no replay
+                wait, left = swallow[kind]
+                swallow[kind] = (wait - 1, left) if wait else (0, left - 1)
+                if not wait:
+                    s.ring.pop()
+                    return stamp(params)
         frame = stamp(params)
         for sock in viewers:
             s.bot.g.deliver(sock, kind, frame)
@@ -1268,7 +1275,7 @@ class FakeGateway:
         self.pieces_per_second, self.chars_per_piece = pieces_per_second, chars_per_piece
         self.lock = threading.RLock()
         self.sockets, self.index, self.log, self.waiters, self.ran = [], {}, deque(maxlen=10000), {}, []
-        self.faults = {"refuse": {}, "lose": {}}
+        self.faults = {"refuse": {}, "lose": {}, "swallow": {}}
         self.held = {}
         self.lags = {}  # method -> seconds: its answers go out that long after they are made
         self.files, self.mimes = {}, {}
@@ -1476,6 +1483,11 @@ class FakeGateway:
         (`field="subscription", detail="resume required"`)."""
         with self.lock:
             self.faults["refuse"][method] = [Refusal(reason, code=code, **said), times]
+
+    def swallow(self, kind, after, times):
+        """After `after` more events of this kind, `times` of them reach no socket and no replay: a hole in a reply whose rows are whole."""
+        with self.lock:
+            self.faults["swallow"][kind] = (after, times)
 
     def lose_answer(self, method, times=1):
         """The next `times` calls of `method` are carried out; their answers never arrive."""

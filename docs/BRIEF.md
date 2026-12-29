@@ -417,13 +417,15 @@ Both flavours' release builds are built by the gates' workflow, the scenarios ru
 **Done.** 0.1.16 is published by the list.
 
 #### BL-95 A first reply has no hole after a lost connection
-Lane: chat core · Size M · Priority 1 · New · Seen once on a device, in the scenario `socket-lost-in-a-first-reply`
+Lane: chat core · Size M · Priority 3 · New · Seen once on a device, in the scenario `socket-lost-in-a-first-reply`
 
 **Why.** The socket dropped twice while a new chat's first reply streamed. At its end the reply lacked 51 characters in its middle: three pieces in a row, which the server had sent just after the reconnect, as the chat was being re-attached. The text stayed short after the reply had ended; Hermes' own rows are whole. Twelve more runs, six of them on the build of 0.1.17, did not show it, so it is an order that is seldom met and its age is not known.
 
 **Known.** Two explanations were tried in `GatewayChatSendTest` and neither made a test fail: the send's own listener leaving out what it had not come to when the follower takes over (`subscribe`, `followOne`), and the re-attach's replay switching off the hold of the follower that began under it (`withEventsHeld`, `replayHeld`).
 
-**Change.** Find the order first: a log line for each piece that is not passed on, with its number and the reason, no text. Beside it, whatever the cause: a reply that ended is compared in length with its row, and the row's text is taken where the screen has less.
+**Built.** The text the server ends a reply with (`message.complete`) makes it whole where the screen has it with pieces missing (`wholeBy`), and the log says how many letters that were. The scenario `pieces-that-never-came` holds it. So the hole is closed as the reply ends; while it streams it can still be there.
+
+**Change.** Find the order that loses them, from a log that names a piece that is not passed on, by its number and the reason, no text.
 
 **Done.** The order is a test, and the scenario passes thirty times in a row.
 

@@ -312,6 +312,49 @@ class TypedChatResyncTest {
         assertEquals("Let me check.The ans", controller.state.value.turns.last().reply)
     }
 
+    /** BL-95: pieces that never came leave a hole; the text the server ends the reply with fills it, and touches no other text. */
+    @Test
+    fun `a reply with a hole is made whole by the text it ends with`() {
+        val whole = "The bridge closed at six. A tram derailed on line four. The ferry ran late."
+        fun turn(reply: String, vararg marks: TurnMark) = TypedChatTurn("Hi", reply, turnId = "t", timeline = marks.toList())
+        // in the middle, at the end, in two places
+        assertEquals(whole, turn("The bridge closed at six. The ferry ran late.").wholeBy(whole).reply)
+        assertEquals(whole, turn("The bridge closed at six. A tram").wholeBy(whole).reply)
+        assertEquals(whole, turn("The bridge closed at six. tram derailed on four. ran late.").wholeBy("$whole\n").reply)
+        // the commentary before a tool call stays, and the text after it is made whole
+        val spoken = "Let me look."
+        val after = turn("$spoken\n\nThe bridge closed at six. The ferry ran late.", TurnMark(spoken.length, toolId = "c1")).wholeBy(whole)
+        assertEquals("$spoken\n\n$whole", after.reply)
+        assertEquals(listOf(TurnMark(spoken.length, toolId = "c1")), after.timeline)
+        // whole already, another text, the end of one that a steered message cut, nothing after the last tool call
+        val untouched = listOf(
+            turn(whole), turn("Another answer altogether."), turn("Let me check.The bridge closed"),
+            turn(whole, TurnMark(26, steer = 0)), turn(spoken, TurnMark(spoken.length, toolId = "c1")),
+        )
+        untouched.forEach { assertEquals(it, it.wholeBy(whole)) }
+    }
+
+    @Test
+    fun `a running reply that lost pieces is whole when its turn ends`() = runTest {
+        val updates = MutableSharedFlow<TypedChatUpdate>(extraBufferCapacity = 8)
+        val controller = TypedChatController(object : TypedChatPort {
+            override fun send(text: String): Flow<TypedChatUpdate> = updates
+            override val resyncs: Flow<ChatResync> = this@TypedChatResyncTest.resyncs
+        }, backgroundScope)
+        runCurrent()
+        controller.edit("Status?")
+        controller.send()
+        runCurrent()
+        updates.emit(TypedChatUpdate.TurnStarted("t7", "Status?", "", own = true))
+        updates.emit(TypedChatUpdate.Delta("The bridge closed at six. "))
+        updates.emit(TypedChatUpdate.Delta("The ferry ran late."))
+        updates.emit(TypedChatUpdate.Reply("The bridge closed at six. A tram derailed. The ferry ran late."))
+        updates.emit(TypedChatUpdate.Complete)
+        runCurrent()
+        assertEquals("The bridge closed at six. A tram derailed. The ferry ran late.", controller.state.value.turns.last().reply)
+        assertEquals(TypedChatTurn.Status.Complete, controller.state.value.turns.last().status)
+    }
+
     /**
      * BL-03: a resync that ends the reply on screen (the server's rows say it is over) lets the message that waited
      * behind it go, whether or not the answer says what the server still waits for. The release was made only with a

@@ -2866,6 +2866,11 @@ internal class GatewayChatPort(
         }
     }
 
+    override fun madeWhole(letters: Int) {
+        // the count alone, never the text
+        android.util.Log.w(TAG, "reply: $letters letters had not reached the screen at its end; taken from the server's text")
+    }
+
     /**
      * K37: authority Branch replaces the legacy whole-session branch; there is no fallback to it.
      * It rides the owner leg over the signed HTTP route, so it needs no live dashboard session (a

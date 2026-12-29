@@ -747,6 +747,9 @@ internal fun interface TypedChatPort {
      */
     suspend fun held(): List<HeldMessage> = emptyList()
 
+    /** BL-95: a reply on screen lacked [letters] when it ended and has them now. For the log: how they get lost is not known. */
+    fun madeWhole(letters: Int) = Unit
+
     /**
      * BL-11: the stored id of the chat on screen as the server knows it: the one opened, the one a launch restored, or
      * the one this phone's first message started. Null when the chat on screen does not exist on the server (a new chat
@@ -819,8 +822,8 @@ internal sealed interface TypedChatUpdate {
     /**
      * The reply as the server finished it (`message.complete`'s text; karga #29), for a turn that streamed none of
      * it: a turn the bot started on its own can go out as one final send, with no piece before it. It goes before
-     * [Complete], and is taken only by a running turn whose reply is empty: a reply that streamed is whole already,
-     * and the text of a turn with commentary beside tool calls is its last part alone.
+     * [Complete]. The text of a turn with commentary beside tool calls is its last part alone. Onto a reply that
+     * streamed it is taken only where that lacks pieces of it (BL-95, [wholeBy]).
      */
     data class Reply(val text: String) : TypedChatUpdate
     /**
@@ -989,6 +992,31 @@ private val TypedChatUpdate.waitingRequestId: String?
         is TypedChatUpdate.SecretAsked -> secret.requestId
         else -> null
     }
+
+/**
+ * BL-95: the reply made whole by the text the server ended it with. Pieces that never reached the screen (a socket lost
+ * twice in a new chat's first reply) leave its last part with a hole, and nothing else fills that until the chat is read
+ * again. The last part is what follows the last mark. It is replaced only where it is [final] with pieces missing: the
+ * same beginning, and every letter of it in [final] in the same order. Any other text is another text, and stays.
+ */
+internal fun TypedChatTurn.wholeBy(final: String): TypedChatTurn {
+    val from = (timeline.lastOrNull()?.at ?: 0).coerceAtMost(reply.length)
+    val shown = reply.substring(from)
+    val part = shown.trim()
+    val whole = final.trim()
+    if (part.isEmpty() || part.length >= whole.length) return this
+    val beginning = minOf(part.length, SAME_BEGINNING)
+    if (!part.regionMatches(0, whole, 0, beginning)) return this
+    var next = 0
+    for (letter in part) {
+        next = whole.indexOf(letter, next) + 1
+        if (next == 0) return this
+    }
+    return copy(reply = reply.substring(0, from) + shown.takeWhile { it.isWhitespace() } + whole)
+}
+
+/** How much of a part's beginning must be the final text's: less could be the end of a text that a steered message cut. */
+private const val SAME_BEGINNING = 12
 
 private fun TypedChatTurn.textClosed(): TypedChatTurn =
     if (reply.length > (timeline.lastOrNull()?.at ?: 0)) copy(timeline = timeline + TurnMark(reply.length)) else this
@@ -1430,8 +1458,8 @@ internal data class TypedChatState(
                     null, reply.length -> copy(reply = reply + update.text, waiting = null)
                     else -> this
                 }
-                // karga #29: the server's final text, when nothing streamed onto this turn; a reply on screen is left whole
-                is TypedChatUpdate.Reply -> if (reply.isEmpty()) copy(reply = update.text, waiting = null) else this
+                // karga #29: the server's final text, when nothing streamed onto this turn; a reply on screen is made whole by it
+                is TypedChatUpdate.Reply -> if (reply.isEmpty()) copy(reply = update.text, waiting = null) else wholeBy(update.text)
                 // BL-11: a turn that ended is Hermes's: nothing is owed for it, and Retry makes it a new message
                 TypedChatUpdate.Complete ->
                     copy(status = TypedChatTurn.Status.Complete, tools = tools.map { it.endedWithTurn() }, waiting = null, submission = null).withoutOpenRequests().letGoPictures()
@@ -1644,6 +1672,7 @@ internal open class TypedChatController(
                     if (update is TypedChatUpdate.Admitted) admittedAt[update.id] = System.nanoTime()
                     val was = mutableState.value
                     mutableState.write { it.apply(update) }
+                    madeWhole(was, update)
                     endedByServer(was, update)
                     ended(was)
                 }
@@ -1652,6 +1681,14 @@ internal open class TypedChatController(
             } catch (_: IOException) {
             }
         }
+    }
+
+    /** BL-95: a reply had lost pieces, and its end made it whole ([wholeBy]). */
+    private fun madeWhole(before: TypedChatState, update: TypedChatUpdate) {
+        if (update !is TypedChatUpdate.Reply) return
+        val had = before.runningTurn()?.reply?.length ?: return
+        val has = mutableState.value.runningTurn()?.reply?.length ?: return
+        if (had in 1 until has) port.madeWhole(has - had)
     }
 
     /** BL-11: when Hermes said it has each message on screen, by id; for a snapshot read before that word to know what it could not say. */
@@ -2349,6 +2386,7 @@ internal open class TypedChatController(
                         picturesRefused(update.name)
                     }
                     mutableState.write { it.apply(update) }
+                    madeWhole(was, update)
                     // a line the port puts above the composer goes as the controller's own do (Flow 44, W6)
                     if (update is TypedChatUpdate.ComposerNote) noteShown()
                     endedByServer(was, update)

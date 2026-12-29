@@ -286,6 +286,19 @@ def socket_lost_in_a_first_reply(phone, rig):
     whole_after_drops(phone, rig)
 
 
+@scenario("BL-95")
+def pieces_that_never_came(phone, rig):
+    """Three pieces of a reply reach nobody: when it has ended, the screen has the whole text the bot wrote."""
+    new_chat(phone)
+    rig.gateway.swallow("message.delta", 40, 3)
+    device.send(phone, "story 60 END-42")
+    device.settled(phone, r"(^|\n)END-42\s*$", 60)
+    phone.shot("settled")
+    if not any(text.split("\n")[0] == story_text(60) for text in phone.texts()):
+        phone.note("reply.txt", "\n---\n".join(phone.texts()))
+        raise Failed("the reply is not the text the bot wrote (reply.txt)")
+
+
 @scenario("karga-dev #21, #24")
 def sent_offline(phone, rig):
     """Two messages are sent with no network and the app is ended: with the network back both arrive, once, in order."""
