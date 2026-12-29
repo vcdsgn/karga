@@ -1,0 +1,154 @@
+import KargaKit
+import SwiftUI
+
+/// The sidebar (M40.01): search, the chats by day, the server and its state.
+struct SidebarView: View {
+    /// The row of a chat Hermes does not know yet.
+    private static let newChat = "karga.new"
+
+    @Environment(AppModel.self) private var model
+    @State private var selection: String?
+    @State private var query = ""
+
+    private var shown: String? {
+        model.state.isNewChat ? Self.newChat : model.state.chatId
+    }
+
+    var body: some View {
+        let sections = ChatSection.sections(of: model.chats, matching: query)
+        VStack(spacing: 0) {
+            SearchField(query: $query)
+                .padding(.init(top: 2, leading: 14, bottom: 8, trailing: 14))
+            List(selection: $selection) {
+                if model.state.isNewChat, query.isEmpty, sections.first?.day != .today {
+                    Section { newChatRow } header: { header(.today) }
+                }
+                ForEach(sections) { section in
+                    Section {
+                        if model.state.isNewChat, query.isEmpty, section.day == .today { newChatRow }
+                        ForEach(section.chats, id: \.id) { chat in
+                            SidebarRow(title: chat.title ?? "Untitled", isShown: chat.id == shown).tag(chat.id)
+                        }
+                    } header: {
+                        header(section.day)
+                    }
+                }
+            }
+            .listStyle(.sidebar)
+            // before the overlay: an identifier on a container is handed down to its children and wins over theirs
+            .accessibilityIdentifier("karga.sidebar")
+            .overlay {
+                if sections.isEmpty, !query.isEmpty {
+                    Text("No chats match “\(query)”.")
+                        .kargaType(.callout)
+                        .foregroundStyle(Color.Text.secondary)
+                        .padding(20)
+                        .accessibilityIdentifier("karga.search.empty")
+                }
+            }
+            ServerFoot()
+        }
+        .onAppear { selection = shown }
+        .onChange(of: selection) {
+            guard let selection, selection != shown, let chat = model.chats.first(where: { $0.id == selection }) else { return }
+            Task { await model.select(chat) }
+        }
+        .onChange(of: shown) { selection = shown }
+    }
+
+    private var newChatRow: some View {
+        SidebarRow(title: "New chat", isShown: true).tag(Self.newChat)
+    }
+
+    private func header(_ day: ChatSection.Day) -> some View {
+        Text(day.title)
+            .kargaType(.sectionHeader)
+            .foregroundStyle(Color.Text.tertiary)
+    }
+}
+
+private struct SidebarRow: View {
+    let title: String
+    let isShown: Bool
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "bubble")
+                .font(.system(size: 12))
+                .foregroundStyle(isShown ? Color.Icon.onAccent : .Icon.secondary)
+                .frame(width: 14, height: 14)
+            Text(title)
+                .kargaType(.control)
+                .foregroundStyle(isShown ? Color.Text.onAccent : .Text.primary)
+                .lineLimit(1)
+        }
+        .frame(height: 22)
+        // the chat on screen keeps its blue while the composer has the keyboard, where the system's own mark goes grey
+        .listRowBackground(RoundedRectangle(cornerRadius: 8).fill(isShown ? Color.Surface.selected : .clear).padding(.horizontal, 10))
+        .accessibilityElement(children: .combine)
+    }
+}
+
+private struct SearchField: View {
+    @Binding var query: String
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "magnifyingglass")
+                .font(.system(size: 12))
+                .foregroundStyle(Color.Icon.secondary)
+                .accessibilityHidden(true)
+            TextField("Search", text: $query)
+                .textFieldStyle(.plain)
+                .kargaType(.control)
+                .onExitCommand { query = "" }
+                .accessibilityIdentifier("karga.search")
+            if !query.isEmpty {
+                Button("Clear search", systemImage: "xmark.circle.fill") { query = "" }
+                    .labelStyle(.iconOnly)
+                    .buttonStyle(.plain)
+                    .foregroundStyle(Color.Icon.secondary)
+            }
+        }
+        .padding(.horizontal, 9)
+        .frame(height: 28)
+        .background(Color.Surface.control, in: .capsule)
+    }
+}
+
+/// The server and its state, in words beside the dot.
+private struct ServerFoot: View {
+    @Environment(AppModel.self) private var model
+
+    private var state: (words: String, colour: Color) {
+        switch model.link {
+        case .connected: ("Hermes · Connected", .Accent.success)
+        case .connecting: ("Connecting…", .Accent.warning)
+        case .offline: ("Not connected", .Icon.secondary)
+        }
+    }
+
+    var body: some View {
+        HStack(spacing: 9) {
+            Circle()
+                .fill(state.colour)
+                .frame(width: 8, height: 8)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 0) {
+                Text(model.serverName ?? "")
+                    .kargaType(.calloutEmphasized)
+                    .foregroundStyle(Color.Text.primary)
+                    .accessibilityIdentifier("karga.server")
+                Text(state.words)
+                    .kargaType(.caption)
+                    .foregroundStyle(Color.Text.secondary)
+                    .accessibilityIdentifier("karga.server.state")
+            }
+            Spacer(minLength: 0)
+        }
+        .lineLimit(1)
+        .help(model.serverLabel ?? "")
+        .padding(.init(top: 0, leading: 20, bottom: 0, trailing: 12))
+        .frame(height: 48)
+    }
+}

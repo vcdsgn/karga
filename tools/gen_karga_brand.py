@@ -496,14 +496,22 @@ def stage_rasters() -> None:
           f"store icon differs by {diff:.2f}/255")
 
 
+def stage_mac() -> None:
+    """The Mac draws the exports themselves: its asset catalog takes SVG."""
+    crow = ROOT / "karga-client-macos" / "App" / "Assets.xcassets" / "Crow.imageset"
+    for name in ("crow-ink.svg", "crow-paper.svg"):
+        write_text(crow / name, (BRAND / name).read_text())
+    print("mac: the crow, ink and paper")
+
+
 def main() -> None:
     global DRY
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--stage", choices=("vector", "field", "rasters", "all"), default="all")
+    parser.add_argument("--stage", choices=("vector", "field", "rasters", "mac", "all"), default="all")
     parser.add_argument("--dry-dir", type=Path, help="write the same files under this directory instead of the tree")
     args = parser.parse_args()
     DRY = args.dry_dir
-    stages = {"vector": stage_vector, "field": stage_field, "rasters": stage_rasters}
+    stages = {"vector": stage_vector, "field": stage_field, "rasters": stage_rasters, "mac": stage_mac}
     for name, run in stages.items():
         if args.stage in ("all", name):
             run()

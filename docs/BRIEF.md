@@ -14,7 +14,7 @@ Karga is intended to be open source and independently installable. Users keep co
 - **karga-core and the `karga` TUI (Rust):** setup, pairing, devices, the bridge to Hermes (its 1.0 wire and the one before), several bots (K80), notification modes, dictation. In daily use on V's machine.
 - **Android client:** Flows 00 to 44 are drawn; most are built. Built as screens but not connected to the running app: background work (Flow 15). The backlog lists them (§6).
 - **Speech:** through karga-core (K50), local or the user's own API (K51).
-- **Mac client:** chats, approves and answers one question; in a plain window; its frames (K85) are not built, and it has no bots and no notifications yet. An iOS client is not started.
+- **Mac client:** chats, approves and answers one question; in the window its frames draw (K85); replies are plain text, and it has no bots and no notifications yet. An iOS client is not started.
 - **Not ready for production.** The open work, in order and with its evidence, is the backlog in §6.
 
 ## 3. Decisions
@@ -498,7 +498,7 @@ Lane: any · Size S · Priority 3 · Hard rule 10 · *Read*
 
 ### Stage 5: the Mac client
 
-The Mac client chats, approves and answers one question, in a plain window. Its connection, replay and sending are built and tested; its look is not. The frames of Flows 00 to 36 and 40 to 45 are its specification (K85, [DESIGN.md §7](DESIGN.md#7-macos-client)); `M` below is a flow of that file and `K/` is `karga-client-macos/KargaKit/Sources/KargaKit/`. Every item: Lane: Mac. Every item with a screen is done when it stands beside its frame, Light and Dark, with a `swift test` case for its logic and a UI test for its controls. What a test cannot show, the live round trip on a paired Mac does.
+The Mac client chats, approves and answers one question, in the window its file draws. Its connection, replay and sending are built and tested; replies are still plain text. The frames of Flows 00 to 36 and 40 to 45 are its specification (K85, [DESIGN.md §7](DESIGN.md#7-macos-client)); `M` below is a flow of that file and `K/` is `karga-client-macos/KargaKit/Sources/KargaKit/`. Every item: Lane: Mac. Every item with a screen is done when it stands beside its frame, Light and Dark, with a `swift test` case for its logic and a UI test for its controls. What a test cannot show, the live round trip on a paired Mac does.
 
 First: it can be relied on:
 
@@ -511,20 +511,20 @@ Size M · Priority 2 · Closes #17 · *Reported* by reading; #17 holds the full 
 
 Second: the approved window:
 
-#### BL-77 Colours, type and the window
-Size M · Priority 1 · M40, M17.02
+#### BL-77 The window at every width
+Size S · Priority 2 · M40.03 to M40.05
 
-**Change.** The file's 33 semantic colours and 14 text styles in code under their Figma names, and no other colour in a view. The sidebar (search, Pinned, days, the server and its state), the toolbar (title, server, new chat), the widths of M40.01 to M40.05.
+The colours, the type, the sidebar, the toolbar and the empty chat are built. Left: the collapsed sidebar, the narrow and the wide window beside their frames.
 
 #### BL-78 Messages as drawn
 Size L · Priority 1 · Needs BL-77 · M06, M28, M31, M34
 
-**Change.** Bubbles and plain replies in a column of 680; markdown, code blocks with Copy, tables (K73), links; text selectable; the actions under a reply (Copy, Retry, Branch, More); Jump to latest. Android's parser (`domain/`) is the reference for what a reply means.
+**Change.** Bubbles, plain replies and the column are built. Left: the day's marker; markdown, code blocks with Copy, tables (K73), links; text selectable; the actions under a reply (Copy, Retry, Branch, More); Jump to latest. Android's parser (`domain/`) is the reference for what a reply means.
 
 #### BL-79 The composer as drawn
 Size M · Priority 1 · Needs BL-77 · M06, M14, M33
 
-**Change.** The composer's states; Return sends, Shift-Return breaks the line, and neither while an input method composes; a message sent while a reply runs waits and is shown waiting (Flow 44's rules); Stop with a message waiting; the expanded editor. Each send carries a `submission_id` (DESIGN.md §6, Sends).
+**Change.** Its shape is built. Left: its other states; Return sends, Shift-Return breaks the line, and neither while an input method composes; a message sent while a reply runs waits and is shown waiting (Flow 44's rules); Stop with a message waiting; the expanded editor. Each send carries a `submission_id` (DESIGN.md §6, Sends).
 
 #### BL-80 What the agent is doing
 Size M · Priority 2 · Needs BL-78 · M10
@@ -541,7 +541,7 @@ Size M · Priority 1 · Needs BL-77 · M11, M12, M13, M42.02, M42.06 · *Read*
 #### BL-82 Find and manage chats
 Size M · Priority 2 · Needs BL-77 · M17, M45.05
 
-**Change.** The list follows the server's changes; search by title; rename, pin, branch, export, delete. A list that could not be read keeps what it had and says so (BL-25's rules; today an empty answer and a failed one look alike).
+**Change.** Days and search by title are built. Left: the list follows the server's changes; the Pinned section; rename, pin, branch, export, delete. A list that could not be read keeps what it had and says so (BL-25's rules; today an empty answer and a failed one look alike).
 
 #### BL-83 Pairing, the connection and unpairing
 Size M · Priority 2 · Needs BL-77 · M01 to M04, M26, M27, M42.03 to M42.07

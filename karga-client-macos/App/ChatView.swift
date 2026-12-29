@@ -11,7 +11,10 @@ struct ChatView: View {
             TranscriptView()
             ComposerView()
         }
+        .background(Color.Surface.canvas)
         .navigationTitle(model.state.isNewChat ? "New chat" : model.state.title ?? "Karga")
+        .navigationSubtitle(model.serverName.map { "Hermes · \($0)" } ?? "")
+        .toolbarBackground(.hidden, for: .windowToolbar)
         .toolbar {
             Button("New chat", systemImage: "square.and.pencil") { Task { await model.newChat() } }
                 .accessibilityIdentifier("karga.newchat")
@@ -44,9 +47,9 @@ struct StatusBar: View {
         if let words {
             Text(words)
                 .font(.callout)
-                .foregroundStyle(.secondary)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, 12)
+                .foregroundStyle(Color.Text.secondary)
+                .frame(maxWidth: KargaLayout.column, alignment: .leading)
+                .padding(.horizontal, KargaLayout.sidePadding)
                 .padding(.vertical, 6)
                 .accessibilityIdentifier("karga.status")
         }
@@ -54,7 +57,7 @@ struct StatusBar: View {
             HStack {
                 Text("Continue: \(title)")
                     .font(.callout)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Color.Text.secondary)
                 if let chat = model.chats.first(where: { $0.title == title || $0.id == model.state.chatId }) ?? model.chats.first(where: { $0.title == title }) {
                     Button("Switch") {
                         Task { await model.select(chat) }
@@ -150,7 +153,11 @@ struct TranscriptView: View {
         ScrollViewReader { proxy in
             ScrollView {
                 // rows are laid out for real: a lazy stack only estimates a long row, and a scroll to the end lands short
-                VStack(alignment: .leading, spacing: 10) {
+                VStack(alignment: .leading, spacing: 14) {
+                    if model.state.isNewChat, model.state.transcript.rows.isEmpty {
+                        NewChatHome()
+                            .frame(maxWidth: .infinity, minHeight: max(0, viewportHeight - 40))
+                    }
                     // An interrupted turn that wrote nothing leaves an empty assistant row until Hermes' wording arrives.
                     ForEach(model.state.transcript.shownRows) { row in
                         RowView(row: row)
@@ -161,7 +168,11 @@ struct TranscriptView: View {
                             .id(Transcript.inflightRowID)
                     }
                 }
-                .padding(12)
+                .frame(maxWidth: KargaLayout.column, alignment: .leading)
+                .padding(.vertical, 20)
+                .padding(.horizontal, KargaLayout.sidePadding)
+                // a short chat stands on the composer, as in the frames
+                .frame(maxWidth: .infinity, minHeight: viewportHeight, alignment: .bottom)
                 .background {
                     // The content's place in the scroll view's own space. It is observed here, on the reader itself:
                     // measured on macOS 27, a preference raised inside a scroll view is seen by nobody, not even by
@@ -220,20 +231,24 @@ struct RowView: View {
     @Environment(AppModel.self) private var model
 
     var body: some View {
-        HStack(alignment: .top, spacing: 8) {
-            Text(row.isUser ? "You" : "Karga")
-                .bold()
-                .frame(width: 56, alignment: .leading)
-            VStack(alignment: .leading, spacing: 4) {
-                Text(row.text)
-                    .textSelection(.enabled)
-                if row.isLocal || row.state != .confirmed {
-                    localState
-                }
+        VStack(alignment: row.isUser ? .trailing : .leading, spacing: 5) {
+            Text(row.text)
+                .kargaType(.body)
+                .foregroundStyle(Color.Text.primary)
+                .textSelection(.enabled)
+                // whole, however narrow the bubble: offered less height, a text ends in "…"
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.vertical, row.isUser ? 9 : 0)
+                .padding(.horizontal, row.isUser ? 14 : 0)
+                .background(row.isUser ? Color.Surface.bubble : .clear, in: .rect(cornerRadius: 17))
+                .frame(maxWidth: row.isUser ? KargaLayout.bubble : .infinity, alignment: row.isUser ? .trailing : .leading)
+            if row.isLocal || row.state != .confirmed {
+                localState
             }
-            Spacer(minLength: 0)
         }
-        .accessibilityElement(children: .combine)
+        .frame(maxWidth: .infinity, alignment: row.isUser ? .trailing : .leading)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(row.isUser ? "You" : "Hermes")
     }
 
     @ViewBuilder
@@ -243,17 +258,17 @@ struct RowView: View {
             EmptyView()
         case .pending:
             Label(row.role == "assistant" ? "Writing…" : "Sending…", systemImage: "clock")
-                .font(.caption)
-                .foregroundStyle(.secondary)
+                .kargaType(.caption)
+                .foregroundStyle(Color.Text.secondary)
         case .checking:
             Label("Checking delivery…", systemImage: "questionmark.circle")
-                .font(.caption)
-                .foregroundStyle(.secondary)
+                .kargaType(.caption)
+                .foregroundStyle(Color.Text.secondary)
         case .notSent:
             HStack(spacing: 8) {
                 Label("Not sent", systemImage: "exclamationmark.triangle")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .kargaType(.caption)
+                    .foregroundStyle(Color.Text.secondary)
                 if let entryID = row.entryID {
                     Button("Send again") { Task { await model.resend(entryID) } }
                     Button("Dismiss") { Task { await model.dismiss(entryID) } }
@@ -262,8 +277,8 @@ struct RowView: View {
         case .unknown:
             HStack(spacing: 8) {
                 Label("Delivery unknown", systemImage: "questionmark.circle")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .kargaType(.caption)
+                    .foregroundStyle(Color.Text.secondary)
                 if let entryID = row.entryID {
                     Button("Check again") { Task { await model.checkAgain() } }
                     Button("Send again") { Task { await model.resend(entryID) } }
@@ -279,30 +294,66 @@ struct ComposerView: View {
 
     var body: some View {
         @Bindable var model = model
-        HStack(alignment: .bottom, spacing: 8) {
-            TextField("Message Karga", text: $model.draft, axis: .vertical)
+        HStack(alignment: .bottom, spacing: 6) {
+            TextField("", text: $model.draft, prompt: Text("Message Hermes").foregroundStyle(Color.Text.tertiary), axis: .vertical)
+                .accessibilityLabel("Message Hermes")
                 .lineLimit(1...10)
-                .textFieldStyle(.roundedBorder)
+                .textFieldStyle(.plain)
+                .kargaType(.body)
+                .foregroundStyle(Color.Text.primary)
+                .padding(.vertical, 4)
+                .padding(.leading, 10)
                 .onSubmit { send() }
                 .accessibilityIdentifier("karga.composer")
             if model.isStreaming {
-                Button("Stop") {
+                RoundButton(label: "Stop", icon: "stop.fill", fill: .Fill.inverse, ink: .Icon.inverse) {
                     Task { await model.stop() }
                 }
                 .keyboardShortcut(".", modifiers: .command)
                 .accessibilityIdentifier("karga.stop")
             }
-            Button("Send", action: send)
-                .keyboardShortcut(.return, modifiers: [])
-                .disabled(!model.canSend)
-                .accessibilityIdentifier("karga.send")
+            if !model.isStreaming || model.canSend {
+                RoundButton(label: "Send", icon: "arrow.up", fill: .Accent.default, ink: .Icon.onAccent, action: send)
+                    .keyboardShortcut(.return, modifiers: [])
+                    .disabled(!model.canSend)
+                    .accessibilityIdentifier("karga.send")
+            }
         }
-        .padding(8)
+        .padding(6)
+        .background(Color.Surface.raised, in: .rect(cornerRadius: 22))
+        .overlay { RoundedRectangle(cornerRadius: 22).strokeBorder(Color.Border.default) }
+        .frame(maxWidth: KargaLayout.column)
+        .padding(.horizontal, KargaLayout.sidePadding)
+        .padding(.top, 10)
+        .padding(.bottom, 18)
     }
 
     private func send() {
         let text = model.draft
         Task { await model.send(text) }
+    }
+}
+
+private struct RoundButton: View {
+    let label: String
+    let icon: String
+    let fill: Color
+    let ink: Color
+    let action: () -> Void
+    @Environment(\.isEnabled) private var isEnabled
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: icon)
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(ink)
+                .frame(width: 28, height: 28)
+                .background(fill, in: .circle)
+                .opacity(isEnabled ? 1 : 0.4)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(label)
+        .help(label)
     }
 }
 
@@ -317,7 +368,7 @@ struct PairingView: View {
                 .font(.title2)
                 .accessibilityIdentifier("karga.pairing")
             Text("Run `karga pair` on your server and paste the code it prints.")
-                .foregroundStyle(.secondary)
+                .foregroundStyle(Color.Text.secondary)
             TextField("karga-pair://…", text: $code)
                 .textFieldStyle(.roundedBorder)
                 .onSubmit { pair() }
@@ -328,7 +379,7 @@ struct PairingView: View {
                     .accessibilityIdentifier("karga.pairing.submit")
                 if case .failed(let message) = model.pairing {
                     Text(message)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(Color.Text.secondary)
                         .accessibilityIdentifier("karga.pairing.failure")
                 }
             }

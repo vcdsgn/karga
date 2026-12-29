@@ -7,7 +7,7 @@ Visual system, flows, architecture and wire contracts. Product decisions live in
 | File | What | Status |
 | --- | --- | --- |
 | Karga — Android client | `00 · Cover`, `01 · Foundations`, `02 · Components`, `03 · Flows` (F00–F44), Brand page | F00–F36 approved (K22), implemented; F37–F43 (bots, karga-dev #9) approved (V, 2026-12-10) and specified in §3 with its assumptions A1–A12; implemented (karga-dev #15, 0.1.11); F44 (a message that waits, karga-dev #24, #21) drawn 2026-12-15 from V's decisions, awaiting V's review of the frames |
-| Karga — macOS client | `00 · Read me`, `01 · Foundations`, `02 · Components`, `03 · Flows` (M00–M36, M40–M45: 43 flows, 242 screens) | Approved (K85), not built yet; no frames for bots and for a failed turn |
+| Karga — macOS client | `00 · Read me`, `01 · Foundations`, `02 · Components`, `03 · Flows` (M00–M36, M40–M45: 43 flows, 242 screens) | Approved (K85); the window, the sidebar and the empty chat are built (M40.01, M40.02, M45.04); no frames for bots and for a failed turn |
 | Karga — terminal | `02 · Server onboarding` (18 flow rows), `03 · TUI components` (`80:134`) | Approved (K17), implemented |
 
 The Figma files are private and are not linked from the public repository; this section records what was approved and built from them. Only frames V has explicitly approved are specifications. Content in mocks (server names, models, IPs, QR payloads) is placeholder.
@@ -225,7 +225,7 @@ What a wake does with what it finds is decided once, when the digest is over (`W
 
 **Direction (K85):** Android's product in a Mac's window. Screens are named `Mxx.yy`, at the position of Android's `Fxx.yy`; Flows 40 to 45 are the Mac's own (window and sidebar, menus, continuing from another device, Settings, drag and drop, empty states). States are component variants: the variant's name is the specification.
 
-- **Colour and type** come from the file's `Karga · Mac semantic` variables and `Karga Mac/*` styles, under the same names in code. Figma's Inter stands for SF Pro, its Roboto Mono for the system's monospaced face. Glass, sidebar and shadows are the system's own.
+- **Colour and type** come from the file's `Karga · Mac semantic` variables and `Karga Mac/*` styles, under the same names in code. Figma's Inter stands for SF Pro, its Roboto Mono for the system's monospaced face. Glass, sidebar and shadows are the system's own. A control that does nothing yet is not drawn: the model, search in a chat, Settings, attach and the microphone come with their items.
 - **Chat column:** fills the window up to 680 pt, with 24 pt at each side. Sidebar 220 to 360 pt. Smallest window 720 × 520 pt.
 - **Pairing** is by link only; no camera. **Approvals** stand in the transcript. **Model and reasoning** are a popover of the toolbar, for the chat.
 - **Esc never stops a reply;** Stop is ⌘. or the composer's button.

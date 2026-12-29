@@ -9,9 +9,13 @@ final class KargaUITests: XCTestCase {
     /// The chat fixture's device key seed (testdata/contracts, make_fixtures.py `seed()`), base64.
     private static let fixtureSeed = "IKUQU9FMebVrxUsqHS8zonluIWt5/rizd/iL+N8GH1c="
 
+    /// No window of an earlier run or build is restored: a test starts from the window it asks for.
+    private static let freshWindow = ["-ApplePersistenceIgnoreState", "YES"]
+
     @MainActor
     private func launch(_ environment: [String: String]) -> XCUIApplication {
         let app = XCUIApplication()
+        app.launchArguments = Self.freshWindow
         app.launchEnvironment = environment
         app.launch()
         return app
@@ -116,10 +120,54 @@ final class KargaUITests: XCTestCase {
         let app = launch(["KARGA_DEV_IDENTITY": "memory", "KARGA_DEV_SEED": Self.fixtureSeed, "KARGA_DEV_SERVER": "127.0.0.1:9"])
         let button = element(app, "karga.newchat")
         XCTAssertTrue(button.waitForExistence(timeout: 15), "no New chat button")
-        XCTAssertFalse(app.windows["New chat"].exists)
+        XCTAssertFalse(element(app, "karga.home").exists)
         app.typeKey("n", modifierFlags: .command)
-        XCTAssertTrue(app.windows["New chat"].waitForExistence(timeout: 5), "⌘N opens a new chat")
+        XCTAssertTrue(element(app, "karga.home").waitForExistence(timeout: 5), "⌘N opens a new chat")
         XCTAssertTrue(button.isEnabled)
+    }
+
+    /// The window beside M40.01 and M45.04, and the sidebar's search. The pictures are kept with the test's result.
+    @MainActor
+    func testTheWindowAsDrawn() throws {
+        let now = Date().timeIntervalSince1970
+        let titles: [(String, Double)] = [("Nightly backup check", 0), ("First-run copy", 1), ("Keyboard shortcuts", 2),
+                                          ("Image viewer review", 260_000), ("Accessibility pass", 270_000), ("Storage cleanup plan", 280_000)]
+        let rows: [[String: Any]] = titles.enumerated().map { index, chat in
+            ["id": index == 0 ? "fixture-session-0001" : "chat-\(index)", "title": chat.0, "source": "karga", "started_at": now - chat.1]
+        }
+        let chats = String(decoding: try JSONSerialization.data(withJSONObject: rows), as: UTF8.self)
+        var transcript = Transcript()
+        transcript.rows = [
+            TranscriptRow(rowId: 1, role: "user", text: "Check why last night’s backup failed and how much space we can free."),
+            TranscriptRow(rowId: 2, role: "assistant", text: "The backup stopped at 03:14 because /srv/backup ran out of space. restic left 18 GB of partial uploads behind."),
+        ]
+        let snapshot = SessionSnapshot(sessionId: "fixture-session-0001", title: "Nightly backup check", transcript: transcript, resumeHandle: "fixture-session-0001")
+        for look in ["Dark", "Light"] {
+            let app = launch(["KARGA_DEV_IDENTITY": "memory", "KARGA_DEV_SEED": Self.fixtureSeed, "KARGA_DEV_SERVER": "127.0.0.1:9", "KARGA_DEV_CHATS": chats,
+                              "KARGA_DEV_SNAPSHOT": String(decoding: try SessionStoreJSON.encoder.encode(snapshot), as: UTF8.self), "KARGA_DEV_LOOK": look])
+            XCTAssertTrue(element(app, "karga.transcript").waitForExistence(timeout: 15))
+            XCTAssertGreaterThan(app.staticTexts.matching(NSPredicate(format: "value BEGINSWITH 'Check why last'")).firstMatch.frame.height, 30,
+                                 "a long message stands on two lines, whole")
+            XCTAssertTrue(app.hasWords("Previous 7 days"))
+            keep(app, "chat-\(look)")
+            app.typeKey("n", modifierFlags: .command)
+            XCTAssertTrue(element(app, "karga.home").waitForExistence(timeout: 5), "an empty chat shows the home")
+            keep(app, "home-\(look)")
+            let search = app.textFields["karga.search"]
+            search.click()
+            search.typeText("access")
+            XCTAssertTrue(app.hasWords("Accessibility pass"))
+            XCTAssertFalse(app.hasWords("First-run copy"))
+            app.terminate()
+        }
+    }
+
+    @MainActor
+    private func keep(_ app: XCUIApplication, _ name: String) {
+        let picture = XCTAttachment(screenshot: app.windows.firstMatch.screenshot())
+        picture.name = name
+        picture.lifetime = .keepAlways
+        add(picture)
     }
 
     @MainActor

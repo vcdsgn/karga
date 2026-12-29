@@ -437,6 +437,8 @@ extension SessionCore {
         restoreUnsentRows()
         if await owner.currentState.isConnected {
             state.phase = .live
+        } else if state.phase == .cached {
+            state.phase = .opening
         }
         publish(persist: false)
     }

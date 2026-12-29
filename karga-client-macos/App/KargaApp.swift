@@ -23,8 +23,9 @@ struct KargaApp: App {
             // the chat the cache opens on when it holds none: a UI test's cold open
             let snapshot = environment["KARGA_DEV_SNAPSHOT"]
                 .flatMap { try? SessionStoreJSON.decoder.decode(SessionSnapshot.self, from: Data($0.utf8)) }
+            let chats = environment["KARGA_DEV_CHATS"].flatMap { try? JSONDecoder().decode([SessionListRow].self, from: Data($0.utf8)) } ?? []
             model = AppModel(appName: appName, identityFactory: { _ in InMemoryIdentityStore(seed: seed) }, defaults: suite, cacheRoot: root, serverOverride: server,
-                             pairOnStart: environment["KARGA_DEV_PAIR"], seedSnapshot: snapshot)
+                             pairOnStart: environment["KARGA_DEV_PAIR"], seedSnapshot: snapshot, seedChats: chats)
         } else {
             model = Self.standard(appName: appName, bundleID: bundleID, serverOverride: server, pairOnStart: environment["KARGA_DEV_PAIR"])
         }
@@ -52,6 +53,7 @@ struct KargaApp: App {
     /// `KARGA_DEV_SNAPSHOT=<session.json as text>`: with the memory identity, the cache opens on this snapshot when it
     /// holds none, so a UI test opens the app cold on a transcript of its own making. Never with the standard
     /// identity: that cache is the device's own.
+    /// `KARGA_DEV_CHATS=<rows of session.list>`: the sidebar's list until a server gives one, with the memory identity.
     private static func devServer(_ text: String?) -> ServerAddress? {
         guard let text else { return nil }
         let parts = text.split(separator: ":", omittingEmptySubsequences: false)
@@ -59,10 +61,24 @@ struct KargaApp: App {
         return ServerAddress(host: String(parts[0]), port: port)
     }
 
+    /// `KARGA_DEV_LOOK=Dark|Light`: one appearance whatever the Mac's own, for pictures of the window.
+    private static func takeDevLook() {
+        #if DEBUG
+        switch ProcessInfo.processInfo.environment["KARGA_DEV_LOOK"] {
+        case "Dark": NSApp.appearance = NSAppearance(named: .darkAqua)
+        case "Light": NSApp.appearance = NSAppearance(named: .aqua)
+        default: break
+        }
+        #endif
+    }
+
     var body: some Scene {
-        WindowGroup {
+        // A name of its own: macOS files a saved window under the scene's name, by default the root view's type. After a
+        // build that changed that type it found a window it could not restore, and the app opened with none.
+        WindowGroup(id: "karga.main") {
             ContentView()
                 .environment(model)
+                .onAppear { Self.takeDevLook() }
                 .frame(minWidth: 720, minHeight: 520)
         }
         .defaultSize(width: 1100, height: 760)

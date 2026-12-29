@@ -63,11 +63,12 @@ public final class AppModel {
     ///   - serverOverride: a development server that replaces the remembered one (KARGA_DEV_SERVER)
     ///   - pairOnStart: a `karga-pair://` code to join with at start when this device holds no key yet (the same
     ///     path as the Pair button): the development switch KARGA_DEV_PAIR, and tests
+    ///   - seedChats: the list before the server has given one (KARGA_DEV_CHATS under the memory identity): UI tests
     ///   - seedSnapshot: the cached chat the store opens on when it holds none (KARGA_DEV_SNAPSHOT under the memory
     ///     identity; never with the standard identity, whose cache is the device's own)
     public init(appName: String, profile: String = "default", identityFactory: @escaping @Sendable (ServerAddress) -> any IdentityStore,
                 defaults: UserDefaults, cacheRoot: URL? = nil, serverOverride: ServerAddress? = nil, pairOnStart: String? = nil,
-                seedSnapshot: SessionSnapshot? = nil, fetcher: any ChallengeFetcher = URLSessionChallengeFetcher()) {
+                seedSnapshot: SessionSnapshot? = nil, seedChats: [SessionListRow] = [], fetcher: any ChallengeFetcher = URLSessionChallengeFetcher()) {
         self.appName = appName
         self.profile = profile
         self.identityFactory = identityFactory
@@ -76,6 +77,7 @@ public final class AppModel {
         self.serverOverride = serverOverride
         self.pairOnStart = pairOnStart
         self.seedSnapshot = seedSnapshot
+        chats = seedChats
         self.fetcher = fetcher
         let (stream, continuation) = AsyncStream.makeStream(of: SessionState.self, bufferingPolicy: .bufferingNewest(64))
         stateChanges = stream
@@ -85,6 +87,26 @@ public final class AppModel {
     public var serverLabel: String? {
         guard case .paired(let server) = pairing else { return nil }
         return "\(server.host):\(server.port)"
+    }
+
+    /// The server's name as the window says it: the first part of a machine's name, an address whole.
+    public var serverName: String? {
+        guard case .paired(let server) = pairing else { return nil }
+        let isAddress = server.host.contains(":") || server.host.allSatisfy { $0.isNumber || $0 == "." }
+        return isAddress ? server.host : server.host.split(separator: ".").first.map(String.init) ?? server.host
+    }
+
+    public enum Link: Sendable, Hashable {
+        case connected, connecting, offline
+    }
+
+    /// The connection in one word for the sidebar's foot; the status line says why.
+    public var link: Link {
+        switch state.phase {
+        case .live: .connected
+        case .idle, .opening, .cached, .resuming: state.lastError == nil ? .connecting : .offline
+        case .unavailable: .offline
+        }
     }
 
     public var canSend: Bool {
