@@ -32,8 +32,15 @@ enum MachineNotes {
     private static let openers = ["[IMPORTANT:", "[System:", "[System note:", "[CONTEXT COMPACTION", "[Continuing toward your", "[STILL IN PROGRESS",
                                   "[Your active task list was", "[Background process", "[Cronjob \"", "[ASYNC DELEGATION BATCH COMPLETE"]
 
+    /// A compaction's summary is a note under the bot's name too: Hermes writes it as whichever side keeps the two in turn.
     static func isNote(_ row: TranscriptRow) -> Bool {
-        kinds.contains(row.displayKind ?? "") || openers.contains(where: row.text.hasPrefix)
+        if row.role == "assistant" { return row.text.hasPrefix("[CONTEXT COMPACTION") }
+        return kinds.contains(row.displayKind ?? "") || openers.contains(where: row.text.hasPrefix)
+    }
+
+    /// A row the model reads and nobody is shown, as Hermes leaves it out of its own history.
+    static func isHidden(_ row: TranscriptRow) -> Bool {
+        row.displayKind == "hidden" && !isNote(row)
     }
 
     static func quiet(_ text: String) -> (headline: String, detail: String?) {
@@ -59,9 +66,9 @@ extension Transcript {
     public var items: [ChatItem] {
         var items: [ChatItem] = []
         var prompt: String?
-        for row in rows {
+        for row in rows where !MachineNotes.isHidden(row) {
             switch row.role {
-            case "user" where MachineNotes.isNote(row):
+            case "user" where MachineNotes.isNote(row), "assistant" where MachineNotes.isNote(row):
                 let note = MachineNotes.quiet(row.text)
                 items.append(.notice(id: row.id, headline: note.headline, detail: note.detail))
             case "user":

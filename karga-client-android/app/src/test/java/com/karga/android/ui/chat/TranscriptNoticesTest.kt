@@ -301,4 +301,22 @@ class TranscriptNoticesTest {
         assertEquals("shown", rowText(TranscriptMessage(role = "user", text = "shown", content = JsonPrimitive("raw"))))
         assertNull(rowText(TranscriptMessage(role = "user")))
     }
+
+    @Test
+    fun `BL-71, a compaction's summary is a note, whichever name Hermes wrote it under`() {
+        val summary = "[CONTEXT COMPACTION — REFERENCE ONLY] Earlier turns were compacted."
+        for (row in listOf(row(summary), reply(summary), row(summary, "hidden"))) {
+            val turn = transcriptTurns(listOf(row, reply("All done."))).single()
+            assertEquals("$row", listOf(summary), turn.notices)
+            assertEquals("All done.", turn.reply)
+            assertEquals("", turn.prompt)
+        }
+    }
+
+    @Test
+    fun `BL-71, a row for the model alone is not shown`() {
+        val turns = transcriptTurns(listOf(row("Hi"), reply("Hello"), row("scaffolding", "hidden")))
+        assertEquals(listOf("Hi"), turns.map { it.prompt })
+        assertEquals(emptyList<String>(), turns.single().notices)
+    }
 }

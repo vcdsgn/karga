@@ -227,8 +227,6 @@ internal fun TypedChatTurn.carriedOnto(turn: TypedChatTurn): TypedChatTurn {
     )
 }
 
-private const val COMPACTION = "[CONTEXT COMPACTION"
-
 /** The reply, the tools and the marks of one turn, as they change together. */
 private class WholeTurn(val text: String, val tools: List<ToolCall>, val marks: List<TurnMark>)
 

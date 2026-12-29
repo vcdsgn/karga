@@ -52,6 +52,12 @@ internal fun noticeText(text: String, displayKind: String?): String? = when {
     else -> null
 }
 
+/** How a compaction's summary opens (`agent/context_compressor.py`). */
+internal const val COMPACTION = "[CONTEXT COMPACTION"
+
+/** The `display_kind` of a row the model reads and nobody is shown (`tui_gateway/session_history.py`). */
+private const val HIDDEN = "hidden"
+
 /** One quiet line for a notice, and what is left of it to show on tap. */
 internal data class QuietNotice(val headline: String, val detail: String?)
 
@@ -166,6 +172,15 @@ internal fun transcriptTurns(
             return@forEachIndexed
         }
         val text = rowText(message)?.takeIf { it.isNotBlank() } ?: return@forEachIndexed
+        // BL-71: Hermes writes a compaction's summary as whichever side keeps the two in turn: under the bot's name it is
+        // a note to the model all the same, and stood in the chat as a reply of thousands of words
+        if ((message.role == "assistant" || message.displayKind == HIDDEN) && text.startsWith(COMPACTION)) {
+            val last = turns.lastOrNull()
+            if (last == null) early += text else turns[turns.lastIndex] = last.copy(notices = last.notices + text)
+            return@forEachIndexed
+        }
+        // a row for the model alone, as Hermes leaves it out of its own history
+        if (message.displayKind == HIDDEN) return@forEachIndexed
         when (message.role) {
             "user" -> {
                 val notice = noticeText(text, message.displayKind)

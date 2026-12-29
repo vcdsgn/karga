@@ -84,6 +84,29 @@ def away_during_a_reply(phone, rig):
     phone.shot("settled")
 
 
+@scenario("karga #32")
+def compacted_while_away(phone, rig):
+    """The connection goes in a long turn, Hermes compacts the chat and the reply ends: back online it stands under its message, whole, without Retry."""
+    new_chat(phone)
+    device.send(phone, "compacted 20 DONE-42")
+    phone.wait("Stop", 20)
+    time.sleep(3)
+    phone.offline(True)
+    try:
+        time.sleep(35)
+        phone.shot("offline")
+    finally:
+        phone.offline(False)
+    phone.wait_gone(re.compile("^(Reconnecting|Connecting)"), 60)
+    device.settled(phone, r"(^|\n)DONE-42\s*$", 40)
+    phone.shot("settled")
+    on_screen(phone, "compacted 20 DONE-42")
+    if any("interrupted" in text for text in phone.texts()):
+        raise Failed("the reply that ended is called interrupted")
+    if (runs := len(rig.gateway.prompts_run(BOTS[0]))) != 1:
+        raise Failed(f"the message ran {runs} times")
+
+
 @scenario("karga #29")
 def job_ends_while_away(phone, rig):
     """The bot writes again on its own while the app is away, in one final send: the way back shows both replies, settled."""

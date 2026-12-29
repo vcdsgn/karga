@@ -394,7 +394,8 @@ class Session:
         """`session.events.since`: the ring after the cursor, or nothing and `truncated` when the cursor cannot be trusted."""
         with self.bot.g.lock:
             latest = self.seq
-            missing = replay_epoch != self.epoch or last_sequence > latest or last_sequence < max(0, latest - RING_MAX)
+            oldest = self.ring[0]["seq"] if self.ring else latest + 1
+            missing = replay_epoch != self.epoch or last_sequence > latest or last_sequence + 1 < oldest
             events = [] if missing else [dict(p) for p in self.ring if p["seq"] > last_sequence]
             return {"events": events, "latest_seq": latest, "last_sequence": latest, "epoch": self.epoch,
                     "replay_epoch": self.epoch, "truncated": missing, "snapshot_required": missing, "count": len(events)}
@@ -535,7 +536,7 @@ class Session:
 # ───────────────────────────── the scripted bot ─────────────────────────────
 
 
-VERBS = {"say", "whole", "think", "long", "story", "tool", "approve", "ask", "schedule", "job", "picture", "fail"}
+VERBS = {"say", "whole", "think", "long", "story", "tool", "approve", "ask", "schedule", "job", "picture", "fail", "compacted"}
 
 
 def plan(text):
@@ -543,7 +544,7 @@ def plan(text):
 
     The first line decides, after an optional `after <seconds>`: `say <text>`, `whole <text>`, `think <text>`, `long <n paragraphs>`,
     `story <n> <last>`, `tool <name>`, `approve <command>`, `ask <question>[a/b]`, `schedule <n jobs>`, `job <seconds> <text>`,
-    `picture`, `fail <reason>`; any other line is echoed back.
+    `picture`, `fail <reason>`, `compacted <seconds> <text>`; any other line is echoed back.
     """
     lines = [line.strip() for line in text.splitlines() if line.strip()]
     first, delay = lines[0] if lines else "", 0.0
@@ -720,6 +721,19 @@ class Turn:
         threading.Timer(wait, lambda: bot.g.say(bot.name, sid, "whole " + text)).start()
         self.s.finish()
         raise Done()
+
+    def compacted(self, arg):
+        """A tool, then the compaction Hermes does by itself in a long turn (`agent/context_compressor.py`): one summary row
+        stands for everything before it, the turn's own prompt too. After the seconds the reply, which no prompt precedes. Such
+        a turn is long: what a viewer missed has left the ring by its end, so a replay is cut and the rows are what is left."""
+        seconds, _, text = arg.partition(" ")
+        self.tool("read_file")
+        with self.s.bot.g.lock:
+            self.s.rows = [self.s.row("user", "[CONTEXT COMPACTION \u2014 REFERENCE ONLY] Earlier turns were compacted.", _compressed_summary=True)]
+        if not self.stop.wait(float(seconds)):
+            self.say(text)
+            with self.s.bot.g.lock:
+                self.s.ring.clear()
 
     def picture(self, _):
         g = self.s.bot.g

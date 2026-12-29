@@ -59,6 +59,17 @@ struct ChatItemTests {
     }
 
     @Test
+    func aCompactionsSummaryIsANoteUnderEitherNameAndAHiddenRowIsNotShown() {
+        for role in ["user", "assistant"] {
+            var transcript = Transcript()
+            transcript.rows = [TranscriptRow(rowId: 1, role: role, text: "[CONTEXT COMPACTION — REFERENCE ONLY] Earlier turns."),
+                               TranscriptRow(rowId: 2, role: "assistant", text: "Done."),
+                               TranscriptRow(rowId: 3, role: "user", text: "scaffolding", displayKind: "hidden")]
+            #expect(short(transcript) == ["notice Context compaction + [CONTEXT COMPACTION — REFERENCE ONLY] Earlier turns.", "last Done."])
+        }
+    }
+
+    @Test
     func aRunningTurnShowsItsCallsBetweenItsWordsAndKeepsThemWhenItEnds() {
         var turn = running()
         #expect(short(turn) == ["user do it", "working  "])
