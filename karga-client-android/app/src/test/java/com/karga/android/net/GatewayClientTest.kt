@@ -538,6 +538,37 @@ class GatewayClientTest {
         }
     }
 
+    /** BL-62: a refusal that is one chat's own, known or not, leaves the connection up, and that chat reads itself again. */
+    @Test
+    fun `a replay refused for a reason of the chat's own counts as cut, and the connect comes online`() = runTest {
+        for (message in listOf("permission_denied", "a_reason_of_tomorrow")) {
+            val transport = ScriptedTransport()
+            val watermarks = InMemoryWatermarks()
+            watermarks.setEpoch("e1")
+            watermarks.setSeq("s1", 5)
+            val client = newClient(transport, watermarks)
+            val signals = mutableListOf<ResyncSignal>()
+            val collector = launch { client.resync.toList(signals) }
+            try {
+                client.start()
+                runCurrent()
+                transport.frame(TestFrames.gatewayReady("e1"))
+                runCurrent()
+                transport.frame(TestFrames.respondTo(transport.sent.first { it.contains("client.capabilities") }, """{"server_requests":[]}"""))
+                runCurrent()
+                transport.frame(TestFrames.respondErrorTo(transport.sent.first { it.contains("session.events.since") }, 4001, message))
+                runCurrent()
+                assertTrue(message, client.status.value is TransportStatus.Online)
+                assertTrue(message, ResyncSignal.Replayed("s1", 0, true) in signals)
+                assertEquals("the seq stays", 5L, watermarks.snapshot().seqs["s1"])
+            } finally {
+                collector.cancel()
+                client.stop()
+                runCurrent()
+            }
+        }
+    }
+
     /**
      * karga-dev #26: the drawer lists a bot's stored chats, and opening one watermarks it. Hermes keeps a session's
      * replay only while it holds that session (it detaches one on disconnect, and reaps or tears it down after its
@@ -663,9 +694,9 @@ class GatewayClientTest {
         }
     }
 
-    /** The boundary of the rule above: a refusal that is not "the server holds no such session" is still a failed setup. */
+    /** The boundary of the rules above: a server that cannot answer now is still a failed setup, and is asked again. */
     @Test
-    fun `any other refusal of a replay still fails the setup`() = runTest {
+    fun `a replay the server cannot answer now still fails the setup`() = runTest {
         val transport = ScriptedTransport()
         val watermarks = InMemoryWatermarks()
         watermarks.setEpoch("e1")
@@ -683,7 +714,7 @@ class GatewayClientTest {
                 ),
             )
             runCurrent()
-            transport.frame(TestFrames.respondErrorTo(transport.sent.first { it.contains("session.events.since") }, 4003, "permission_denied"))
+            transport.frame(TestFrames.respondErrorTo(transport.sent.first { it.contains("session.events.since") }, 4001, "storage_unavailable"))
             runCurrent()
 
             assertFalse("the connect is torn down for a new attempt", transport.up)

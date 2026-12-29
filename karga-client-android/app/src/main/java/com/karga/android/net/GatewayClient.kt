@@ -1569,9 +1569,14 @@ class GatewayClient(
             // refusal as a failed setup, kept a phone that had opened a stored chat from ever coming back online.
             // Events of that session watermarks it anew when they come, and the chat on screen resumes its stored id as
             // it does after any stale session (GatewayChatPort). Only a session the server says it no longer has is
-            // forgotten (BL-07): a server that cannot answer now, or refuses for another reason, ends the replay as before
-            if (refused.refusal() != Refusal.Gone) throw refused
-            watermarks.removeSeq(sessionId)
+            // forgotten (BL-07). A server that cannot answer now ends the connect, and the next one asks again. Any other
+            // refusal is this chat's alone: it counts as a replay that was cut, so the chat reads itself again and the
+            // connection stays (BL-62: thrown, it ended every connect that followed, and no chat could be used)
+            when (refused.refusal()) {
+                Refusal.TryLater -> throw refused
+                Refusal.Gone -> watermarks.removeSeq(sessionId)
+                else -> return truncated(sessionId, lastSeen)
+            }
             return null
         }
         // the epoch the answer's events count in: a session's own on a session authority, none on the older wire
