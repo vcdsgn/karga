@@ -34,6 +34,10 @@ public struct SessionState: Sendable, Hashable {
     public var epoch: String?
     public var latestSeq: Int64?
     public var lastError: String?
+    /// Why there is no connection; `nil` while there is one, or none has been tried yet.
+    public var trouble: ConnectionTrouble?
+    /// The chat on screen was deleted on another device.
+    public var isDeleted = false
     public var cachedAt: Date?
     /// Counts what the server said about its list of chats: a new number, and the list is worth reading again.
     public var listRevision = 0

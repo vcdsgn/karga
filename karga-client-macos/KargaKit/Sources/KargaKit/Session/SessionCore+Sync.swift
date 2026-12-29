@@ -49,6 +49,7 @@ extension SessionCore {
     }
 
     func handle(_ status: ConnectionOwner.Status) async {
+        state.trouble = status.trouble
         switch status.state {
         case .connected(let epoch):
             state.epoch = epoch
@@ -390,6 +391,12 @@ extension SessionCore {
             }
         case GatewayEvents.requestCancel:
             _ = cancelled(event.payload)
+        case GatewayEvents.sessionUpdated where event.payload?["operation"]?.stringValue == "delete":
+            // this device's own delete leaves the chat when it is answered
+            guard !state.isDeleted, unanswered["\(state.chatId ?? "") delete"] == nil else { break }
+            state.isDeleted = true
+            state.listRevision += 1
+            metaChanged = true
         case GatewayEvents.sessionsChanged:
             state.listRevision += 1
             metaChanged = true
@@ -454,6 +461,7 @@ extension SessionCore {
         state.info = nil
         state.openRequests = []
         state.settledNote = nil
+        state.isDeleted = false
         openRequestFloors = [:]
         state.latestSeq = nil
         state.continueTitle = nil

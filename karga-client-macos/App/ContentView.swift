@@ -9,11 +9,8 @@ struct ContentView: View {
     var body: some View {
         Group {
             switch model.pairing {
-            case .paired:
+            case .paired where !model.isJoined:
                 ChatSplitView()
-            case .pairing:
-                ProgressView("Pairing…")
-                    .accessibilityIdentifier("karga.pairing.progress")
             case .unknown:
                 ProgressView()
                     .accessibilityIdentifier("karga.loading")
@@ -21,12 +18,18 @@ struct ContentView: View {
                 KeyWaitView()
             case .keyRefused:
                 KeyRefusedView()
-            case .unpaired, .failed:
+            case .paired, .pairing, .unpaired, .failed:
                 PairingView()
             }
         }
         .task {
             await model.start()
+        }
+        // a click on the link `karga pair` prints: the window that is open takes it
+        .handlesExternalEvents(preferring: ["*"], allowing: ["*"])
+        .onOpenURL { model.review(link: $0.absoluteString) }
+        .alert(model.chatWriteFailure ?? "", isPresented: Binding { model.chatWriteFailure != nil } set: { if !$0 { model.chatWriteFailure = nil } }) {
+            Button("OK", role: .cancel) {}
         }
     }
 }

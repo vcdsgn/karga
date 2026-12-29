@@ -7,8 +7,22 @@
   makes no other network request; the Android app allows the same (usesCleartextTraffic). Without this the
   first pairing attempt dies inside the Mac with "App Transport Security policy requires the use of a secure
   connection" (-1022), before any packet leaves.
+  CFBundleURLTypes: a click on the link `karga pair` prints opens the app on it.
 -->
 <dict>
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleURLName</key>
+			<string>com.karga.pairing</string>
+			<key>CFBundleTypeRole</key>
+			<string>Viewer</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>karga-pair</string>
+			</array>
+		</dict>
+	</array>
 	<key>NSAppTransportSecurity</key>
 	<dict>
 		<key>NSAllowsArbitraryLoads</key>

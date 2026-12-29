@@ -17,21 +17,23 @@ public enum CloseCodes {
 
     public struct Verdict: Sendable, Hashable {
         public let action: Action
-        /// For the log and the status line. Never the server's text beyond the close reason.
+        /// For the log. Never the server's text beyond the close reason.
         public let detail: String
+        public let trouble: ConnectionTrouble
 
-        public init(_ action: Action, _ detail: String) {
+        public init(_ action: Action, _ detail: String, _ trouble: ConnectionTrouble = .unreachable) {
             self.action = action
             self.detail = detail
+            self.trouble = trouble
         }
     }
 
     /// The server closed the socket with this code.
     public static func onClosed(code: Int, reason: String) -> Verdict {
         switch code {
-        case upstreamUnavailable: Verdict(.retryNow, "upstream unavailable (\(reason))")
-        case dashboardAuthRejected: Verdict(.halt, "dashboard auth rejected (4401)")
-        case dashboardChatDisabled: Verdict(.halt, "dashboard chat disabled (4403)")
+        case upstreamUnavailable: Verdict(.retryNow, "upstream unavailable (\(reason))", .hermesDown)
+        case dashboardAuthRejected: Verdict(.halt, "dashboard auth rejected (4401)", .hermesDown)
+        case dashboardChatDisabled: Verdict(.halt, "dashboard chat disabled (4403)", .hermesDown)
         default: Verdict(.retryBackoff, "closed \(code) (\(reason))")
         }
     }
@@ -46,9 +48,9 @@ public enum CloseCodes {
         case .deviceKeyUnavailable:
             Verdict(.halt, "device key unavailable")
         case .handshake(.pairingRejected):
-            Verdict(.halt, "device not paired")
+            Verdict(.halt, "device not paired", .unpaired)
         case .upgradeFailed(401), .handshake(.fetchFailed(401)):
-            Verdict(.halt, "auth rejected (401)")
+            Verdict(.halt, "auth rejected (401)", .unpaired)
         case .handshake(.rateLimited), .upgradeFailed(429), .handshake(.fetchFailed(429)):
             Verdict(.retryBackoff, "rate limited (429)")
         default:

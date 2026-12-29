@@ -18,7 +18,6 @@ struct SidebarView: View {
     }
 
     var body: some View {
-        @Bindable var model = model
         let sections = ChatSection.sections(of: model.chats, matching: query)
         VStack(spacing: 0) {
             SearchField(query: $query)
@@ -81,9 +80,6 @@ struct SidebarView: View {
             Button("Delete", role: .destructive) { change(chat, .delete) }
         } message: { _ in
             Text("It’s removed from \(model.serverName ?? "the server") and from every paired device. This can’t be undone.")
-        }
-        .alert(model.chatWriteFailure ?? "", isPresented: isPresent($model.chatWriteFailure)) {
-            Button("OK", role: .cancel) {}
         }
     }
 
@@ -269,6 +265,17 @@ private struct ServerFoot: View {
                     .accessibilityIdentifier("karga.server.state")
             }
             Spacer(minLength: 0)
+            SettingsLink {
+                Image(systemName: "gearshape")
+                    .font(.system(size: 13))
+                    .foregroundStyle(Color.Icon.secondary)
+                    .frame(width: 28, height: 28)
+                    .contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+            .help("Settings")
+            .accessibilityLabel("Settings")
+            .accessibilityIdentifier("karga.settings")
         }
         .lineLimit(1)
         .help(model.serverLabel ?? "")

@@ -109,8 +109,9 @@ final class KargaUITests: XCTestCase {
     func testAnUnknownDeviceSeesThePairingPrompt() {
         let app = launch(["KARGA_DEV_IDENTITY": "memory"])
         XCTAssertTrue(app.windows.firstMatch.waitForExistence(timeout: 15), "no window after launch")
-        XCTAssertTrue(element(app, "karga.pairing").waitForExistence(timeout: 10), "no pairing prompt")
-        XCTAssertTrue(element(app, "karga.pairing.code").exists, "no code field")
+        XCTAssertTrue(element(app, "karga.pairing").waitForExistence(timeout: 10), "no welcome")
+        element(app, "karga.pairing.start").click()
+        XCTAssertTrue(element(app, "karga.pairing.code").waitForExistence(timeout: 5), "no code field")
         XCTAssertTrue(element(app, "karga.pairing.submit").exists, "no pair button")
         XCTAssertFalse(element(app, "karga.composer").exists, "nothing to compose before pairing")
     }
@@ -315,11 +316,14 @@ final class KargaUITests: XCTestCase {
     @MainActor
     func testACodeThatIsNotACodeSaysSo() {
         let app = launch(["KARGA_DEV_IDENTITY": "memory"])
+        let start = element(app, "karga.pairing.start")
+        XCTAssertTrue(start.waitForExistence(timeout: 10), "no welcome")
+        start.click()
         let code = element(app, "karga.pairing.code")
         XCTAssertTrue(code.waitForExistence(timeout: 10), "no code field")
         code.click()
         code.typeText("not a code")
-        element(app, "karga.pairing.submit").click()
+        XCTAssertFalse(element(app, "karga.pairing.submit").isEnabled, "nothing to go on with")
         let failure = element(app, "karga.pairing.failure")
         XCTAssertTrue(failure.waitForExistence(timeout: 10), "no failure message")
         XCTAssertFalse(Self.words(of: failure).isEmpty, "the failure is words")
@@ -412,6 +416,46 @@ final class KargaUITests: XCTestCase {
         app.sheets.buttons["Delete"].click()
         XCTAssertTrue(renamed.waitForNonExistence(timeout: 5))
         XCTAssertTrue(app.outlines.staticTexts["First chat"].firstMatch.exists)
+    }
+
+    /// From Welcome to a paired window and back (M01, M27.03): the link, the server to check, the join, and Unpair.
+    @MainActor
+    func testAMacPairsAndUnpairs() throws {
+        let gateway = FakeGateway()
+        gateway.script.hello = [.text(#"{"jsonrpc":"2.0","method":"event","params":{"type":"gateway.ready","payload":{"replay_epoch":"e","session_authority":true}}}"#)]
+        gateway.script.pairResponse = (200, #"{"ok":true,"fingerprint":"0123456789abcdef"}"#)
+        let store = ChatStore()
+        gateway.script.rpcHandler = { store.answer($0, $1) }
+        do { try gateway.start() } catch { throw XCTSkip("this Xcode gives its test runner no right to listen (ENABLE_INCOMING_NETWORK_CONNECTIONS)") }
+        defer { gateway.stop() }
+        let app = launch(["KARGA_DEV_IDENTITY": "memory", "KARGA_DEV_LOOK": "Dark"])
+        XCTAssertTrue(element(app, "karga.pairing.start").waitForExistence(timeout: 10))
+        keep(app, "welcome-Dark")
+        element(app, "karga.pairing.start").click()
+        let code = element(app, "karga.pairing.code")
+        XCTAssertTrue(code.waitForExistence(timeout: 5))
+        code.click()
+        code.typeText("karga-pair://\(gateway.address.host):\(gateway.address.port)/test-mac/wbLGVyXu07FAP5KzaSdbLEM0VSR9pLgpSYqcEPFodr4?v=1")
+        keep(app, "link-Dark")
+        element(app, "karga.pairing.submit").click()
+        XCTAssertTrue(element(app, "karga.pairing.join").waitForExistence(timeout: 5))
+        XCTAssertFalse(gateway.requests.contains { $0.path.hasPrefix("/v1/pair") }, "nothing is sent before the person says so")
+        element(app, "karga.pairing.join").click()
+        XCTAssertTrue(element(app, "karga.pairing.done").waitForExistence(timeout: 10))
+        keep(app, "paired-Dark")
+        element(app, "karga.pairing.done").click()
+        XCTAssertTrue(app.outlines.staticTexts["First chat"].firstMatch.waitForExistence(timeout: 10))
+        element(app, "karga.settings").click()
+        let unpair = element(app, "karga.unpair")
+        XCTAssertTrue(unpair.waitForExistence(timeout: 5))
+        let settings = XCTAttachment(screenshot: app.windows.containing(.any, identifier: "karga.unpair").firstMatch.screenshot())
+        settings.name = "settings-Dark"
+        settings.lifetime = .keepAlways
+        add(settings)
+        unpair.click()
+        app.sheets.buttons["Unpair"].click()
+        XCTAssertTrue(element(app, "karga.pairing.start").waitForExistence(timeout: 10), "back at Welcome")
+        XCTAssertTrue(gateway.requests.contains { $0.method == "DELETE" && $0.path == "/v1/devices/self" }, "the server forgets this Mac too")
     }
 
     /// The transcript's rows, oldest first. A row is one element named for its speaker, and its text is not on the

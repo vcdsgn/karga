@@ -2,7 +2,7 @@ import AppKit
 import KargaKit
 import SwiftUI
 
-/// The chat: a status line in words (M42: never colour alone), the transcript, the composer.
+/// The chat: the transcript, the connection in words when there is none (M26), the composer.
 struct ChatView: View {
     @Environment(AppModel.self) private var model
     /// What a scroll bar that is always there takes from the transcript: the composer keeps the column's middle.
@@ -10,8 +10,13 @@ struct ChatView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            StatusBar().padding(.trailing, gutter)
-            TranscriptView(gutter: $gutter)
+            ContinueLine().padding(.trailing, gutter)
+            if model.state.isDeleted {
+                DeletedChatView()
+            } else {
+                TranscriptView(gutter: $gutter)
+            }
+            ConnectionNote().padding(.trailing, gutter)
             ComposerView().padding(.trailing, gutter)
         }
         .background(Color.Surface.canvas)
@@ -25,51 +30,25 @@ struct ChatView: View {
     }
 }
 
-/// What the device knows about the connection and the chat, as plain words.
-struct StatusBar: View {
+/// A newer chat than the one on screen, offered and never forced.
+struct ContinueLine: View {
     @Environment(AppModel.self) private var model
 
-    private var words: String? {
-        switch model.state.phase {
-        case .idle:
-            "Opening…"
-        case .opening:
-            model.state.lastError.map { "Connecting · \($0)" } ?? "Opening…"
-        case .cached:
-            "From cache · connecting…"
-        case .resuming:
-            model.state.lastError.map { "Reconnecting · \($0)" } ?? "Reconnecting…"
-        case .live:
-            nil
-        case .unavailable(let detail):
-            "Not connected · \(detail)"
-        }
-    }
-
     var body: some View {
-        if let words {
-            Text(words)
-                .font(.callout)
-                .foregroundStyle(Color.Text.secondary)
-                .frame(maxWidth: KargaLayout.column, alignment: .leading)
-                .padding(.horizontal, KargaLayout.sidePadding)
-                .padding(.vertical, 6)
-                .accessibilityIdentifier("karga.status")
-        }
         if let title = model.state.continueTitle {
             HStack {
                 Text("Continue: \(title)")
-                    .font(.callout)
+                    .kargaType(.callout)
                     .foregroundStyle(Color.Text.secondary)
-                if let chat = model.chats.first(where: { $0.title == title || $0.id == model.state.chatId }) ?? model.chats.first(where: { $0.title == title }) {
+                if let chat = model.chats.first(where: { $0.title == title }) {
                     Button("Switch") {
                         Task { await model.select(chat) }
                     }
                 }
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, 12)
-            .padding(.bottom, 6)
+            .frame(maxWidth: KargaLayout.column, alignment: .leading)
+            .padding(.horizontal, KargaLayout.sidePadding)
+            .padding(.vertical, 6)
             .accessibilityIdentifier("karga.continue")
         }
     }
@@ -274,42 +253,5 @@ private struct RoundButton: View {
         .buttonStyle(.plain)
         .accessibilityLabel(label)
         .help(label)
-    }
-}
-
-/// The pairing prompt: a `karga-pair://` code from `karga pair`, in the server's own words on a refusal.
-struct PairingView: View {
-    @Environment(AppModel.self) private var model
-    @State private var code = ""
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("Pair this Mac with Karga")
-                .font(.title2)
-                .accessibilityIdentifier("karga.pairing")
-            Text("Run `karga pair` on your server and paste the code it prints.")
-                .foregroundStyle(Color.Text.secondary)
-            TextField("karga-pair://…", text: $code)
-                .textFieldStyle(.roundedBorder)
-                .onSubmit { pair() }
-                .accessibilityIdentifier("karga.pairing.code")
-            HStack {
-                Button("Pair", action: pair)
-                    .disabled(code.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                    .accessibilityIdentifier("karga.pairing.submit")
-                if case .failed(let message) = model.pairing {
-                    Text(message)
-                        .foregroundStyle(Color.Text.secondary)
-                        .accessibilityIdentifier("karga.pairing.failure")
-                }
-            }
-        }
-        .frame(maxWidth: 480)
-        .padding()
-    }
-
-    private func pair() {
-        let code = code.trimmingCharacters(in: .whitespacesAndNewlines)
-        Task { await model.pair(code: code) }
     }
 }

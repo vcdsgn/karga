@@ -36,6 +36,7 @@ public enum GatewayEvents {
     public static let sessionUsage = "session.usage"
     public static let sessionTitle = "session.title"
     public static let sessionInfo = "session.info"
+    public static let sessionUpdated = "session.updated"
     public static let toolStart = "tool.start"
     public static let toolGenerating = "tool.generating"
     public static let toolComplete = "tool.complete"

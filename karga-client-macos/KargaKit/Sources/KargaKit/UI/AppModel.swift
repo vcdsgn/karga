@@ -39,6 +39,10 @@ public final class AppModel {
     public private(set) var bot: String?
     public private(set) var pairing: PairingState = .unknown
     public private(set) var fingerprint: String?
+    /// The pairing screens' place, while this Mac has no server, and until Start Chatting.
+    public private(set) var pairingStep = PairingStep.welcome
+    /// When the chats on screen were last known to be the server's.
+    public private(set) var lastLiveAt: Date?
     public var draft = "" {
         didSet { reportUI() }
     }
@@ -115,8 +119,7 @@ public final class AppModel {
     /// The server's name as the window says it: the first part of a machine's name, an address whole.
     public var serverName: String? {
         guard case .paired(let server) = pairing else { return nil }
-        let isAddress = server.host.contains(":") || server.host.allSatisfy { $0.isNumber || $0 == "." }
-        return isAddress ? server.host : server.host.split(separator: ".").first.map(String.init) ?? server.host
+        return server.name
     }
 
     public enum Link: Sendable, Hashable {
@@ -127,14 +130,14 @@ public final class AppModel {
     public var link: Link {
         switch state.phase {
         case .live: .connected
-        case .idle, .opening, .cached, .resuming: state.lastError == nil ? .connecting : .offline
+        case .idle, .opening, .cached, .resuming: state.trouble == nil ? .connecting : .offline
         case .unavailable: .offline
         }
     }
 
     public var canSend: Bool {
         // without a connection the message waits on this Mac, under the chat it is for
-        (state.isLive || state.isNewChat || state.sessionId != nil) && !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        (state.isLive || state.isNewChat || state.sessionId != nil) && !state.isDeleted && !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     public var isStreaming: Bool {
@@ -190,33 +193,86 @@ public final class AppModel {
         await pair(code: code)
     }
 
-    /// Joins with a `karga-pair://` code: a fresh device key signs the join, and the seed is kept for that server.
-    public func pair(code: String) async {
-        pairing = .pairing
-        do {
-            let offer = try PairingURI.parse(code)
-            let server = ServerAddress(host: offer.host, port: offer.port)
-            let key = SoftwareDeviceKey()
-            switch await PairingClient().join(offer: offer, signer: key) {
-            case .paired(let printed):
-                let identity = identityFactory(server)
-                let seed = key.rawRepresentation
-                try await Self.offMain { try identity.saveSeed(seed) }
-                remember(server)
-                fingerprint = printed
-                pairing = .paired(server)
-                await connect(to: server, key: key)
-            case .refused(let refusal):
-                pairing = .failed(PairingResult.refused(refusal).userMessage)
-            case .failed:
-                pairing = .failed("The server did not answer. Check the address and your connection.")
-            }
-        } catch let failure as PairingURIFailure {
-            pairing = .failed(failure.errorDescription ?? "Not a pairing code.")
-        } catch {
-            pairing = .failed("Pairing failed: \(error.localizedDescription)")
+    // The pairing screens: a link never joins by itself, the person checks the server first (M01.04).
+
+    public func askForLink(expired: Bool = false) { pairingStep = .link(expired: expired) }
+
+    public func leavePairing() { pairingStep = .welcome }
+
+    /// A link typed, pasted or clicked. False: it is not one of Karga's.
+    @discardableResult
+    public func review(link: String) -> Bool {
+        guard let offer = try? PairingURI.parse(link) else { return false }
+        if case .paired(let server) = pairing {
+            chatWriteFailure = "This Mac is paired with \(server.name). Unpair it in Settings before you pair it with another server."
+            return true
+        }
+        guard pairing != .pairing else { return true }
+        pairingStep = .confirm(offer)
+        return true
+    }
+
+    /// Pair, and Try Again.
+    public func join(_ offer: PairingOffer) async {
+        guard pairing != .pairing else { return }
+        pairingStep = .joining(offer)
+        switch await join(with: offer) {
+        case .paired: pairingStep = .joined(offer)
+        case .refused(.expired): pairingStep = .link(expired: true)
+        case .refused(let refusal): pairingStep = .failed(offer, PairingTrouble(refusal))
+        case .failed: pairingStep = .failed(offer, .unreachable)
         }
     }
+
+    public var isJoined: Bool {
+        if case .joined = pairingStep { return true }
+        return false
+    }
+
+    /// Joins with a `karga-pair://` code at once: the development switch, and tests.
+    public func pair(code: String) async {
+        do {
+            _ = await join(with: try PairingURI.parse(code))
+        } catch {
+            pairing = .failed((error as? PairingURIFailure)?.errorDescription ?? "Not a pairing code.")
+        }
+    }
+
+    /// A fresh device key signs the join, and the seed is kept for that server.
+    private func join(with offer: PairingOffer) async -> PairingResult {
+        pairing = .pairing
+        let key = SoftwareDeviceKey()
+        let result = await PairingClient().join(offer: offer, signer: key)
+        guard case .paired(let printed) = result else {
+            pairing = .failed(result.userMessage)
+            return result
+        }
+        let identity = identityFactory(offer.server)
+        let seed = key.rawRepresentation
+        do {
+            try await Self.offMain { try identity.saveSeed(seed) }
+        } catch {
+            pairing = .failed("Pairing failed: \(error.localizedDescription)")
+            return .failed
+        }
+        remember(offer.server)
+        fingerprint = printed
+        pairing = .paired(offer.server)
+        // beside the screen: it says "paired" now, not when the chats are read
+        Task { await connect(to: offer.server, key: key) }
+        return result
+    }
+
+    /// "Unpair": the server forgets this Mac, then this Mac forgets the server. False: the server could not be asked, and
+    /// nothing changed (Android's rule).
+    public func unpairEverywhere() async -> Bool {
+        guard case .paired(let server) = pairing, let key else { return false }
+        guard await SignedRequest(server: server, key: key, fetcher: fetcher).unpairSelf() else { return false }
+        await unpair()
+        return true
+    }
+
+    public func tryAgain() async { await owner?.tryAgain() }
 
     /// Forgets this device on this Mac: the seed goes, the cache stays where it is (never shared anyway).
     public func unpair() async {
@@ -235,6 +291,8 @@ public final class AppModel {
         bot = nil
         key = nil
         drafts = [:]
+        lastLiveAt = nil
+        pairingStep = .welcome
         pairing = .unpaired
     }
 
@@ -457,6 +515,7 @@ public final class AppModel {
             WebSocketTransport(server: server, key: key, fetcher: fetcher)
         })
         self.key = key
+        fingerprint = key.deviceID
         let folder = CacheLocation.folder(bot: bot)
         // the default bot's folder is the one every earlier build wrote
         let root = cacheRoot.map { bot == nil ? $0 : $0.appendingPathComponent(folder, isDirectory: true) }
@@ -507,6 +566,7 @@ public final class AppModel {
                 self.logTransitions(from: self.state, to: state, lastPhase: lastPhase, lastEpoch: lastEpoch)
                 lastPhase = state.phase
                 lastEpoch = state.epoch
+                if state.phase == .live || wasLive { self.lastLiveAt = Date() }
                 self.state = state
                 self.stateContinuation.yield(state)
                 let isNewToList = state.chatId != lastChat && !self.chats.contains { $0.id == state.chatId }

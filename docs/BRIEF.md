@@ -516,7 +516,9 @@ Size M · Priority 2 · Needs BL-77 · M17, M45.05
 #### BL-83 Pairing, the connection and unpairing
 Size M · Priority 2 · Needs BL-77 · M01 to M04, M26, M27, M42.03 to M42.07
 
-**Change.** Welcome, the link, its confirmation and its failures as drawn; a click on a `karga-pair://` link opens the app; the connection's states in words; the server, this device's fingerprint, unpair. A chat deleted elsewhere says so. A link lasts five minutes, not the ten of M03.02. Checked with it: which refusals end a chat (BL-07), `omit_messages` (BL-09), the waiting question after a restart (BL-03).
+Built: Welcome, the link, the server to check, the join and its failures; a click on a `karga-pair://` link; the connection in words above the composer (M26), with Try again; Settings with the server, this Mac's key and Unpair, which the server is asked for first; a chat deleted on another device.
+
+**Left.** The device and the time of a delete (M42.07) and the changes synced (M26.04): the server names none. "Try the demo" (M01.01): the Mac has none. Hermes' version and Dictation in the pairing card (M01.04): karga-core gives neither before a join, so the card has the address and this Mac's name. More than one server (M27.01, M27.04). New copy for V: "… no longer knows this Mac" with Pair Again, "Unpair This Mac Only" where the server cannot be reached, and the sentence for a second link while paired. Still to check: which refusals end a chat (BL-07), `omit_messages` (BL-09), the waiting question after a restart (BL-03).
 
 Third: a proper Mac app:
 

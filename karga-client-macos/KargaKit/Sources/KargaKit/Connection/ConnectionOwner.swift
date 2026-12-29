@@ -35,6 +35,8 @@ public actor ConnectionOwner {
         public let at: Date
         /// Why the owner is retrying, or why it halted: the close code, the failure, the dead heartbeat.
         public let detail: String?
+        /// The same in one word for the window; `nil` while nothing has gone wrong.
+        public let trouble: ConnectionTrouble?
     }
 
     /// What `serve` did, Android's outcomes.
@@ -84,6 +86,11 @@ public actor ConnectionOwner {
     private var readyTask: Task<Void, Never>?
     private var state: State = .idle
     private var lastDetail: String?
+    private var trouble: ConnectionTrouble?
+    /// The trouble of the last status given out.
+    private var told: ConnectionTrouble?
+    /// The wait before the next try, which "Try again" cuts short.
+    private var pause: Task<Void, Never>?
     private var parked = false
     private var waitingForNetwork = false
     private var background = false
@@ -169,6 +176,18 @@ public actor ConnectionOwner {
         startLoop()
     }
 
+    /// "Try again": at once, whatever the wait had left; a halted connection starts over.
+    public func tryAgain() async {
+        guard server != nil, !parked, !waitingForNetwork, !socketUp else { return }
+        if runTask == nil {
+            attempt = 1
+            startLoop()
+        } else {
+            attempt = 1
+            pause?.cancel()
+        }
+    }
+
     /// The Mac is going to sleep: close the socket now, so the server sees a clean close, and wait for wake.
     public func sleep() async {
         parked = true
@@ -181,11 +200,13 @@ public actor ConnectionOwner {
         if satisfied {
             guard waitingForNetwork else { return }
             waitingForNetwork = false
+            trouble = nil
             if server != nil, runTask == nil, !parked {
                 startLoop()
             }
         } else {
             waitingForNetwork = true
+            trouble = .offline
             await retire()
         }
     }
@@ -283,7 +304,7 @@ public actor ConnectionOwner {
             }
         }
         while !Task.isCancelled, generation == mine, let server {
-            if state != .connecting(attempt: attempt) {
+            if state != .connecting(attempt: attempt) || told != trouble {
                 setState(.connecting(attempt: attempt))
             }
             let transport = factory(server)
@@ -311,9 +332,15 @@ public actor ConnectionOwner {
                 lastDetail = detail
                 let delay = backoff.next(attempt: wasConnected ? 1 : attempt, max: background ? config.backgroundBackoffCap : nil)
                 attempt = wasConnected ? 2 : attempt + 1
-                try? await Task.sleep(for: .seconds(delay))
+                await rest(delay)
             }
         }
+    }
+
+    private func rest(_ delay: TimeInterval) async {
+        let pause = Task { _ = try? await Task.sleep(for: .seconds(delay)) }
+        self.pause = pause
+        await withTaskCancellationHandler { await pause.value } onCancel: { pause.cancel() }
     }
 
 }
@@ -353,9 +380,11 @@ extension ConnectionOwner {
     }
 
     private func verdict(_ verdict: CloseCodes.Verdict, wasConnected: Bool) -> Verdict {
-        switch verdict.action {
+        trouble = verdict.trouble
+        return switch verdict.action {
         case .halt: .halt(verdict.detail)
-        case .retryNow: .retryNow(verdict.detail)
+        // at once after a connection that worked; a server whose Hermes stays down is not asked without a pause
+        case .retryNow: wasConnected ? .retryNow(verdict.detail) : .retryBackoff(wasConnected: false, detail: verdict.detail)
         case .retryBackoff: .retryBackoff(wasConnected: wasConnected, detail: verdict.detail)
         }
     }
@@ -396,6 +425,7 @@ extension ConnectionOwner {
         }
         attempt = 1
         lastDetail = nil
+        trouble = nil
         setState(.connected(replayEpoch: replayEpoch))
         startHeartbeat()
     }
@@ -456,6 +486,7 @@ extension ConnectionOwner {
         let delay = backoff.next(attempt: attempt)
         attempt += 1
         lastDetail = detail
+        trouble = .unreachable
         setState(.connecting(attempt: attempt), detail: detail)
         try? await Task.sleep(for: .seconds(delay))
         guard generation == mine + 1, runTask == nil, !parked else { return }
@@ -464,7 +495,8 @@ extension ConnectionOwner {
 
     private func setState(_ newState: State, detail: String? = nil) {
         state = newState
-        statusContinuation.yield(Status(state: newState, generation: generation, at: Date(), detail: detail ?? lastDetail))
+        told = trouble
+        statusContinuation.yield(Status(state: newState, generation: generation, at: Date(), detail: detail ?? lastDetail, trouble: trouble))
     }
 }
 

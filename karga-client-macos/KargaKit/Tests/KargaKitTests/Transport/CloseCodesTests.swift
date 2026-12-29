@@ -6,15 +6,15 @@ import Testing
 /// Android's `CloseCodes` verdicts: only the dashboard's own refusals halt; everything else retries, at once
 /// for a lost upstream, with backoff otherwise.
 struct CloseCodesTests {
-    private static func verdict(_ action: CloseCodes.Action, _ detail: String) -> CloseCodes.Verdict {
-        CloseCodes.Verdict(action, detail)
+    private static func verdict(_ action: CloseCodes.Action, _ detail: String, _ trouble: ConnectionTrouble = .unreachable) -> CloseCodes.Verdict {
+        CloseCodes.Verdict(action, detail, trouble)
     }
 
     @Test
     func aCloseIsClassifiedByItsCode() {
-        #expect(CloseCodes.onClosed(code: 1011, reason: "busy") == Self.verdict(.retryNow, "upstream unavailable (busy)"))
-        #expect(CloseCodes.onClosed(code: 4401, reason: "") == Self.verdict(.halt, "dashboard auth rejected (4401)"))
-        #expect(CloseCodes.onClosed(code: 4403, reason: "chat off") == Self.verdict(.halt, "dashboard chat disabled (4403)"))
+        #expect(CloseCodes.onClosed(code: 1011, reason: "busy") == Self.verdict(.retryNow, "upstream unavailable (busy)", .hermesDown))
+        #expect(CloseCodes.onClosed(code: 4401, reason: "") == Self.verdict(.halt, "dashboard auth rejected (4401)", .hermesDown))
+        #expect(CloseCodes.onClosed(code: 4403, reason: "chat off") == Self.verdict(.halt, "dashboard chat disabled (4403)", .hermesDown))
         #expect(CloseCodes.onClosed(code: 1000, reason: "") == Self.verdict(.retryBackoff, "closed 1000 ()"))
         #expect(CloseCodes.onClosed(code: 1001, reason: "idle") == Self.verdict(.retryBackoff, "closed 1001 (idle)"))
         #expect(CloseCodes.onClosed(code: 4000, reason: "x") == Self.verdict(.retryBackoff, "closed 4000 (x)"))
@@ -23,9 +23,9 @@ struct CloseCodesTests {
     @Test
     func aFailureIsClassifiedByItsCause() {
         #expect(CloseCodes.onFailure(.deviceKeyUnavailable) == Self.verdict(.halt, "device key unavailable"))
-        #expect(CloseCodes.onFailure(.handshake(.pairingRejected)) == Self.verdict(.halt, "device not paired"))
-        #expect(CloseCodes.onFailure(.upgradeFailed(status: 401)) == Self.verdict(.halt, "auth rejected (401)"))
-        #expect(CloseCodes.onFailure(.handshake(.fetchFailed(status: 401))) == Self.verdict(.halt, "auth rejected (401)"))
+        #expect(CloseCodes.onFailure(.handshake(.pairingRejected)) == Self.verdict(.halt, "device not paired", .unpaired))
+        #expect(CloseCodes.onFailure(.upgradeFailed(status: 401)) == Self.verdict(.halt, "auth rejected (401)", .unpaired))
+        #expect(CloseCodes.onFailure(.handshake(.fetchFailed(status: 401))) == Self.verdict(.halt, "auth rejected (401)", .unpaired))
         #expect(CloseCodes.onFailure(.handshake(.rateLimited)) == Self.verdict(.retryBackoff, "rate limited (429)"))
         #expect(CloseCodes.onFailure(.upgradeFailed(status: 429)) == Self.verdict(.retryBackoff, "rate limited (429)"))
         #expect(CloseCodes.onFailure(.handshake(.fetchFailed(status: 429))) == Self.verdict(.retryBackoff, "rate limited (429)"))

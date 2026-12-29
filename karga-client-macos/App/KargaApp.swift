@@ -80,6 +80,7 @@ struct KargaApp: App {
                 .onAppear { Self.takeDevLook() }
                 .frame(minWidth: 720, minHeight: 520)
         }
+        .handlesExternalEvents(matching: ["*"])
         .defaultSize(width: 1100, height: 760)
         .commands {
             CommandGroup(replacing: .newItem) {
@@ -87,6 +88,9 @@ struct KargaApp: App {
                     .keyboardShortcut("n", modifiers: .command)
                     .disabled(model.serverLabel == nil)
             }
+        }
+        Settings {
+            SettingsView().environment(model)
         }
     }
 }
