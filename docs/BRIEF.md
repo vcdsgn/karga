@@ -14,7 +14,7 @@ Karga is intended to be open source and independently installable. Users keep co
 - **karga-core and the `karga` TUI (Rust):** setup, pairing, devices, the bridge to Hermes (its 1.0 wire and the one before), several bots (K80), notification modes, dictation. In daily use on V's machine.
 - **Android client:** Flows 00 to 44 are drawn; most are built. Built as screens but not connected to the running app: background work (Flow 15). The backlog lists them (§6).
 - **Speech:** through karga-core (K50), local or the user's own API (K51).
-- **Mac client:** chats, approves and answers one question; no bots and no notifications yet. Desktop and iOS clients are not started.
+- **Mac client:** chats, approves and answers one question; in a plain window; its frames (K85) are not built, and it has no bots and no notifications yet. An iOS client is not started.
 - **Not ready for production.** The open work, in order and with its evidence, is the backlog in §6.
 
 ## 3. Decisions
@@ -104,6 +104,7 @@ Karga is intended to be open source and independently installable. Users keep co
 | K82 | The phone keeps recent chats (V, 2026-12-22): the newest page of the chats last opened, per server and bot, in the app's private storage, so that a chat is on screen at once and can be read offline. Bounded in number and size, never backed up, and removed with the chat, its bot and the pairing. The server stays the truth: what was kept is replaced by what it answers. The privacy page (K71) says so from the release that ships it. Not built yet: BL-32. |
 | K83 | The drawer's Tasks row is hidden until background work (Flow 15) is built (V, 2026-12-22). The drawer frames keep it; a build without it is no deviation until then. |
 | K84 | A paired phone can neither restart Hermes' gateway nor update Hermes (V, 2026-12-22): karga-core no longer serves `POST /api/gateway/restart`, `POST /api/hermes/update`, the update check and the status of the two actions. No screen used them. Reading Hermes' memory status (`GET /api/memory`) stays. |
+| K85 | The Mac client is built to its own Figma file (V, 2026-12-08, confirmed 2026-12-29): Flows 00 to 36 at Android's numbers and Flows 40 to 45 of its own. Android stays the reference for behaviour, words and order. Where the file differs from an Android rule, the file holds on the Mac: the system's blue for selection and primary actions, status colours beside words (K11, K21), a chat column of 680 pt (K72), SF Pro and the system's monospaced face. Lavender stays with dictation, recording and focus. |
 
 Further Android design decisions:
 - **Pairing input:** paste of the same `karga-pair://` payload as the QR, followed by the same confirmation.
@@ -138,7 +139,7 @@ The guided local install of karga-whisper is committed scope (K51). It is always
 - **Server:** how the inline action that authorizes a sample test is presented.
 - **Chat contract:** `session.create` idempotency replay. The duplicate-send risk has an answer since Hermes 1.0: `prompt.submit` takes a `submission_id`, and the app sends each message under one (DESIGN.md §6, Sends).
 - **Android:** chat full-text search capability; memory review via `/memory`; multiple servers in v1.
-- **Bots (karga-dev #9):** V decided D1 (every profile on the machine is listed), D3 (the bot's name on an unlocked phone, never content; the lock screen stays generic) and D6 (the bots of the server the app is on) on 2026-12-10, and chose the rail at the drawer's edge for Android, on every server, with one bot or several. V confirmed D2 ("Bot"), D4 (the mute switch in the bot's menu and in Settings › Bots) and D5 (the active bot, read state, pins, hidden bots and mutes belong to the device) the same day. V approved the frames F37–F43 and the assumptions A1–A12 (DESIGN.md §3) on 2026-12-10: they are the Android specification of the bots flows, not built yet. The macOS flows are not drawn yet.
+- **Bots (karga-dev #9):** V decided D1 (every profile on the machine is listed), D3 (the bot's name on an unlocked phone, never content; the lock screen stays generic) and D6 (the bots of the server the app is on) on 2026-12-10, and chose the rail at the drawer's edge for Android, on every server, with one bot or several. V confirmed D2 ("Bot"), D4 (the mute switch in the bot's menu and in Settings › Bots) and D5 (the active bot, read state, pins, hidden bots and mutes belong to the device) the same day. V approved the frames F37–F43 and the assumptions A1–A12 (DESIGN.md §3) on 2026-12-10: they are the Android specification of the bots flows, not built yet. The Mac's frames (K85) have no bots yet: BL-51.
 - **Design backlog:** a bot avatar creator, so a bot can have a picture of its own (V, 2026-12-10). Until then a bot shows its initial.
 - **Release:** full Hermes capability review and release cut. TTS and voice conversation are not implied by dictation.
 
@@ -157,7 +158,7 @@ Written 2026-12-22 from a read of the whole repository at `a2ff4516`, the open i
 | Chat core | `A/ui/karga/chat/GatewayChatPort.kt`, `A/ui/chat/TypedChat.kt` | BL-70, BL-71, BL-54, BL-57, BL-56, BL-40, BL-31, BL-32 |
 | Notices | `A/notify/`, `A/ClientRuntime.kt`, `A/MainActivity.kt` | BL-62, BL-68, BL-35, BL-33 |
 | Screens | `A/ui/chat/KargaChatScreen.kt`, `KargaChatStage.kt`, `KargaChatsHost.kt` | BL-64, BL-69, then BL-36, BL-37, BL-46 |
-| Mac | `karga-client-macos/` | BL-50, BL-51, BL-52 |
+| Mac | `karga-client-macos/` | BL-72 to BL-76, BL-50, BL-77 to BL-83, then BL-84 to BL-92; BL-51 beside them |
 | Any | tools, CI, single files | BL-17, BL-30, BL-34, BL-38, BL-39, BL-42 to BL-45, BL-47, BL-53, BL-55 |
 
 **Release gates.** The app is ready for people other than V when stages 1 and 2 are done, BL-30's numbers are recorded and BL-42's scenarios pass on a device. Stage 3 and 4 items that are left then are known and listed, not discovered by users.
@@ -497,28 +498,136 @@ Lane: any · Size S · Priority 3 · Hard rule 10 · *Read*
 
 ### Stage 5: the Mac client
 
-The Mac client chats, approves and answers one question. It has no new-chat button, no markdown, no secrets, no question sets, no notifications and no way to unpair.
+The Mac client chats, approves and answers one question, in a plain window. Its connection, replay and sending are built and tested; its look is not. The frames of Flows 00 to 36 and 40 to 45 are its specification (K85, [DESIGN.md §7](DESIGN.md#7-macos-client)); `M` below is a flow of that file and `K/` is `karga-client-macos/KargaKit/Sources/KargaKit/`. Every item: Lane: Mac. Every item with a screen is done when it stands beside its frame, Light and Dark, with a `swift test` case for its logic and a UI test for its controls. What a test cannot show, the live round trip on a paired Mac does.
+
+First: it can be relied on:
+
+#### BL-72 The window opens whatever the Keychain does
+Size S · Priority 1 · New · *Read*
+
+**Fault.** `AppModel.start` reads the device key on the main thread. An app signed ad hoc is a new identity after each build, so macOS asks before the read, and the app has no window until the question is answered.
+
+**Change.** The key is read, written and deleted off the main thread; the window says what it waits for. A read that is refused says so and can be tried again: it is not a device that was never paired, and must not lead to a new pairing.
+
+**Done.** Tests: a store that blocks leaves the main thread free; a refused read is its own state with Try again.
+
+#### BL-73 The release build can pair
+Size S · Priority 1 · New · *Read*
+
+**Fault.** `Karga-Info.plist`, with the App Transport Security exception, belongs to the Debug configuration alone. The server speaks plain HTTP inside the tailnet, so the release build is refused by the system before a packet leaves.
+
+**Done.** The release build carries the exception, and CI's release step fails without it.
+
+#### BL-74 One close frame for one close
+Size S · Priority 1 · New · *Proven* by CI: `disconnectClosesTheSocketAndReportsNothing` fails now and then with two
+
+**Done.** A close asked for twice, or answered by the peer meanwhile, sends one frame, by a test that does not depend on timing.
+
+#### BL-75 The transcript stands at its end
+Size S · Priority 1 · New · Seen on a device
+
+**Fault.** A long chat opened cold can stand at its top, and the end leaves the view as the draft grows.
+
+**Done.** One rule: at the end the window follows, scrolled up it stays; with UI tests for a cold open and a growing draft.
+
+#### BL-76 A new chat
+Size M · Priority 1 · New · *Read* · M06, M45.04
+
+**Fault.** There is no way to start a chat, and a server without a Karga chat ends at "no Karga chat on this identity yet".
+
+**Change.** New chat (⌘N, the toolbar) by `session.create` with source `karga` (K29). A server with no chat opens on an empty one. The chat is created with its first message, so that opening the app leaves no empty chats behind.
 
 #### BL-50 A failed turn says so on the Mac
-Lane: Mac · Size M · Priority 2 · Closes #17 · *Reported* by reading; #17 holds the full account and the points to test
+Size M · Priority 2 · Closes #17 · *Reported* by reading; #17 holds the full account and the points to test
 
-**Change.** As #17 says: `Transcript.applyComplete` reads `status` and `error`; a failed turn is its own state with Hermes' account and Retry; `thinking.delta` and the fallback `status.update` are the live wait line; a stored `failed_turn` row ends its turn. Contract: DESIGN.md §6. Look: Android's B1 to B3 until frames exist.
+**Change.** As #17 says: `Transcript.applyComplete` reads `status` and `error`; a failed turn is its own state with Hermes' account and Retry; `thinking.delta` and the fallback `status.update` are the live wait line; a stored `failed_turn` row ends its turn. Contract: DESIGN.md §6. Look: the file's Notice component in its danger tone, with Android's B1 to B3 for the words.
 
 **Done.** #17's own "Done means".
 
-#### BL-51 The Mac's flows are drawn
-Lane: Mac · Size L · Priority 2 · Closes #16, then #9 · Needs V
+Second: the approved window:
 
-**Change.** As #16 says: frames for the sidebar with bots and chats, a bot's menu, the switch by keyboard, notices per bot, a bot that is not running. Then a macOS section in DESIGN.md. No build before the frames are approved (K02).
+#### BL-77 Colours, type and the window
+Size M · Priority 1 · M40, M17.02
 
-**Done.** #16's own "Done means".
+**Change.** The file's 33 semantic colours and 14 text styles in code under their Figma names, and no other colour in a view. The sidebar (search, Pinned, days, the server and its state), the toolbar (title, server, new chat), the widths of M40.01 to M40.05.
 
-#### BL-52 The Mac client can be used all day
-Lane: Mac · Size L · Priority 3 · Needs BL-50, and BL-51 for the parts that need frames
+#### BL-78 Messages as drawn
+Size L · Priority 1 · Needs BL-77 · M06, M28, M31, M34
 
-**Change**, each its own commit: new chat and refresh of the list; replies as markdown with selectable text and code; question sets and secrets; Always allow with its confirmation; unpair and the device's fingerprint; stopping with a waiting message. The faults of stage 1 are checked here too: which refusals end a chat (BL-07), `omit_messages` (BL-09), the waiting question after a restart (BL-03).
+**Change.** Bubbles and plain replies in a column of 680; markdown, code blocks with Copy, tables (K73), links; text selectable; the actions under a reply (Copy, Retry, Branch, More); Jump to latest. Android's parser (`domain/`) is the reference for what a reply means.
 
-**Done.** Each with a `swift test` case and a UI test. The live round trip on a paired Mac.
+#### BL-79 The composer as drawn
+Size M · Priority 1 · Needs BL-77 · M06, M14, M33
+
+**Change.** The composer's states; Return sends, Shift-Return breaks the line, and neither while an input method composes; a message sent while a reply runs waits and is shown waiting (Flow 44's rules); Stop with a message waiting; the expanded editor. Each send carries a `submission_id` (DESIGN.md §6, Sends).
+
+#### BL-80 What the agent is doing
+Size M · Priority 2 · Needs BL-78 · M10
+
+**Change.** Tool rows, their detail with input and output (BL-22's rules), the reasoning row, "Thinking", sub-agents and todos.
+
+#### BL-81 Every prompt can be answered
+Size M · Priority 1 · Needs BL-77 · M11, M12, M13, M42.02, M42.06 · *Read*
+
+**Fault.** Of several questions the first alone is answered; a secret, a password or a vault code shows a line and no field, and the agent waits until it times out.
+
+**Change.** The approval card with this session and Always allow behind its confirmation; every question of a set; secret, sudo and vault, their values never kept, logged or shown again; a card settled elsewhere says "Answered on another device", since Hermes does not say which.
+
+#### BL-82 Find and manage chats
+Size M · Priority 2 · Needs BL-77 · M17, M45.05
+
+**Change.** The list follows the server's changes; search by title; rename, pin, branch, export, delete. A list that could not be read keeps what it had and says so (BL-25's rules; today an empty answer and a failed one look alike).
+
+#### BL-83 Pairing, the connection and unpairing
+Size M · Priority 2 · Needs BL-77 · M01 to M04, M26, M27, M42.03 to M42.07
+
+**Change.** Welcome, the link, its confirmation and its failures as drawn; a click on a `karga-pair://` link opens the app; the connection's states in words; the server, this device's fingerprint, unpair. A chat deleted elsewhere says so. A link lasts five minutes, not the ten of M03.02. Checked with it: which refusals end a chat (BL-07), `omit_messages` (BL-09), the waiting question after a restart (BL-03).
+
+Third: a proper Mac app:
+
+#### BL-84 Menus and shortcuts
+Size M · Priority 2 · Needs BL-79, BL-82 · M41
+
+**Change.** The menu bar with every command, each also reachable by keyboard. Esc never stops a reply. ⌥⌘D (the Dock's) and ⇧⌘V (Paste and Match Style) are taken by macOS: tried on a Mac first, and another proposed where they collide.
+
+#### BL-85 Settings
+Size M · Priority 2 · Needs BL-83 · M24, M43
+
+#### BL-86 Notifications and the menu bar
+Size L · Priority 2 · Needs BL-81, BL-85 · M16, M30
+
+**Change.** Native notifications for approvals, questions and finished replies while the app runs, also without a window; a menu bar item; none for the chat in front. They never carry conversation content. M30's "studio isn't sending events" frames are left out: the Mac hears over its own connection.
+
+#### BL-87 Model, reasoning and context
+Size M · Priority 2 · Needs BL-77 · M18, M21, M35
+
+#### BL-88 Files and pictures
+Size L · Priority 2 · Needs BL-79 · M19, M36, M44
+
+**Change.** Attach by the panel, by drop and by paste; the agent's pictures and files through karga-core's media route, the viewer.
+
+Fourth: bots, and the rest of Android:
+
+#### BL-51 Bots are drawn for the Mac
+Size M · Priority 2 · Closes #16, then #9 · Needs V
+
+**Change.** The file has no bots: frames for the sidebar with bots and chats, a bot's menu, the switch by keyboard, notices per bot, a bot that is not running, as #16 says. No build before the frames are approved (K02). Until BL-89 the Mac speaks to the default bot alone.
+
+#### BL-89 Bots on the Mac
+Size L · Priority 2 · Needs BL-51, BL-86
+
+#### BL-90 Dictation
+Size L · Priority 2 · Needs BL-79 · M05, M07 to M09, M25, M32
+
+#### BL-91 Commands, automations, skills, memory and background work
+Size L · Priority 3 · Needs BL-85 · M15, M20, M22, M23, each flow its own commit
+
+**Open.** M29's charts have no source in Hermes but HTML the agent wrote; showing that needs a decision and a security review, so it is not part of this.
+
+#### BL-92 The Mac client is released
+Size L · Priority 3 · Needs BL-72 to BL-86 · Needs V's go for each step
+
+**Change.** The icon, a stable signature, the hardened runtime, notarization, how updates arrive, README and changelog.
 
 ### Decisions these items need from V
 

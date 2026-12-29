@@ -7,6 +7,7 @@ Visual system, flows, architecture and wire contracts. Product decisions live in
 | File | What | Status |
 | --- | --- | --- |
 | Karga — Android client | `00 · Cover`, `01 · Foundations`, `02 · Components`, `03 · Flows` (F00–F44), Brand page | F00–F36 approved (K22), implemented; F37–F43 (bots, karga-dev #9) approved (V, 2026-12-10) and specified in §3 with its assumptions A1–A12; implemented (karga-dev #15, 0.1.11); F44 (a message that waits, karga-dev #24, #21) drawn 2026-12-15 from V's decisions, awaiting V's review of the frames |
+| Karga — macOS client | `00 · Read me`, `01 · Foundations`, `02 · Components`, `03 · Flows` (M00–M36, M40–M45: 43 flows, 242 screens) | Approved (K85), not built yet; no frames for bots and for a failed turn |
 | Karga — terminal | `02 · Server onboarding` (18 flow rows), `03 · TUI components` (`80:134`) | Approved (K17), implemented |
 
 The Figma files are private and are not linked from the public repository; this section records what was approved and built from them. Only frames V has explicitly approved are specifications. Content in mocks (server names, models, IPs, QR payloads) is placeholder.
@@ -219,3 +220,14 @@ The executable specification is the fixture set in `testdata/contracts/` (regene
 **Notifications (K44):** the wake is content-free. The phone then fetches content from its paired server. The server's wake watcher (`karga-core/src/observer.rs`, one per bot, each on its own socket to Hermes) rings at once and once per prompt for an approval or a question: a server request (`approval`, `clarify`, `sudo`, `secret`), Hermes 1.0's `approval.request` and `clarify.request` events, or what a `session.resume` answer lists as already waiting when the watcher attaches to a chat; it remembers the ids it rang for across a reconnect, and a wake that falls inside the minimum interval is sent when the gate opens, never dropped. A chat the watcher does not hold (past its cap of 16, or a resume Hermes refused) gets no events: the sweep's running guard rings once for its `waiting` status, and once more for its next wait. The watcher never answers, declines or settles a prompt.
 
 What a wake does with what it finds is decided once, when the digest is over (`WakeDigest.served`). A wake that posted a notice is served. One that posted nothing is served by what it skipped only when every skip was a choice: growth from another platform, heard there already, or a muted bot's (D4), so the mute is silent and never becomes the vaguer generic notice. It is left to the generic notice by the Bot Chat's growth, which its own watch decides inside the wake's window, by a chat that grew without a reply to announce (alone or beside a muted one), and by a wake that finds nothing at all (an open decision in the brief).
+
+## 7. macOS client
+
+**Direction (K85):** Android's product in a Mac's window. Screens are named `Mxx.yy`, at the position of Android's `Fxx.yy`; Flows 40 to 45 are the Mac's own (window and sidebar, menus, continuing from another device, Settings, drag and drop, empty states). States are component variants: the variant's name is the specification.
+
+- **Colour and type** come from the file's `Karga · Mac semantic` variables and `Karga Mac/*` styles, under the same names in code. Figma's Inter stands for SF Pro, its Roboto Mono for the system's monospaced face. Glass, sidebar and shadows are the system's own.
+- **Chat column:** fills the window up to 680 pt, with 24 pt at each side. Sidebar 220 to 360 pt. Smallest window 720 × 520 pt.
+- **Pairing** is by link only; no camera. **Approvals** stand in the transcript. **Model and reasoning** are a popover of the toolbar, for the chat.
+- **Esc never stops a reply;** Stop is ⌘. or the composer's button.
+- **Another device** is never named: Hermes does not say which device answered, sent or deleted. "Answered on another device" stands where a frame names a phone.
+- **No bots and no failed turn** are drawn yet (BL-51, BL-50).
