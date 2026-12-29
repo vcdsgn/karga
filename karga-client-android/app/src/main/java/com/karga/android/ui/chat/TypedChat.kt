@@ -755,6 +755,12 @@ internal fun interface TypedChatPort {
     fun storedChat(): String? = null
 
     /**
+     * BL-70: the cards the open chat waits for now. Asked as a chat that was loading comes on screen: a card that was
+     * said meanwhile found no turn to stand on, and is said only once.
+     */
+    fun openCards(): List<TypedChatUpdate> = emptyList()
+
+    /**
      * BL-24: [storedChat] as it changes, for the chat list's mark ([TypedChatController.chatOnScreen]): a chat a launch
      * restored is on screen with no id of the screen's own, and so is a new chat until its first message gives it one.
      * A port with a chat of its own overrides this, and [storedChat] reads the same value.
@@ -1814,11 +1820,14 @@ internal open class TypedChatController(
      */
     private fun opened(result: ChatOpen.Opened, live: TypedChatState): TypedChatState {
         val ids = result.ids
-        if (ids == null) return live.copy(turns = result.turns + live.turns, runningTurnId = runningId(result.turns) ?: live.runningTurnId)
+        if (ids == null) return live.copy(turns = result.turns + live.turns, runningTurnId = runningId(result.turns) ?: live.runningTurnId).withOpenCards()
         val rows = ChatResync(turns = result.turns, running = runningId(result.turns) != null, askedAt = Long.MAX_VALUE, ids = ids, turnIds = ids.turnIds(result.turns))
         val turns = rowsOntoScreen(live.turns, rows) { false }
-        return live.copy(turns = turns, runningTurnId = runningId(turns) ?: live.runningTurnId)
+        return live.copy(turns = turns, runningTurnId = runningId(turns) ?: live.runningTurnId).withOpenCards()
     }
+
+    /** BL-70: the turn that runs in a chat just opened carries what the bot waits for. */
+    private fun TypedChatState.withOpenCards(): TypedChatState = port.openCards().ifEmpty { null }?.let(::awaiting) ?: this
 
     /** The phone's own turn is over: its stream is stopped, and a late update of it is ignored. */
     private fun endOwn(state: TypedChatState) {

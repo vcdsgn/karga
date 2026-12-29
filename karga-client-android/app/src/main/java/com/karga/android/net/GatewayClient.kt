@@ -349,6 +349,11 @@ class GatewayClient(
     /** Currently open, unanswered server requests (restored on replay). */
     fun openPrompts(): List<AgentPrompt.Active> = openPromptMap.values.toList()
 
+    /** The request [id] is over, by an answer that says so (an expired wait): it is not open any more. */
+    fun settled(id: String) {
+        openPromptMap.remove(id)
+    }
+
     /**
      * BL-04: where a session's event ring ends, and what its rows say of the turn that runs, as the newest answer about the
      * session says it: the epoch its `seq` counts in, the newest `seq`, and whether the last row is a commentary beside

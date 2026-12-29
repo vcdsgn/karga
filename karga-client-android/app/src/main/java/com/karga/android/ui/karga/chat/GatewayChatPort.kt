@@ -2541,16 +2541,34 @@ internal class GatewayChatPort(
      * 2026-12-14: back on the chat, "only Thinking, nothing to answer"). The client learns the listed requests from
      * the answer, so each is known here by its id; one it cannot read is skipped, as the replay skips it. Sent with
      * the rows, so the card is on the turn the moment the screen takes them, whatever order they arrive in.
+     *
+     * BL-54: a request of the chat asked after this answer was made is not in its list, and is open all the same: the
+     * client knows it, for it takes down only what was open when the ask went out ([GatewayClient.sessionResume]).
      */
     private fun waitingCards(resumed: SessionResumeResult): List<TypedChatUpdate>? {
         val open = resumed.openRequests ?: return emptyList()
         val client = clients.value ?: return null
         val known = client.openPrompts().associateBy { it.srqId }
-        return open.mapNotNull { entry -> known[entry.id]?.let(::cardOf) }
+        val listed = open.mapNotNull { known[it.id] }
+        val askedSince = known.values.filter { prompt -> promptSession(prompt) == resumed.sessionId && listed.none { it.srqId == prompt.srqId } }
+        return (listed + askedSince).mapNotNull(::cardOf)
     }
+
+    /** BL-70: what the open chat waits for as the client knows it now, for a screen that was still loading the chat when it was said. */
+    override fun openCards(): List<TypedChatUpdate> =
+        clients.value?.openPrompts().orEmpty().filter { isOpenChat(promptSession(it)) }.mapNotNull(::cardOf)
+
+    /**
+     * The request behind a card on screen. The card can be up before the request was routed here: it came with the rows
+     * while the chat was being joined, and the request itself waits behind the join (BL-68: a tap in that moment was
+     * lost without a word).
+     */
+    private inline fun <reified T : AgentPrompt.Active> openPrompt(requestId: String): T? =
+        clients.value?.openPrompts()?.firstOrNull { it.srqId == requestId } as? T
 
     /** A request Hermes withdrew leaves the turn it was asked in; both screens drop it, and a card that is not there is nothing. */
     private suspend fun withdraw(id: String) {
+        clients.value?.settled(id)
         val removed = listOf(approvals.remove(id), questions.remove(id), clarifySets.remove(id), secrets.remove(id))
         if (removed.any { it != null }) {
             turnChannel?.send(TypedChatUpdate.Withdrawn(id))
@@ -4327,7 +4345,7 @@ internal class GatewayChatPort(
     }
 
     override fun answerQuestion(requestId: String, answer: String): Boolean {
-        val prompt = questions[requestId] ?: return false
+        val prompt = questions[requestId] ?: openPrompt<AgentPrompt.Clarify>(requestId) ?: return false
         val client = clients.value ?: return false
         clarifySets[requestId]?.let { set ->
             lockAnswer(client, prompt, set, answer)
@@ -4389,7 +4407,7 @@ internal class GatewayChatPort(
     }
 
     override fun answerSecret(requestId: String, value: String): Boolean {
-        val prompt = secrets[requestId] ?: return false
+        val prompt = secrets[requestId] ?: openPrompt<AgentPrompt.Active>(requestId) ?: return false
         val client = clients.value ?: return false
         val delivered = client.respondValue(prompt, value)
         if (delivered) secrets.remove(requestId)
@@ -4397,7 +4415,7 @@ internal class GatewayChatPort(
     }
 
     override fun answer(requestId: String, answer: TurnApprovalAnswer): Boolean {
-        val prompt = approvals[requestId] ?: return false
+        val prompt = approvals[requestId] ?: openPrompt<AgentPrompt.Approval>(requestId) ?: return false
         // not connected: the answer could not leave the phone. It is not taken, and the card stays as it was (to
         // take it and hear it unsent would show the answer and take it back with no word to the user).
         val client = onlineNow() ?: return false

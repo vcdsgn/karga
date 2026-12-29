@@ -2446,6 +2446,42 @@ class GatewayChatWatchTest {
     }
 
     /**
+     * BL-54: an answer made before the bot asked arrives after the question did. It lists nothing, and says nothing about
+     * a request that is newer than itself.
+     */
+    @Test
+    fun `an older answer that lists nothing leaves the card asked meanwhile`() = wired { h ->
+        h.sessions.save(SessionStore.OwnSession(storedSessionId = "stored-1", runtimeSessionId = "rt-1"))
+        val controller = TypedChatController(h.port, backgroundScope)
+        controller.loadHistory()
+        settle()
+        answerRequest(h, 3, resumed(running = true, "user" to "Hi", "assistant" to "Hello", "user" to "From the Mac", inflightUser = "From the Mac"))
+        runCurrent()
+        // asked while the join's answer is on its way
+        h.transport.frame(approvalAsked("srq-71", "apr-71"))
+        runCurrent()
+        answerRequest(h, 2, deferred(running = true, inflightUser = "From the Mac").listsNothing())
+        settle()
+        assertEquals("the card is on the running turn", approvalOf("srq-71").approval, controller.state.value.turns.last().approval)
+        assertTrue(h.port.answer("srq-71", TurnApprovalAnswer.Once))
+    }
+
+    /** BL-68: the card stands on the chat's rows before the join is over: a tap in that moment is taken. */
+    @Test
+    fun `an approval answered while the chat is still being joined is sent`() = wired { h ->
+        h.sessions.save(SessionStore.OwnSession(storedSessionId = "stored-1", runtimeSessionId = "rt-1"))
+        val controller = TypedChatController(h.port, backgroundScope)
+        controller.loadHistory()
+        settle()
+        answerRequest(h, 3, withOpenRequests(resumed(running = true, "user" to "Hi", "assistant" to "Hello", "user" to "From the Mac", inflightUser = "From the Mac"), "srq-71", "apr-71"))
+        settle()
+        assertEquals("the card came with the chat", approvalOf("srq-71").approval, controller.state.value.turns.last().approval)
+        assertTrue("the tap is taken", h.port.answer("srq-71", TurnApprovalAnswer.Once))
+        settle()
+        assertEquals(1, h.transport.sent.count { it.contains("\"approval.respond\"") })
+    }
+
+    /**
      * BL-03: an approval the phone knew, answered on the Mac while the socket was down. The re-attach's answer does
      * not list it: the card leaves, as a `request.cancel` makes it leave, and nothing waits for it on the phone.
      */
