@@ -9,15 +9,15 @@ struct SidebarView: View {
     @Environment(AppModel.self) private var model
     @State private var selection: String?
     @State private var query = ""
-    @State private var renaming: SessionListRow?
     @State private var newTitle = ""
-    @State private var deleting: SessionListRow?
+    @Environment(WindowActions.self) private var actions
 
     private var shown: String? {
         model.state.isNewChat ? Self.newChat : model.state.chatId
     }
 
     var body: some View {
+        @Bindable var actions = actions
         let sections = ChatSection.sections(of: model.chats, matching: query)
         VStack(spacing: 0) {
             SearchField(query: $query)
@@ -42,7 +42,7 @@ struct SidebarView: View {
                         ForEach(section.chats, id: \.id) { chat in
                             SidebarRow(title: chat.name ?? "Untitled", icon: section.day == .pinned ? "pin" : "bubble", isShown: chat.id == shown)
                                 .tag(chat.id)
-                                .contextMenu { actions(for: chat) }
+                                .contextMenu { menu(for: chat) }
                         }
                     } header: {
                         header(section.day)
@@ -69,13 +69,18 @@ struct SidebarView: View {
             Task { await model.select(chat) }
         }
         .onChange(of: shown) { selection = shown }
-        .alert("Rename chat", isPresented: isPresent($renaming), presenting: renaming) { chat in
+        .onChange(of: actions.renaming) { newTitle = actions.renaming?.name ?? newTitle }
+        .onDeleteCommand {
+            // ⌫ with the keyboard in the list; the question comes first, as from the menu
+            if model.link == .connected { actions.deleting = model.chats.first { $0.id == selection } }
+        }
+        .alert("Rename chat", isPresented: isPresent($actions.renaming), presenting: actions.renaming) { chat in
             TextField("Title", text: $newTitle)
             Button("Cancel", role: .cancel) {}
             Button("Save") { change(chat, .rename(newTitle.trimmingCharacters(in: .whitespacesAndNewlines))) }
                 .disabled(!canSave(newTitle, over: chat))
         }
-        .alert("Delete “\(deleting?.name ?? "")”?", isPresented: isPresent($deleting), presenting: deleting) { chat in
+        .alert("Delete “\(actions.deleting?.name ?? "")”?", isPresented: isPresent($actions.deleting), presenting: actions.deleting) { chat in
             Button("Cancel", role: .cancel) {}
             Button("Delete", role: .destructive) { change(chat, .delete) }
         } message: { _ in
@@ -84,18 +89,15 @@ struct SidebarView: View {
     }
 
     @ViewBuilder
-    private func actions(for chat: SessionListRow) -> some View {
+    private func menu(for chat: SessionListRow) -> some View {
         Group {
-            Button("Rename…", systemImage: "pencil") {
-                newTitle = chat.name ?? ""
-                renaming = chat
-            }
+            Button("Rename…", systemImage: "pencil") { actions.renaming = chat }
             if model.pinsAndBranches {
                 Button(chat.pinned == true ? "Unpin" : "Pin", systemImage: chat.pinned == true ? "pin.slash" : "pin") { change(chat, .pin(chat.pinned != true)) }
                 Button("Branch", systemImage: "arrow.triangle.branch") { change(chat, .branch) }
             }
             Divider()
-            Button("Delete…", systemImage: "trash", role: .destructive) { deleting = chat }
+            Button("Delete…", systemImage: "trash", role: .destructive) { actions.deleting = chat }
         }
         .labelStyle(.titleAndIcon)
         .disabled(model.link != .connected)
@@ -211,6 +213,8 @@ private struct StaleListLine: View {
 
 private struct SearchField: View {
     @Binding var query: String
+    @Environment(WindowActions.self) private var actions
+    @FocusState private var isFocused: Bool
 
     var body: some View {
         HStack(spacing: 6) {
@@ -221,6 +225,8 @@ private struct SearchField: View {
             TextField("Search", text: $query)
                 .textFieldStyle(.plain)
                 .kargaType(.control)
+                .focused($isFocused)
+                .onChange(of: actions.searches) { isFocused = true }
                 .onExitCommand { query = "" }
                 .accessibilityIdentifier("karga.search")
             if !query.isEmpty {

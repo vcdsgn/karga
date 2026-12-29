@@ -208,7 +208,6 @@ struct ComposerView: View {
                 RoundButton(label: "Stop", icon: "stop.fill", fill: .Fill.inverse, ink: .Icon.inverse) {
                     Task { await model.stop() }
                 }
-                .keyboardShortcut(".", modifiers: .command)
                 .accessibilityIdentifier("karga.stop")
             }
             if !model.isStreaming || model.canSend {

@@ -288,7 +288,7 @@ final class KargaUITests: XCTestCase {
         queued.name = "queued"
         queued.lifetime = .keepAlways
         add(queued)
-        app.buttons["Edit"].click()
+        app.buttons["Edit"].firstMatch.click()
         XCTAssertTrue(element(app, "karga.waiting").waitForNonExistence(timeout: 5))
         XCTAssertEqual(composer.value as? String, "And the logs\nof today")
         composer.click()
@@ -393,10 +393,10 @@ final class KargaUITests: XCTestCase {
         menu.name = "chat-menu"
         menu.lifetime = .keepAlways
         add(menu)
-        app.menuItems["Pin"].click()
+        app.outlines.menuItems["Pin"].firstMatch.click()
         XCTAssertTrue(app.staticTexts["Pinned"].waitForExistence(timeout: 5))
         row.rightClick()
-        app.menuItems["Rename…"].click()
+        app.outlines.menuItems["Rename…"].firstMatch.click()
         let field = app.sheets.textFields.firstMatch
         XCTAssertTrue(field.waitForExistence(timeout: 5))
         XCTAssertFalse(app.sheets.buttons["Save"].isEnabled, "nothing to save yet")
@@ -405,9 +405,23 @@ final class KargaUITests: XCTestCase {
         field.typeText("A better name")
         app.sheets.buttons["Save"].click()
         let renamed = app.outlines.staticTexts["A better name"].firstMatch
+        // the menu bar has the same for the chat on screen, and Find Chats takes the keyboard to the field
+        app.menuBars.menuBarItems["Chat"].click()
+        XCTAssertFalse(app.menuBars.menuItems["Stop Reply"].isEnabled)
+        app.menuBars.menuItems["Rename…"].click()
+        XCTAssertTrue(app.sheets.textFields.firstMatch.waitForExistence(timeout: 5))
+        XCTAssertEqual(app.sheets.textFields.firstMatch.value as? String, "First chat")
+        app.sheets.buttons["Cancel"].click()
+        app.typeKey("f", modifierFlags: [.command, .shift])
+        app.typeText("better")
+        XCTAssertTrue(app.outlines.staticTexts["First chat"].firstMatch.waitForNonExistence(timeout: 5))
+        app.typeKey(.escape, modifierFlags: [])
+        app.typeKey("/", modifierFlags: .command)
+        XCTAssertTrue(app.windows["Keyboard Shortcuts"].waitForExistence(timeout: 5))
+        app.windows["Keyboard Shortcuts"].buttons[XCUIIdentifierCloseWindow].click()
         XCTAssertTrue(renamed.waitForExistence(timeout: 5))
         renamed.rightClick()
-        app.menuItems["Delete…"].click()
+        app.outlines.menuItems["Delete…"].firstMatch.click()
         XCTAssertTrue(app.sheets.buttons["Delete"].waitForExistence(timeout: 5))
         let question = XCTAttachment(screenshot: app.windows.firstMatch.screenshot())
         question.name = "delete"

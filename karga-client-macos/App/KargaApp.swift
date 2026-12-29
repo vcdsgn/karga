@@ -7,6 +7,7 @@ import SwiftUI
 @main
 struct KargaApp: App {
     @State private var model: AppModel
+    @State private var actions = WindowActions()
 
     init() {
         let bundleID = Bundle.main.bundleIdentifier ?? "com.karga.macos.dev"
@@ -77,18 +78,15 @@ struct KargaApp: App {
         WindowGroup(id: "karga.main") {
             ContentView()
                 .environment(model)
+                .environment(actions)
                 .onAppear { Self.takeDevLook() }
                 .frame(minWidth: 720, minHeight: 520)
         }
         .handlesExternalEvents(matching: ["*"])
         .defaultSize(width: 1100, height: 760)
-        .commands {
-            CommandGroup(replacing: .newItem) {
-                Button("New Chat") { Task { await model.newChat() } }
-                    .keyboardShortcut("n", modifiers: .command)
-                    .disabled(model.serverLabel == nil)
-            }
-        }
+        .commands { KargaCommands(model: model, actions: actions) }
+        Window("Keyboard Shortcuts", id: ShortcutsView.window) { ShortcutsView() }
+            .windowResizability(.contentSize)
         Settings {
             SettingsView().environment(model)
         }

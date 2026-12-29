@@ -525,7 +525,9 @@ Third: a proper Mac app:
 #### BL-84 Menus and shortcuts
 Size M · Priority 2 · Needs BL-79, BL-82 · M41
 
-**Change.** The menu bar with every command, each also reachable by keyboard. Esc never stops a reply. ⌥⌘D (the Dock's) and ⇧⌘V (Paste and Match Style) are taken by macOS: tried on a Mac first, and another proposed where they collide.
+**Built.** New Chat, Find Chats, the sidebar, Send, Stop Reply, Rename, Pin, Branch, Delete, Settings, the shortcut list, the privacy policy and the issues page. ⌘⌫ is not Delete Chat's, as M41.05 has it: in the composer it clears the line, and a menu's key would win; ⌫ deletes with the keyboard in the list, after the question.
+
+**Left.** Each command of M41 whose feature is not built comes with it (files, find in a chat, dictation, model, tasks, zoom, windows). Esc never stops a reply. ⌥⌘D (the Dock's) and ⇧⌘V (Paste and Match Style) are taken by macOS: tried on a Mac first, and another proposed where they collide.
 
 #### BL-85 Settings
 Size M · Priority 2 · Needs BL-83 · M24, M43
