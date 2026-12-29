@@ -15,6 +15,11 @@ public struct SessionState: Sendable, Hashable {
 
     public var phase: Phase = .idle
     public var sessionId: String?
+    /// The chat's stored id, the one the list shows and `session.resume` takes. Not the runtime id above: the gateway
+    /// answers 4007 "session not found" to that one.
+    public var chatId: String?
+    /// An empty chat that Hermes does not know yet: its first message creates it (BL-76).
+    public var isNewChat = false
     public var title: String?
     public var source: String?
     public var transcript = Transcript()
@@ -93,9 +98,14 @@ public actor SessionCore {
     var openRequestFloors: [String: Int64] = [:]
     /// A refetch asked for while one was in flight: that one asks again when it is done.
     var refetchAgain = false
-    /// The id `session.resume` takes: the listing's, not the runtime id the answer carries (the gateway answers
-    /// 4007 "session not found" to that one). Kept beside the runtime id, as Android's OwnSession keeps both.
-    var resumeHandle: String?
+    /// The id `session.resume` takes. Kept beside the runtime id, as Android's OwnSession keeps both.
+    var resumeHandle: String? {
+        get { state.chatId }
+        set { state.chatId = newValue }
+    }
+    /// Counts the chats put on screen: an answer that arrives for one the window has left writes nothing.
+    var shownChat = 0
+    var creatingChat = false
     var draft = ""
     var readingHistory = false
     private var opened = false

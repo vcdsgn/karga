@@ -11,7 +11,11 @@ struct ChatView: View {
             TranscriptView()
             ComposerView()
         }
-        .navigationTitle(model.state.title ?? "Karga")
+        .navigationTitle(model.state.isNewChat ? "New chat" : model.state.title ?? "Karga")
+        .toolbar {
+            Button("New chat", systemImage: "square.and.pencil") { Task { await model.newChat() } }
+                .accessibilityIdentifier("karga.newchat")
+        }
     }
 }
 
@@ -51,7 +55,7 @@ struct StatusBar: View {
                 Text("Continue: \(title)")
                     .font(.callout)
                     .foregroundStyle(.secondary)
-                if let chat = model.chats.first(where: { $0.title == title || $0.id == model.state.sessionId }) ?? model.chats.first(where: { $0.title == title }) {
+                if let chat = model.chats.first(where: { $0.title == title || $0.id == model.state.chatId }) ?? model.chats.first(where: { $0.title == title }) {
                     Button("Switch") {
                         Task { await model.select(chat) }
                     }

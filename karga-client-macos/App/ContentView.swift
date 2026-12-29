@@ -101,15 +101,15 @@ struct ChatSplitView: View {
             ChatView()
         }
         .onAppear {
-            selection = model.state.sessionId
+            selection = model.state.chatId
         }
         .onChange(of: selection) {
             guard let selection, let chat = model.chats.first(where: { $0.id == selection }) else { return }
             Task { await model.select(chat) }
         }
-        .onChange(of: model.state.sessionId) {
-            if selection != model.state.sessionId {
-                selection = model.state.sessionId
+        .onChange(of: model.state.chatId) {
+            if selection != model.state.chatId {
+                selection = model.state.chatId
             }
         }
     }

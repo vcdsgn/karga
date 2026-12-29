@@ -502,13 +502,6 @@ The Mac client chats, approves and answers one question, in a plain window. Its 
 
 First: it can be relied on:
 
-#### BL-76 A new chat
-Size M · Priority 1 · New · *Read* · M06, M45.04
-
-**Fault.** There is no way to start a chat, and a server without a Karga chat ends at "no Karga chat on this identity yet".
-
-**Change.** New chat (⌘N, the toolbar) by `session.create` with source `karga` (K29). A server with no chat opens on an empty one. The chat is created with its first message, so that opening the app leaves no empty chats behind.
-
 #### BL-50 A failed turn says so on the Mac
 Size M · Priority 2 · Closes #17 · *Reported* by reading; #17 holds the full account and the points to test
 

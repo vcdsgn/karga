@@ -19,6 +19,8 @@ final class SessionScript: @unchecked Sendable {
     /// The answer to `session.events.since` for a `last_seen`.
     var eventsSince: ((Int64) -> JSONValue)? = { _ in ["count": 0, "epoch": "fixture-epoch-a", "latest_seq": 0, "truncated": false, "events": []] }
     var submit: JSONValue? = ["status": "accepted", "user_row_id": 21]
+    /// The answer to `session.create`; `nil` keeps silent.
+    var create: JSONValue? = ["session_id": "fixture-runtime-new", "stored_session_id": "fixture-stored-new", "message_count": 0, "messages": []]
     var calls: [String] = []
     /// The runtime id a resume answer carries when it differs from the id asked for (the gateway's two ids).
     var runtimeSessionId: String?
@@ -46,6 +48,8 @@ final class SessionScript: @unchecked Sendable {
             return result
         case GatewayMethods.promptSubmit:
             return submit
+        case GatewayMethods.sessionCreate:
+            return create
         case GatewayMethods.sessionInterrupt:
             return ["interrupted": true]
         default:

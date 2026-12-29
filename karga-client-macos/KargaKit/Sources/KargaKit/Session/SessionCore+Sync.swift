@@ -73,11 +73,28 @@ extension SessionCore {
     func sync(first: Bool) async {
         guard case .connected(let replayEpoch?) = await owner.currentState else { return }
         let epoch = replayEpoch
-        if first || resumeHandle == nil {
-            await chooseSession()
+        var shown = shownChat
+        if !state.isNewChat, first || resumeHandle == nil {
+            let read = await chooseSession()
+            guard shown == shownChat else { return }
+            if state.sessionId == nil {
+                guard read else {
+                    state.phase = .unavailable("the chats could not be read")
+                    publish(persist: false)
+                    return
+                }
+                // a server without a chat, or a draft that holds this window: an empty chat (M45.04)
+                clearChat()
+                state.isNewChat = true
+                shown = shownChat
+            }
         }
-        guard let sessionId = state.sessionId else {
-            state.phase = .unavailable("no Karga chat on this identity yet")
+        guard !state.isNewChat, let sessionId = state.sessionId else {
+            if await watermarks.snapshot().epoch != epoch {
+                await watermarks.clear(newEpoch: epoch)
+            }
+            guard shown == shownChat else { return }
+            state.phase = .live
             publish(persist: false)
             return
         }
@@ -87,12 +104,14 @@ extension SessionCore {
         do {
             resumed = try await resume(resumeHandle ?? sessionId)
         } catch {
+            guard shown == shownChat else { return }
             if case ConnectionOwner.OwnerError.rpc(let error) = error, SessionCore.settlingCodes.contains(error.code) {
                 resumeHandle = nil
             }
             fail("resume failed: \(error)")
             return
         }
+        guard shown == shownChat else { return }
         adopt(resumed)
         let stored = await watermarks.snapshot()
         switch ResyncDecision.decide(storedEpoch: stored.epoch, readyEpoch: epoch) {
@@ -103,30 +122,34 @@ extension SessionCore {
         case .full:
             await watermarks.clear(newEpoch: epoch)
         }
+        guard shown == shownChat else { return }
         await attributeAndResolve()
         await flushParked()
+        guard shown == shownChat else { return }
         state.phase = .live
         publish()
     }
 
     /// Spec §4.1 steps 2 and 3: the most recent Karga chat, else the newest of the list; switch before the
     /// first paint of live content when nothing holds the device here, else offer "Continue".
-    func chooseSession() async {
+    /// `false` when the server did not say which chats there are.
+    func chooseSession() async -> Bool {
         var recent: (id: String, title: String?)?
+        var answered = false
         if let result = try? await owner.call(GatewayMethods.sessionMostRecent, timeout: config.rpcTimeout),
            let most = result.decodingLenient(as: SessionMostRecentResult.self), most.isKargaChat, let id = most.sessionId {
             recent = (id, most.title)
         } else if let result = try? await owner.call(GatewayMethods.sessionList, params: JSONValue.encoding(SessionListParams(limit: config.listLimit)), timeout: config.rpcTimeout),
-                  let list = result.decodingLenient(as: SessionListResult.self), let newest = list.kargaChats.first {
+                  let list = result.decodingLenient(as: SessionListResult.self), Self.noting(&answered), let newest = list.kargaChats.first {
             recent = (newest.id, newest.title)
         }
         guard let recent else {
             state.continueTitle = nil
-            return
+            return answered
         }
         if recent.id == (resumeHandle ?? state.sessionId) {
             state.continueTitle = nil
-            return
+            return true
         }
         if maySwitch {
             state.sessionId = recent.id
@@ -140,6 +163,12 @@ extension SessionCore {
         } else {
             state.continueTitle = recent.title ?? "untitled"
         }
+        return true
+    }
+
+    private static func noting(_ flag: inout Bool) -> Bool {
+        flag = true
+        return true
     }
 
     func resume(_ sessionId: String) async throws -> SessionResumeResult {
@@ -269,7 +298,9 @@ extension SessionCore {
     private static let settlingCodes: Set<Int> = [4007, 4009]
 
     private func refetchOnce(sessionId: String, attempt: Int) async throws {
+        let shown = shownChat
         let resumed = try await resume(sessionId)
+        guard shown == shownChat else { return }
         state.transcript.replaceConfirmed(with: resumed.messages, whole: !(resumed.messagesOmitted ?? false))
         if let inflight = resumed.inflight {
             if (inflight.streaming ?? false), state.transcript.inflight != nil {
@@ -387,20 +418,46 @@ extension SessionCore {
 
     /// Another chat in the window: the transcript resets, the session resumes, the gap replays.
     public func select(_ sessionId: String) async {
-        guard sessionId != (resumeHandle ?? state.sessionId) else { return }
+        guard sessionId != openChat else { return }
+        clearChat()
         state.sessionId = sessionId
         resumeHandle = sessionId
-        state.title = nil
-        state.transcript = Transcript()
-        state.info = nil
-        state.openRequests = []
-        state.latestSeq = nil
-        state.continueTitle = nil
         publish(persist: false)
         guard case .connected = await owner.currentState else { return }
         syncing = true
         defer { syncing = false }
         await sync(first: false)
+    }
+
+    /// An empty chat in the window; Hermes hears of it with its first message.
+    public func newChat() async {
+        guard !state.isNewChat else { return }
+        clearChat()
+        state.isNewChat = true
+        restoreUnsentRows()
+        if await owner.currentState.isConnected {
+            state.phase = .live
+        }
+        publish(persist: false)
+    }
+
+    private func clearChat() {
+        shownChat += 1
+        state.isNewChat = false
+        state.sessionId = nil
+        resumeHandle = nil
+        state.title = nil
+        state.source = nil
+        state.transcript = Transcript()
+        state.info = nil
+        state.openRequests = []
+        openRequestFloors = [:]
+        state.latestSeq = nil
+        state.continueTitle = nil
+        ownStartsNext = nil
+        ownQueuedPrompt = nil
+        pendingOwnershipPrompt = nil
+        foreignTurnFloor = nil
     }
 
     /// Stops the running turn (the composer's stop button).

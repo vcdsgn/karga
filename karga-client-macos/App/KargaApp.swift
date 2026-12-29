@@ -59,5 +59,12 @@ struct KargaApp: App {
                 .frame(minWidth: 720, minHeight: 520)
         }
         .defaultSize(width: 1100, height: 760)
+        .commands {
+            CommandGroup(replacing: .newItem) {
+                Button("New Chat") { Task { await model.newChat() } }
+                    .keyboardShortcut("n", modifiers: .command)
+                    .disabled(model.serverLabel == nil)
+            }
+        }
     }
 }

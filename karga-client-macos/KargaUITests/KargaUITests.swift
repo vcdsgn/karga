@@ -113,6 +113,17 @@ final class KargaUITests: XCTestCase {
     }
 
     @MainActor
+    func testNewChatByKeyboardOpensAnEmptyChat() {
+        let app = launch(["KARGA_DEV_IDENTITY": "memory", "KARGA_DEV_SEED": Self.fixtureSeed, "KARGA_DEV_SERVER": "127.0.0.1:9"])
+        let button = element(app, "karga.newchat")
+        XCTAssertTrue(button.waitForExistence(timeout: 15), "no New chat button")
+        XCTAssertFalse(app.windows["New chat"].exists)
+        app.typeKey("n", modifierFlags: .command)
+        XCTAssertTrue(app.windows["New chat"].waitForExistence(timeout: 5), "⌘N opens a new chat")
+        XCTAssertTrue(button.isEnabled)
+    }
+
+    @MainActor
     func testACodeThatIsNotACodeSaysSo() {
         let app = launch(["KARGA_DEV_IDENTITY": "memory"])
         let code = element(app, "karga.pairing.code")

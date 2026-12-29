@@ -22,7 +22,10 @@ public enum DeliveryState: String, Sendable, Hashable, Codable {
 
 public struct OutboxEntry: Sendable, Hashable, Codable, Identifiable {
     public var id: String
+    /// The runtime id the send went to; empty while the chat it starts does not exist yet (BL-76).
     public var sessionId: String
+    /// The chat's stored id, which outlives the runtime id. `nil` in a file of an earlier build.
+    public var chat: String?
     public var text: String
     public var state: DeliveryState
     /// The row Hermes acked, when the ack arrived.
@@ -33,16 +36,22 @@ public struct OutboxEntry: Sendable, Hashable, Codable, Identifiable {
     public var createdAt: Date
     public var attempts: Int
 
-    public init(id: String = UUID().uuidString, sessionId: String, text: String, state: DeliveryState, userRowId: Int64? = nil, afterRowId: Int64? = nil,
+    public init(id: String = UUID().uuidString, sessionId: String, chat: String? = nil, text: String, state: DeliveryState, userRowId: Int64? = nil, afterRowId: Int64? = nil,
                 createdAt: Date = Date(), attempts: Int = 1) {
         self.id = id
         self.sessionId = sessionId
+        self.chat = chat
         self.text = text
         self.state = state
         self.userRowId = userRowId
         self.afterRowId = afterRowId
         self.createdAt = createdAt
         self.attempts = attempts
+    }
+
+    /// Whether this send waits for a chat that does not exist yet.
+    public var awaitsChat: Bool {
+        sessionId.isEmpty
     }
 
     public var isUnresolved: Bool {
@@ -94,6 +103,14 @@ public struct Outbox: Sendable, Hashable, Codable {
         entries[index].state = state
         if let userRowId {
             entries[index].userRowId = userRowId
+        }
+    }
+
+    /// The chat these sends started exists now.
+    public mutating func place(sessionId: String, chat: String) {
+        for index in entries.indices where entries[index].awaitsChat {
+            entries[index].sessionId = sessionId
+            entries[index].chat = chat
         }
     }
 

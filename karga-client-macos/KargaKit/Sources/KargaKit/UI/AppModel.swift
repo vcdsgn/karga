@@ -207,6 +207,11 @@ public final class AppModel {
         await core?.answerClarify(id: entry.id, text: text)
     }
 
+    /// An empty chat; a draft that is being typed comes along.
+    public func newChat() async {
+        await core?.newChat()
+    }
+
     public func select(_ chat: SessionListRow) async {
         await core?.select(chat.id)
     }
@@ -275,6 +280,7 @@ public final class AppModel {
     private func observe(_ core: SessionCore) {
         observation = Task { [weak self] in
             var wasLive = false
+            var lastChat: String?
             var lastPhase: SessionState.Phase?
             var lastEpoch: String?
             for await state in core.states {
@@ -284,9 +290,11 @@ public final class AppModel {
                 lastEpoch = state.epoch
                 self.state = state
                 self.stateContinuation.yield(state)
-                if state.phase == .live, !wasLive {
+                let isNewToList = state.chatId != lastChat && !self.chats.contains { $0.id == state.chatId }
+                if state.phase == .live, !wasLive || (state.chatId != nil && isNewToList) {
                     await self.refreshChats()
                 }
+                lastChat = state.chatId
                 wasLive = state.phase == .live
             }
         }
