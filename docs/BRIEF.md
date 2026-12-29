@@ -155,11 +155,11 @@ Written 2026-12-22 from a read of the whole repository at `a2ff4516`, the open i
 
 | Lane | Files | Order |
 | --- | --- | --- |
-| Chat core | `A/ui/karga/chat/GatewayChatPort.kt`, `A/ui/chat/TypedChat.kt` | BL-70, BL-71, BL-54, BL-57, BL-56, BL-40, BL-31, BL-32 |
+| Chat core | `A/ui/karga/chat/GatewayChatPort.kt`, `A/ui/chat/TypedChat.kt` | BL-54, BL-57, BL-56, BL-40, BL-31, BL-32 |
 | Notices | `A/notify/`, `A/ClientRuntime.kt`, `A/MainActivity.kt` | BL-68, BL-35, BL-33 |
 | Screens | `A/ui/chat/KargaChatScreen.kt`, `KargaChatStage.kt`, `KargaChatsHost.kt` | BL-64, BL-69, then BL-36, BL-37, BL-46 |
-| Mac | `karga-client-macos/` | BL-72 to BL-76, BL-50, BL-77 to BL-80, BL-82, BL-83, then BL-84 to BL-92; BL-51 beside them |
-| Any | tools, CI, single files | BL-17, BL-30, BL-34, BL-38, BL-39, BL-42 to BL-45, BL-47, BL-55 |
+| Mac | `karga-client-macos/` | BL-72 to BL-76, BL-50, BL-77 to BL-80, BL-82, BL-83, then BL-84 to BL-92; BL-51 and BL-93 beside them |
+| Any | tools, CI, single files | BL-17, BL-30, BL-34, BL-38, BL-39, BL-94, BL-42 to BL-45, BL-47, BL-55 |
 
 **Release gates.** The app is ready for people other than V when stages 1 and 2 are done, BL-30's numbers are recorded and BL-42's scenarios pass on a device. Stage 3 and 4 items that are left then are known and listed, not discovered by users.
 
@@ -168,11 +168,11 @@ Written 2026-12-22 from a read of the whole repository at `a2ff4516`, the open i
 #### BL-68 A wake tells what is new, once
 Lane: notices · Size S · Priority 2 · New · All *proven* on a device but the last, seen once
 
-**Why.** Four small faults beside each other. The first wake after a pairing has no marks to compare with (`WakeDigest.changed` takes the list as its start), so an approval asked then brings "New activity — open Karga" and not "Approval needed"; the next ones are right. A wake for an approval or a job also posted "Reply ready" for a chat whose reply had been read on the phone minutes before: what the digest compares with (`wakeMarks`) moves with a wake alone, not with what the open app showed. The generic "New activity — open Karga" stays in the shade after the app was opened, where the others go: `WakeNotifier` posts it past the keys that `onForegrounded` clears. And a Run tapped the moment its card appeared, as the chat was still being joined, left the card as it was with no word; the same tap later ran the command. The cause is not known: `answer` in `GatewayChatPort` returns false without a word when it does not hold the request or is not online.
+**Why.** Three small faults beside each other. The first wake after a pairing has no marks to compare with (`WakeDigest.changed` takes the list as its start), so an approval asked then brings "New activity — open Karga" and not "Approval needed"; the next ones are right. A wake for an approval or a job also posted "Reply ready" for a chat whose reply had been read on the phone minutes before: what the digest compares with (`wakeMarks`) moves with a wake alone, not with what the open app showed. The generic "New activity — open Karga" stays in the shade after the app was opened, where the others go: `WakeNotifier` posts it past the keys that `onForegrounded` clears.
 
-**Change.** A chat on screen moves its mark as its rows arrive, and the marks exist from the first time the app is left. Opening the app clears the generic notice. Find why the early tap was lost; an answer that cannot be taken yet waits for the join, or says so. Whether a wake that finds nothing posts at all is decision V4.
+**Change.** A chat on screen moves its mark as its rows arrive, and the marks exist from the first time the app is left. Opening the app clears the generic notice. An answer that cannot go out, with no connection, says so. Whether a wake that finds nothing posts at all is decision V4.
 
-**Tests.** The first wake after a pairing, with a new chat that waits for an approval; A reply read in the open app, then a wake for another chat; the generic notice and `onForegrounded`; an answer during a join.
+**Tests.** The first wake after a pairing, with a new chat that waits for an approval; A reply read in the open app, then a wake for another chat; the generic notice and `onForegrounded`.
 
 **Done.** `scripts/qa-karga-wakes.py approval` and `job` report no other notice.
 
@@ -186,24 +186,6 @@ Lane: notices · Size S · Priority 2 · New · Seen on a device
 **Tests.** `NotificationCoordinator`: an open request in another chat, in the chat on screen, in a muted bot, and one answered before the app is left.
 
 **Done.** On a device, the same steps bring the notice.
-
-#### BL-70 A waiting question is on screen after a cold start, every time
-Lane: chat core · Size S · Priority 1 · New · Seen once, in the nightly scenarios
-
-**Why.** The scenario `question-after-kill` failed once on GitHub's emulator, on the code of 0.1.16: the app was ended while a question waited, and after the start the chat stood on "Thinking" without the card for 40 s. The server had answered both resumes with the chat's open question, and the replay of its three events came after them. All other runs passed, so it is an order of answers that is seldom met. What drops the request is not known; `routeAsk` and `holding` in `GatewayChatPort` are where to look.
-
-**Change.** Reproduce it in `GatewayChatWatchTest` with the answers in that order, then keep the request until its chat is on screen.
-
-**Done.** The failing order is a test, and the scenario passes ten times in a row on an emulator.
-
-#### BL-71 A reply that ended after a compaction comes back as that reply
-Lane: chat core · Size M · Priority 1 · New · Issue #32 · Reported, not reproduced
-
-**Why.** A long turn that Hermes compacted while the app was away came back as "Reply interrupted" with Retry, though its reply was finished: the turn on screen is matched to the rows by its prompt or its message id, and a compaction leaves neither. Retry then asks for the same work again. The evidence and the likely cause are in the issue.
-
-**Change.** Match a turn by something a compaction keeps, and offer Retry only for a message that has no answer.
-
-**Done.** A turn compacted while the app is away, played by the fake Hermes, comes back whole and without Retry.
 
 #### BL-17 The fixes of #29 and #30 are proven on a device and released
 Lane: release · Size S · Priority 1 · Closes #29, #30 · Released in 0.1.15
@@ -231,6 +213,16 @@ Lane: screens · Size S · Priority 3 · New · *Proven* on a device · Needs a 
 **Done.** On a device: a chat at 12 % shows its context and can be compressed.
 
 ### Stage 3: fast on a long chat and a slow link
+
+In this order, by what a person waits for most. A time is quoted before and after on the same device, the same day and the same link.
+
+| First | What is slow | Known | Items |
+| --- | --- | --- | --- |
+| 1 | Android: a reply that streams | 93 to 95 % of frames late | BL-36, BL-37 |
+| 2 | Both apps: coming back to a long chat | The whole chat is read again: 1.27 MB and 3.5 to 5.3 s for 5,000 rows on Android | BL-31, then BL-32, BL-93 |
+| 3 | Android: a cold start | 2 s to the composer, 1.4 s of it the splash | BL-38, BL-33, BL-34 |
+| 4 | Mac: the first chat after a launch | 0.9 s of its wait is the list of chats | BL-93 |
+| 5 | karga-core | Not measured; nothing seen so far says it is slow | BL-94 |
 
 #### BL-30 Speed is measured before it is changed
 Lane: any, first of this stage · Size S · Priority 1 · Needs V10
@@ -346,6 +338,24 @@ Lane: any · Size S · Priority 3 · New · *Read*
 
 **Done.** Tests for each, and unpairing leaves nothing of that server behind.
 
+#### BL-93 The Mac shows the live chat sooner
+Lane: Mac · Size M · Priority 2 · New · *Measured* on a debug build
+
+**Why.** The kept chat is on screen at once, and is live only after the connection (about 1.6 s over a tunnel), the list of chats (0.9 s) and the chat itself (0.3 s), one after the other. The list is read to learn which chat was used last. Asking its two feeds together gains nothing: Hermes answers one socket's calls in turn. The app's own part is small, on synthetic chats in a release build: 5,000 rows (2.9 MB) are read in 17 ms, decoded in 28 ms, made into rows in 43 ms and drawn from in 0.4 ms; a reply of 20,000 characters is parsed in 1.3 ms.
+
+**Change.** Resume the kept chat first and read the list beside it. When another chat was used since, "Continue: <title>" offers it and nothing on screen moves (M42.03); today the window changes to it when nothing is typed. The rest of the store's pages are read once, not on every reconnect. The transcript is read by page as BL-31 does. A snapshot (3 MB for 5,000 rows) is written when a turn ends, not at each tool call.
+
+**Done.** Live in under 0.5 s after the connection, for a chat of 50 rows and of 5,000. Also measured: frames while a reply streams, and the memory of a chat of 5,000 rows.
+
+#### BL-94 karga-core's own cost is known
+Lane: any server · Size S · Priority 3 · New
+
+**Why.** Every frame of every phone goes through it, and nothing says what it adds. A guess is not a reason to change it.
+
+**Change.** An ignored test beside `dictation_upload`'s: the fake Hermes behind a real karga-core and one paired client. The time a small frame takes with and without karga-core, a transcript of 3 MB with and without `gzip1`, and the memory after a hundred connections.
+
+**Done.** The numbers stand here, and only what they show to be slow becomes an item.
+
 ### Stage 4: easier to change, harder to break
 
 #### BL-40 The chat port is taken apart
@@ -364,7 +374,7 @@ Lane: chat core, after stage 1 · Size L · Priority 2 · New · *Read*
 #### BL-42 The scenarios that broke are run before each release
 Lane: any · Size S · Priority 1
 
-`scripts/qa-karga-scenarios.py` plays them on a phone or an emulator against a real karga-core and a fake Hermes. Each of the eleven passes on the current build. Nine fail on the build before their fix (the one for the second bot because that karga-core leaned on the dashboard's relay, which the fake does not have); `away-during-a-reply` passes there too, and `socket-lost-in-a-reply` was not run on an older build.
+`scripts/qa-karga-scenarios.py` plays them on a phone or an emulator against a real karga-core and a fake Hermes. Each passed on the build it came with. Nine fail on the build before their fix (the one for the second bot because that karga-core leaned on the dashboard's relay, which the fake does not have); `away-during-a-reply` passes there too, and `socket-lost-in-a-reply` was not run on an older build.
 
 **Left.** The workflow (`.github/workflows/scenarios.yml`) passes on GitHub since 2026-12-25. After ten green nights in a row, run it on pull requests too.
 
@@ -373,9 +383,9 @@ Lane: any · Size S · Priority 1
 #### BL-43 A red check means a defect
 Lane: any · Size M · Priority 2 · *Measured*: of the last 35 runs 6 failed and 2 were cancelled
 
-**Why.** At least three of the six failures were in the Mac job. A check that fails by chance is ignored when it is right.
+**Why.** Read again on 2026-12-29, the failed runs whose logs still name a test had these causes, all fixed since: the Mac's client sent two close frames for one close (two runs, BL-74); a share test counted too early (BL-20); two Mac tests and one of the server's raced a shutdown (2026-12-10); and the scenarios lost a waiting question, which was a defect of the app.
 
-**Change.** Go through the six logs, name each cause, and fix the timing in the test or the code under it; no retries that hide it. Keep the failing tests' names in the job summary for the Mac and Rust too, as Android does.
+**Left.** Keep the failing tests' names in the job summary for the Mac and Rust too, as Android does.
 
 **Done.** 20 runs in a row on `main` without a failure that a second run turns green.
 
@@ -416,13 +426,11 @@ Both flavours' release builds are built by the gates' workflow, the scenarios ru
 #### BL-54 Two reads of one chat keep their order
 Lane: chat core · Size S · Priority 1 · New · *Proven* for (2), the rest *Read*
 
-**Why.** Everything in `GatewayChatPort` runs on one thread, but two of its reads can be under way at once. Since a turn is matched by its `submission_id` (DESIGN.md §6, Sends), an older answer no longer doubles a turn, shortens a reply or undoes an end on Hermes 1.0. What is left: (1) `positionStream` takes its place from whichever answer came last, so an older one can make the next piece look like a hole, and it is dropped until the turn ends; (2) the cards of an older answer (`waitingCards`) can take down one that is open; (3) `nameRunning` takes the answer's `started` id even while the router follows another turn; (4) on the older wire, without ids, both faults of before remain. (2) was seen on a slow emulator: a question waits, the app is ended and opened, and in 2 of 8 runs the chat came back on "Thinking" without the question's card, though each answer listed it, until Hermes took the question back (scenario `question-after-kill`).
+**Why.** Two reads of `GatewayChatPort` can be under way at once. Since a turn is matched by its `submission_id`, an older answer no longer doubles a turn, shortens a reply or undoes an end on Hermes 1.0, and it no longer takes down a card asked since. What is left, *read*: (1) `positionStream` takes its place from whichever answer came last, so an older one can make the next piece look like a hole, and it is dropped until the turn ends; (2) `nameRunning` takes the answer's `started` id even while the router follows another turn; (3) on the older wire, without ids, the faults of before remain.
 
-**Change.** A read says at its start which one it is; an answer that is not of the latest read moves neither the stream nor the cards, nor names the turn. `endTurn()` ends the turn the answer was asked about.
+**Change.** A read says at its start which one it is; an answer that is not of the latest read neither moves the stream nor names the turn. `endTurn()` ends the turn the answer was asked about.
 
-**Tests.** In `GatewayChatOrderTest`, two reads answered in reverse order around a piece and around a question; one pair on the older wire.
-
-**Done.** The tests pass, and `question-after-kill` passes ten times in a row on an emulator.
+**Tests.** In `GatewayChatOrderTest`, two reads answered in reverse order around a piece; one pair on the older wire.
 
 #### BL-56 A reconnect asks only about chats it can still use
 Lane: chat core · Size S · Priority 2 · New · Seen on a device
