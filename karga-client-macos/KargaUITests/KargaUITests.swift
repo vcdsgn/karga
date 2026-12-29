@@ -353,8 +353,9 @@ final class KargaUITests: XCTestCase {
 
     /// The transcript's rows, oldest first. A row is one element named for its speaker, and its text is not on the
     /// element: a row is told by its place, and the turn in flight is the last row while there is one.
+    @MainActor
     private static func rows(_ app: XCUIApplication) -> [XCUIElement] {
-        let speakers = NSPredicate(format: "label BEGINSWITH 'You' OR label BEGINSWITH 'Karga'")
+        let speakers = NSPredicate(format: "label BEGINSWITH 'You' OR label BEGINSWITH 'Hermes'")
         let transcript = app.descendants(matching: .any).matching(identifier: "karga.transcript").firstMatch
         return transcript.children(matching: .any).matching(speakers).allElementsBoundByIndex
     }
