@@ -518,11 +518,6 @@ Size S · Priority 1 · New · *Read*
 
 **Done.** The release build carries the exception, and CI's release step fails without it.
 
-#### BL-74 One close frame for one close
-Size S · Priority 1 · New · *Proven* by CI: `disconnectClosesTheSocketAndReportsNothing` fails now and then with two
-
-**Done.** A close asked for twice, or answered by the peer meanwhile, sends one frame, by a test that does not depend on timing.
-
 #### BL-76 A new chat
 Size M · Priority 1 · New · *Read* · M06, M45.04
 

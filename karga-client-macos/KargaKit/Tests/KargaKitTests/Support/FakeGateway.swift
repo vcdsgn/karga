@@ -38,6 +38,8 @@ final class FakeGateway: @unchecked Sendable {
         var challengeDelay: TimeInterval = 0
         /// Whether the server answers a WebSocket ping; `false` simulates a dead path.
         var answersPings = true
+        /// Whether the TCP connection stays open after the close handshake, so that a frame sent too many is counted.
+        var closeLingers = false
         /// Answers the upgrade with a wrong accept key.
         var corruptAccept = false
         /// Whether the gateway answers the JSON-RPC `ping`; `false` simulates a gateway that went silent.
@@ -441,8 +443,10 @@ extension FakeGateway {
             }
         case 0x8:
             closeFramesValue += 1
+            guard closeFramesValue == 1 || !script.closeLingers else { return }
+            let lingers = script.closeLingers
             sendFrame(connection, opcode: 0x8, payload: frame.payload) {
-                connection.cancel()
+                if !lingers { connection.cancel() }
             }
         case 0x9:
             pingsReceivedValue += 1

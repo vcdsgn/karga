@@ -191,7 +191,9 @@ public final class WebSocketConnection: @unchecked Sendable {
                 markPong()
             case 0x8:
                 let (code, reason) = Self.parseClose(frame.payload)
-                try? await writeFrame(opcode: 0x8, payload: frame.payload)
+                if closeSent.claim() {
+                    try? await writeFrame(opcode: 0x8, payload: frame.payload)
+                }
                 reader.fail(.closed(code: code, reason: reason))
                 throw SocketError.closed(code: code, reason: reason)
             case 0x0:
@@ -273,8 +275,13 @@ public final class WebSocketConnection: @unchecked Sendable {
         try await writeFrame(opcode: 0x9, payload: Data([0x6B, 0x61, 0x72, 0x67]))
     }
 
-    /// Sends a close frame and cancels the socket a moment later, giving the frame time to leave.
+    /// Whether this side's close frame is written or on its way. RFC 6455 §5.5.1: each side sends one, so the peer's
+    /// answer to ours is not answered again, and a second close adds nothing.
+    private let closeSent = SetOnce()
+
+    /// Sends a close frame, unless one went already, and cancels the socket a moment later, giving the frame time to leave.
     public func close(code: UInt16 = 1000, reason: String = "") async {
+        guard closeSent.claim() else { return }
         try? await writeFrame(opcode: 0x8, payload: Data([UInt8(code >> 8), UInt8(code & 0xFF)]) + Data(reason.utf8))
         let connection = connection
         queue.asyncAfter(deadline: .now() + 0.5) {

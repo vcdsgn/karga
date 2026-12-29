@@ -249,6 +249,27 @@ struct WebSocketTransportTests {
         _ = await connecting.value
     }
 
+    /// The peer answers a close with its own; that answer is not answered again (BL-74). The reader is started after
+    /// the close went, so the order that failed by chance on a slow machine is the one that runs.
+    @Test
+    func thePeersAnswerToOurCloseIsNotAnswered() async throws {
+        let gateway = FakeGateway()
+        gateway.script.closeLingers = true
+        try gateway.start()
+        defer { gateway.stop() }
+        let key = try SoftwareDeviceKey(rawRepresentation: Fixtures.sha256("karga-chat-fixture-v1 device"))
+        let nonce = try SidecarHandshake.parseNonce(try await URLSessionChallengeFetcher().fetch(url: gateway.challengeURL))
+        let connection = try WebSocketConnection(url: gateway.webSocketURL, headers: try SidecarHandshake.headers(key: key, nonce: nonce))
+        #expect(try await connection.open() == 101)
+        await connection.close()
+        await connection.close()
+        await #expect(throws: WebSocketConnection.SocketError.closed(code: 1000, reason: "")) {
+            _ = try await connection.receive()
+        }
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(gateway.closeFramesReceived == 1)
+    }
+
     @Test
     func aChallengeThatAnswersAfterDisconnectOpensNothing() async throws {
         let gateway = FakeGateway()
