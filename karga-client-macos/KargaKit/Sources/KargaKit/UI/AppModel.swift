@@ -44,8 +44,14 @@ public final class AppModel {
     /// When the chats on screen were last known to be the server's.
     public private(set) var lastLiveAt: Date?
     public var draft = "" {
-        didSet { reportUI() }
+        didSet {
+            let has = !draft.allSatisfy(\.isWhitespace)
+            if has != hasDraft { hasDraft = has }
+            reportUI()
+        }
     }
+    /// Changes when a draft begins or ends, not with every letter: the menu bar watches it, and is built anew each time.
+    public private(set) var hasDraft = false
     public var readingHistory = false {
         didSet { reportUI() }
     }
@@ -137,7 +143,7 @@ public final class AppModel {
 
     public var canSend: Bool {
         // without a connection the message waits on this Mac, under the chat it is for
-        (state.isLive || state.isNewChat || state.sessionId != nil) && !state.isDeleted && !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        (state.isLive || state.isNewChat || state.sessionId != nil) && !state.isDeleted && hasDraft
     }
 
     public var isStreaming: Bool {

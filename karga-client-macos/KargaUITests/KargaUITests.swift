@@ -522,11 +522,14 @@ final class KargaUITests: XCTestCase {
         let transcript = element(app, "karga.transcript")
         let composer = element(app, "karga.composer")
         let before = transcript.frame.height
+        let window = app.windows.firstMatch.frame
         composer.click()
         composer.typeText(String(repeating: "a draft long enough to run over several lines of the composer ", count: 5))
         let grew = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in transcript.frame.height < before - 20 },
                                              object: nil)
-        XCTAssertEqual(XCTWaiter().wait(for: [grew], timeout: 15), .completed, "the composer did not grow")
+        let result = XCTWaiter().wait(for: [grew], timeout: 15)
+        XCTAssertEqual(result, .completed, "the composer did not grow: window \(window) → \(app.windows.firstMatch.frame), transcript \(before) → \(transcript.frame.height), composer \(composer.frame), "
+            + "\((composer.value as? String ?? "").count) letters in it, note \(element(app, "karga.status").exists ? "\(element(app, "karga.status").frame)" : "none")")
         assertTheEndIsInView(app)
     }
 }
