@@ -3,6 +3,30 @@
 What changed in each release of the Android app and the server, newest first. The version is the app's
 `versionName`, with its Play `versionCode`. Decisions are numbered as in [docs/BRIEF.md](docs/BRIEF.md).
 
+## 0.1.18 (versionCode 20), 2026-12-29
+
+### Fixed
+
+- **A reply that ended while the app was away comes back as that reply.** When Hermes had shortened a long chat
+  meanwhile, the app said "Reply interrupted", and Retry asked for the same work again (karga #32).
+- **A question that waits is there after the app was closed and opened.** Now and then the chat showed "Thinking" with
+  nothing to answer.
+- **Run and Reject work from the moment the card appears.** A tap right then did nothing, without a word.
+- **One chat the server refuses no longer keeps the app offline.**
+- **Hermes' summary of a shortened chat is a quiet line**, never a long reply in the chat.
+- **Sentences name your server.** Deleting a chat, always allowing a command and a saved secret named another one.
+
+### Server
+
+- karga-core waits for its network address after a restart of the computer. Before, it failed and was started again until
+  the address was there.
+- `karga run`, for a second identity, starts the server built beside it, not the installed one.
+
+This version was played on a phone against a stand-in for Hermes 1.1.0, not against a real one. Known there: a new chat's
+first reply once lacked a few words in its middle after the connection dropped twice; opening the chat again shows what
+Hermes has. Install the update on the phone; the server's changes arrive with `karga update`, which follows release tags
+(K61).
+
 ## 0.1.17 (versionCode 19), 2026-12-27
 
 ### Security
