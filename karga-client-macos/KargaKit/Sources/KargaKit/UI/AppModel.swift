@@ -10,6 +10,10 @@ import OSLog
 public final class AppModel {
     public enum PairingState: Hashable, Sendable {
         case unknown
+        /// The keychain is asked for this device's key; macOS may be asking the person first.
+        case readingKey
+        /// The keychain did not give the key. The pairing still stands: this is not a device that was never paired.
+        case keyRefused(ServerAddress)
         case unpaired
         case pairing
         case paired(ServerAddress)
@@ -44,6 +48,7 @@ public final class AppModel {
     private let seedSnapshot: SessionSnapshot?
     private let fetcher: any ChallengeFetcher
     private var core: SessionCore?
+    private var starting = false
     private var owner: ConnectionOwner?
     private var watchers: SystemWatchers?
     private var observation: Task<Void, Never>?
@@ -93,19 +98,41 @@ public final class AppModel {
     // MARK: lifecycle
 
     /// The remembered identity; the pairing prompt, or a join with `pairOnStart` when this device holds no key.
+    /// Also "Try again" after a refused read of the key.
     public func start() async {
-        guard core == nil else { return }
+        guard core == nil, !starting else { return }
+        starting = true
+        defer { starting = false }
         guard let server = rememberedServer() else {
             await pairFromScratch()
             return
         }
+        pairing = .readingKey
         let identity = identityFactory(server)
-        guard let seed = try? identity.loadSeed(), let key = try? SoftwareDeviceKey(rawRepresentation: seed) else {
+        let seed: Data?
+        do {
+            seed = try await Self.offMain { try identity.loadSeed() }
+        } catch {
+            Self.log.notice("key read failed · \(String(describing: error), privacy: .public)")
+            pairing = .keyRefused(server)
+            return
+        }
+        guard let seed, let key = try? SoftwareDeviceKey(rawRepresentation: seed) else {
             await pairFromScratch()
             return
         }
         pairing = .paired(server)
         await connect(to: server, key: key)
+    }
+
+    /// The keychain blocks its caller while macOS asks the person: never the main thread, nor one of the few that
+    /// Swift's concurrency runs on.
+    private nonisolated static func offMain<T: Sendable>(_ work: @escaping @Sendable () throws -> T) async throws -> T {
+        try await withCheckedThrowingContinuation { continuation in
+            DispatchQueue.global(qos: .userInitiated).async {
+                continuation.resume(with: Result(catching: work))
+            }
+        }
     }
 
     private func pairFromScratch() async {
@@ -125,7 +152,9 @@ public final class AppModel {
             let key = SoftwareDeviceKey()
             switch await PairingClient().join(offer: offer, signer: key) {
             case .paired(let printed):
-                try identityFactory(server).saveSeed(key.rawRepresentation)
+                let identity = identityFactory(server)
+                let seed = key.rawRepresentation
+                try await Self.offMain { try identity.saveSeed(seed) }
                 remember(server)
                 fingerprint = printed
                 pairing = .paired(server)
@@ -146,7 +175,8 @@ public final class AppModel {
     public func unpair() async {
         await tearDown()
         if let server = rememberedServer() {
-            try? identityFactory(server).deleteSeed()
+            let identity = identityFactory(server)
+            try? await Self.offMain { try identity.deleteSeed() }
             forget(server)
         }
         fingerprint = nil

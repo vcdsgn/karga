@@ -502,15 +502,6 @@ The Mac client chats, approves and answers one question, in a plain window. Its 
 
 First: it can be relied on:
 
-#### BL-72 The window opens whatever the Keychain does
-Size S · Priority 1 · New · *Read*
-
-**Fault.** `AppModel.start` reads the device key on the main thread. An app signed ad hoc is a new identity after each build, so macOS asks before the read, and the app has no window until the question is answered.
-
-**Change.** The key is read, written and deleted off the main thread; the window says what it waits for. A read that is refused says so and can be tried again: it is not a device that was never paired, and must not lead to a new pairing.
-
-**Done.** Tests: a store that blocks leaves the main thread free; a refused read is its own state with Try again.
-
 #### BL-76 A new chat
 Size M · Priority 1 · New · *Read* · M06, M45.04
 

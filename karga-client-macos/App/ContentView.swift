@@ -17,6 +17,10 @@ struct ContentView: View {
             case .unknown:
                 ProgressView()
                     .accessibilityIdentifier("karga.loading")
+            case .readingKey:
+                KeyWaitView()
+            case .keyRefused:
+                KeyRefusedView()
             case .unpaired, .failed:
                 PairingView()
             }
@@ -24,6 +28,46 @@ struct ContentView: View {
         .task {
             await model.start()
         }
+    }
+}
+
+/// While the keychain is read. It answers at once unless macOS asks first, so the words come after a moment.
+struct KeyWaitView: View {
+    @State private var saysWhy = false
+
+    var body: some View {
+        VStack(spacing: 12) {
+            ProgressView()
+            if saysWhy {
+                Text("macOS is asking whether Karga may use its key.")
+                    .foregroundStyle(.secondary)
+                    .accessibilityIdentifier("karga.key.waiting")
+            }
+        }
+        .task {
+            try? await Task.sleep(for: .seconds(1))
+            saysWhy = !Task.isCancelled
+        }
+    }
+}
+
+struct KeyRefusedView: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        VStack(spacing: 12) {
+            Text("Karga couldn’t read its key")
+                .font(.title2)
+            Text("This Mac is still paired. Allow access to the key when macOS asks.")
+                .foregroundStyle(.secondary)
+            Button("Try again") {
+                Task { await model.start() }
+            }
+            .accessibilityIdentifier("karga.key.retry")
+        }
+        .padding()
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("karga.key.refused")
     }
 }
 

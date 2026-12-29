@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import Security
 import Testing
 
 @testable import KargaKit
@@ -225,5 +226,60 @@ struct AppModelTests {
         await harness.model.start()
         let states = await harness.states.collect(until: { $0.phase == .cached }, timeout: 3)
         #expect(states.first { $0.phase == .cached }?.transcript.rows.map(\.text) == ["cached question"])
+    }
+
+    /// A keychain that waits for the person, then answers or refuses (BL-72).
+    private final class SlowIdentityStore: IdentityStore, @unchecked Sendable {
+        let answer = DispatchSemaphore(value: 0)
+        private let lock = NSLock()
+        private var refuses = true
+        private var readOnMain = false
+        let seed: Data
+
+        init(seed: Data) { self.seed = seed }
+
+        var wasReadOnMain: Bool { lock.withLock { readOnMain } }
+        func allow() { lock.withLock { refuses = false } }
+
+        func loadSeed() throws -> Data? {
+            lock.withLock { readOnMain = readOnMain || Thread.isMainThread }
+            if Thread.isMainThread { return nil }
+            answer.wait()
+            if lock.withLock({ refuses }) { throw IdentityStoreError.keychain(errSecAuthFailed) }
+            return seed
+        }
+
+        func saveSeed(_ seed: Data) throws {}
+        func deleteSeed() throws {}
+    }
+
+    @Test
+    func aKeychainThatAsksLeavesTheWindowFreeAndARefusalIsNoNewDevice() async throws {
+        let script = SessionScript()
+        let gateway = makeGateway(script)
+        try gateway.start()
+        defer { gateway.stop() }
+        let defaults = try #require(UserDefaults(suiteName: "karga.appmodel.\(UUID().uuidString)"))
+        defaults.set(gateway.address.host, forKey: "karga.server.default.host")
+        defaults.set(gateway.address.port, forKey: "karga.server.default.port")
+        let identity = SlowIdentityStore(seed: fixtureSeed)
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("karga-appmodel-\(UUID().uuidString)", isDirectory: true)
+        let model = AppModel(appName: "Karga Dev Tests", identityFactory: { _ in identity }, defaults: defaults, cacheRoot: root)
+
+        let starting = Task { await model.start() }
+        for _ in 0..<50 where model.pairing != .readingKey {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(model.pairing == .readingKey, "the main actor runs while the keychain waits")
+        identity.answer.signal()
+        await starting.value
+        #expect(!identity.wasReadOnMain)
+        #expect(model.pairing == .keyRefused(gateway.address), "still paired, not a new device")
+        #expect(gateway.requests.isEmpty)
+
+        identity.allow()
+        identity.answer.signal()
+        await model.start()
+        #expect(model.pairing == .paired(gateway.address), "Try again reads the key once more")
     }
 }
