@@ -155,7 +155,7 @@ Written 2026-12-22 from a read of the whole repository at `a2ff4516`, the open i
 
 | Lane | Files | Order |
 | --- | --- | --- |
-| Chat core | `A/ui/karga/chat/GatewayChatPort.kt`, `A/ui/chat/TypedChat.kt` | BL-54, BL-57, BL-56, BL-40, BL-31, BL-32 |
+| Chat core | `A/ui/karga/chat/GatewayChatPort.kt`, `A/ui/chat/TypedChat.kt` | BL-95, BL-54, BL-57, BL-56, BL-40, BL-31, BL-32 |
 | Notices | `A/notify/`, `A/ClientRuntime.kt`, `A/MainActivity.kt` | BL-68, BL-35, BL-33 |
 | Screens | `A/ui/chat/KargaChatScreen.kt`, `KargaChatStage.kt`, `KargaChatsHost.kt` | BL-64, BL-69, then BL-36, BL-37, BL-46 |
 | Mac | `karga-client-macos/` | BL-77 to BL-80, BL-82, BL-83, then BL-84 to BL-92; BL-51 and BL-93 beside them |
@@ -415,6 +415,17 @@ Both flavours' release builds are built by the gates' workflow, the scenarios ru
 **Left.** 0.1.16 is the first release made by the list. Its last steps are open: the signed APK installed over the release before, and the release published.
 
 **Done.** 0.1.16 is published by the list.
+
+#### BL-95 A first reply has no hole after a lost connection
+Lane: chat core · Size M · Priority 1 · New · Seen once on a device, in the scenario `socket-lost-in-a-first-reply`
+
+**Why.** The socket dropped twice while a new chat's first reply streamed. At its end the reply lacked 51 characters in its middle: three pieces in a row, which the server had sent just after the reconnect, as the chat was being re-attached. The text stayed short after the reply had ended; Hermes' own rows are whole. Twelve more runs, six of them on the build of 0.1.17, did not show it, so it is an order that is seldom met and its age is not known.
+
+**Known.** Two explanations were tried in `GatewayChatSendTest` and neither made a test fail: the send's own listener leaving out what it had not come to when the follower takes over (`subscribe`, `followOne`), and the re-attach's replay switching off the hold of the follower that began under it (`withEventsHeld`, `replayHeld`).
+
+**Change.** Find the order first: a log line for each piece that is not passed on, with its number and the reason, no text. Beside it, whatever the cause: a reply that ended is compared in length with its row, and the row's text is taken where the screen has less.
+
+**Done.** The order is a test, and the scenario passes thirty times in a row.
 
 #### BL-54 Two reads of one chat keep their order
 Lane: chat core · Size S · Priority 1 · New · *Proven* for (2), the rest *Read*
