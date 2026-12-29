@@ -97,8 +97,7 @@ final class KargaUITests: XCTestCase {
 
     @MainActor
     func testLaunchOpensOneWindow() {
-        let app = XCUIApplication()
-        app.launch()
+        let app = launch(["KARGA_DEV_IDENTITY": "memory"])
         XCTAssertTrue(app.windows.firstMatch.waitForExistence(timeout: 15), "no window after launch")
     }
 

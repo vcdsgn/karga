@@ -34,7 +34,14 @@ struct KargaApp: App {
     }
 
     private static func standard(appName: String, bundleID: String, serverOverride: ServerAddress?, pairOnStart: String?) -> AppModel {
-        AppModel(appName: appName, identityFactory: { server in KeychainIdentityStore(bundleID: bundleID, server: server) },
+        #if DEBUG
+        // never the keychain: it would ask for the password after every build (FileIdentityStore)
+        let support = URL.applicationSupportDirectory.appendingPathComponent(appName, isDirectory: true)
+        let identity: @Sendable (ServerAddress) -> any IdentityStore = { FileIdentityStore(root: support, server: $0) }
+        #else
+        let identity: @Sendable (ServerAddress) -> any IdentityStore = { KeychainIdentityStore(bundleID: bundleID, server: $0) }
+        #endif
+        return AppModel(appName: appName, identityFactory: identity,
                  defaults: .standard, cacheRoot: nil, serverOverride: serverOverride, pairOnStart: pairOnStart)
     }
 

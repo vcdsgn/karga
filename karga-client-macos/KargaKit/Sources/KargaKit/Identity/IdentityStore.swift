@@ -59,12 +59,42 @@ public enum IdentityStoreError: Error, Sendable, Hashable {
     case keychain(OSStatus)
 }
 
-/// The device key's seed in the login keychain, one generic-password item per (bundle ID, server). Karga Dev and
-/// Karga never share a key because the service name carries the bundle ID.
+/// The device key's seed in a file only this user reads (0600, in a folder of 0700): the development build's store.
 ///
-/// The item keeps the keychain's default access control: only this application reads it. While the app is ad-hoc
-/// signed (no team, M1), every rebuild is a new identity and the first read after it raises the system's
-/// "allow access" prompt; signing with a stable identity (M5) is what makes the prompt go away for good.
+/// The login keychain ties "Always Allow" to one exact build of an app that no Apple team signs, so each rebuild asked
+/// for the password again. The development build is a device of its own beside the real one, and its key opens nothing
+/// but the server it was paired with; the release build keeps its key in the keychain.
+public struct FileIdentityStore: IdentityStore, Sendable {
+    public let file: URL
+
+    /// `root`: the app's folder in Application Support, so Karga Dev and Karga never share a key.
+    public init(root: URL, server: ServerAddress) {
+        file = root.appendingPathComponent("keys", isDirectory: true).appendingPathComponent(CacheLocation.identity(server))
+    }
+
+    public func loadSeed() throws -> Data? {
+        guard FileManager.default.fileExists(atPath: file.path) else { return nil }
+        return try Data(contentsOf: file)
+    }
+
+    public func saveSeed(_ seed: Data) throws {
+        let files = FileManager.default
+        try files.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        try deleteSeed()
+        guard files.createFile(atPath: file.path, contents: seed, attributes: [.posixPermissions: 0o600]) else {
+            throw CocoaError(.fileWriteUnknown)
+        }
+    }
+
+    public func deleteSeed() throws {
+        guard FileManager.default.fileExists(atPath: file.path) else { return }
+        try FileManager.default.removeItem(at: file)
+    }
+}
+
+/// The device key's seed in the login keychain, one generic-password item per (bundle ID, server): the release build's
+/// store. The item keeps the keychain's default access control: only this application reads it. That holds without a
+/// question after an update once a team signs the app (BL-92).
 public struct KeychainIdentityStore: IdentityStore, Sendable {
     public let service: String
     public let account: String

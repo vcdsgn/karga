@@ -57,4 +57,22 @@ struct IdentityStoreTests {
         #expect(try store.loadSeed() == nil)
         try store.deleteSeed()
     }
+
+    @Test
+    func theDevelopmentStoreKeepsOneKeyPerServerForThisUserAlone() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("karga-keys-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = FileIdentityStore(root: root, server: ServerAddress(host: "192.0.2.1", port: 8904))
+        let other = FileIdentityStore(root: root, server: ServerAddress(host: "192.0.2.1", port: 8914))
+        #expect(try store.loadSeed() == nil)
+        try store.saveSeed(Data([1]))
+        try store.saveSeed(Data([2]))
+        #expect(try store.loadSeed() == Data([2]))
+        #expect(try other.loadSeed() == nil)
+        let mode = { (url: URL) in try FileManager.default.attributesOfItem(atPath: url.path)[.posixPermissions] as? Int }
+        #expect(try mode(store.file) == 0o600)
+        #expect(try mode(store.file.deletingLastPathComponent()) == 0o700)
+        try store.deleteSeed()
+        #expect(try store.loadSeed() == nil)
+    }
 }
