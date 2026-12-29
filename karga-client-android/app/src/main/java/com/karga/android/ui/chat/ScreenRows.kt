@@ -26,6 +26,10 @@ import com.karga.android.contract.Gateway
  *    is after the rows (rule d). A turn that came from rows and is in no later row goes with the rows (a rewind
  *    elsewhere), except by rule b.
  *
+ * g. A turn that Hermes compacted while it ran is in the rows without its prompt and without its ids: they begin with the
+ *    summary, and what the turn wrote after it follows (BL-71, karga #32). That row is the newest turn on screen that no
+ *    other row holds, and goes on from what the screen has of it.
+ *
  * What a row says of a turn wins, its status, its failure, its text and its place; what the screen knows and no row has
  * stays, as the tools' detail and the reasoning do. [admittedBefore] says whether Hermes' word that it has the message
  * came before the server was asked: a message admitted only after that is not in the answer, and is not lost. Returns
@@ -44,7 +48,16 @@ internal fun rowsOntoScreen(screen: List<TypedChatTurn>, rows: ChatResync, admit
     // rule f: where each turn of the screen landed in the screen to come ([out]): in a row, or kept between the rows;
     // -1 for one the rows replace
     val landed = IntArray(screen.size) { -1 }
-    server.forEachIndexed { index, row ->
+    // rule g: the turn on screen the compacted row carries on
+    val everyId = rowIds.flatten().toSet()
+    val compactedRow = server.indexOfFirst { it.isCompacted() }
+    val compactedTurn = if (compactedRow < 0) -1 else screen.indexOfLast { turn ->
+        val id = turn.sentAs
+        id != null && id !in everyId && id !in held && (turn.status != TypedChatTurn.Status.Sending || admittedBefore(id)) &&
+            server[compactedRow].carriesOnCompacted(turn)
+    }
+    server.forEachIndexed { index, server ->
+        val row = if (index == compactedRow && compactedTurn >= 0) server.carriedOnto(screen[compactedTurn]) else server
         val ofRow = rowIds.getOrNull(index).orEmpty()
         // rule c: a row whose id is in neither list is over, whatever it was read as
         val base = if (row.status == TypedChatTurn.Status.Sending && row.sentAs != null && ofRow.none { it in held }) {
@@ -54,7 +67,7 @@ internal fun rowsOntoScreen(screen: List<TypedChatTurn>, rows: ChatResync, admit
         }
         // every turn on screen that row was sent under (rule a), else the turn of another device seen from its start (rule e)
         val found = screen.indices.filter { i -> screen[i] !== base && screen[i].sentAs != null && (screen[i].sentAs == base.sentAs || screen[i].sentAs in ofRow) }
-        val mine = found.ifEmpty { screen.indices.filter { i -> screen[i] !== base && screen[i].sentAs == null && screen[i].turnId != null && screen[i].status == TypedChatTurn.Status.Sending && screen[i].asks(base.prompt) }.take(1) }
+        val mine = if (index == compactedRow && compactedTurn >= 0) listOf(compactedTurn) else found.ifEmpty { screen.indices.filter { i -> screen[i] !== base && screen[i].sentAs == null && screen[i].turnId != null && screen[i].status == TypedChatTurn.Status.Sending && screen[i].asks(base.prompt) }.take(1) }
         // the row may be the screen's own turn (the same turn, handed on): it landed where the row is
         screen.indices.forEach { if (screen[it] === base) landed[it] = out.size }
         mine.forEach { landed[it] = out.size }
@@ -175,6 +188,46 @@ private fun merged(row: TypedChatTurn, mine: List<TypedChatTurn>, running: Boole
         madeHere = false,
     ).letGoPictures()
 }
+
+/** Rule g: what a turn wrote after Hermes compacted it: the rows begin with the summary, and no prompt stands before the reply. */
+private fun TypedChatTurn.isCompacted(): Boolean =
+    prompt.isBlank() && sentAs == null && (reply.isNotEmpty() || tools.isNotEmpty()) && notices.any { it.trimStart().startsWith(COMPACTION) }
+
+/**
+ * Whether this compacted row is [turn] going on. A turn whose end was seen is it only when the row's reply is the one
+ * that was seen: else the summary is of a later turn, one this phone knows nothing of.
+ */
+internal fun TypedChatTurn.carriesOnCompacted(turn: TypedChatTurn): Boolean = isCompacted() && turn.prompt.isNotBlank() && when (turn.status) {
+    TypedChatTurn.Status.Sending, TypedChatTurn.Status.Interrupted -> true
+    else -> reply.isNotEmpty() && turn.reply.endsWith(reply)
+}
+
+/**
+ * [turn] with what this compacted row has beyond it. The row holds only what came after the summary, so the longer side
+ * is not the whole turn: the row's words follow the screen's from where the two overlap, and its calls join by their ids.
+ */
+internal fun TypedChatTurn.carriedOnto(turn: TypedChatTurn): TypedChatTurn {
+    val row = this
+    var overlap = minOf(turn.reply.length, row.reply.length)
+    while (overlap > 0 && !turn.reply.regionMatches(turn.reply.length - overlap, row.reply, 0, overlap)) overlap--
+    val gap = if (overlap > 0 || turn.reply.isEmpty() || row.reply.isEmpty()) "" else "\n\n"
+    // where the row's first character stands in the joined reply: its marks move with it
+    val from = turn.reply.length + gap.length - overlap
+    val had = turn.tools.mapTo(HashSet()) { it.id }
+    return row.copy(
+        prompt = turn.prompt,
+        sentAs = turn.sentAs,
+        turnId = turn.turnId,
+        attachments = turn.attachments,
+        submission = turn.submission?.copy(admitted = true),
+        reasoning = turn.reasoning ?: row.reasoning,
+        reply = turn.reply + gap + row.reply.substring(overlap),
+        tools = turn.tools.map { it.endedWithTurn() } + row.tools.filter { it.id !in had },
+        timeline = turn.timeline + row.timeline.filter { it.toolId !in had }.map { it.copy(at = it.at + from) },
+    )
+}
+
+private const val COMPACTION = "[CONTEXT COMPACTION"
 
 /** The reply, the tools and the marks of one turn, as they change together. */
 private class WholeTurn(val text: String, val tools: List<ToolCall>, val marks: List<TurnMark>)

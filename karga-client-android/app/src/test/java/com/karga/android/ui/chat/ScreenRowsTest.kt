@@ -344,6 +344,51 @@ class ScreenRowsTest {
         assertEquals("Hi there", rowsOntoScreen(listOf(mine), rows(listOf(row), "a" to "started")) { false }.single().reply)
     }
 
+    /** What the rows hold of a turn Hermes compacted while it ran: the summary, then what came after it. */
+    private fun compacted(reply: String, vararg tools: ToolCall, status: TypedChatTurn.Status = TypedChatTurn.Status.Complete) = TypedChatTurn(
+        "", reply, status = status, notices = listOf("[CONTEXT COMPACTION — REFERENCE ONLY] Earlier turns were compacted."), replyRow = 90L,
+        tools = tools.toList(), timeline = tools.map { TurnMark(0, toolId = it.id) },
+    )
+
+    private fun tool(id: String, running: Boolean = false) = ToolCall(ToolCall.Kind.Terminal, "Shell", id, running = running, id = id)
+
+    @Test
+    fun `rule g, BL-71, a turn compacted while the phone was away comes back with its reply, not as interrupted`() {
+        for (status in listOf(TypedChatTurn.Status.Sending, TypedChatTurn.Status.Interrupted)) {
+            val mine = bubble("a", admitted = true, reply = "I start.").copy(
+                status = status, turnId = "t", tools = listOf(tool("t1", running = true)), timeline = listOf(TurnMark(8, toolId = "t1")),
+            )
+            val after = rowsOntoScreen(listOf(old, mine), rows(listOf(compacted("All done.", tool("t1"), tool("t2"))), askedAt = 20L)) { it == "a" }
+            val turn = after.last()
+            assertEquals("$status", TypedChatTurn.Status.Complete, turn.status)
+            assertEquals("Hi", turn.prompt)
+            assertEquals("I start.\n\nAll done.", turn.reply)
+            assertEquals(listOf("t1", "t2"), turn.tools.map { it.id })
+            assertTrue(turn.tools.none { it.running })
+            assertEquals("the new call stands before the words that followed it", listOf(8, 10), turn.timeline.map { it.at })
+            assertEquals("one turn, not the reply beside its message", 1, after.count { it.reply.contains("All done.") })
+        }
+    }
+
+    @Test
+    fun `rule g, a reply cut in the middle goes on from where it was cut`() {
+        val mine = bubble("a", admitted = true, reply = "Before. All do").copy(status = TypedChatTurn.Status.Interrupted, turnId = "t")
+        val after = rowsOntoScreen(listOf(mine), rows(listOf(compacted("All done.")))) { true }
+        assertEquals(listOf("Before. All done."), after.map { it.reply })
+    }
+
+    @Test
+    fun `rule g, a message Hermes does not have, and an end already seen, are not taken for the compacted turn`() {
+        val row = compacted("Somebody else's reply")
+        val unknown = bubble("a", admitted = false)
+        assertEquals(listOf(row, unknown), rowsOntoScreen(listOf(unknown), rows(listOf(row))) { false })
+        val seen = TypedChatTurn("Hi", "Another reply", status = TypedChatTurn.Status.Complete, turnId = "t", sentAs = "a")
+        assertEquals("Another reply", rowsOntoScreen(listOf(seen), rows(listOf(row))) { true }.single { it.prompt == "Hi" }.reply)
+        // the same end, said again by the rows, is one turn
+        val same = seen.copy(reply = "Before. Somebody else's reply")
+        assertEquals(listOf(same.reply), rowsOntoScreen(listOf(same), rows(listOf(row))) { true }.map { it.reply })
+    }
+
     @Test
     fun `nothing changes - the same list`() {
         val screen = listOf(old)

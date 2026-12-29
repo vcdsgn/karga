@@ -1748,6 +1748,9 @@ internal open class TypedChatController(
                 // it, so it is not kept as a second bubble of the same message under that turn's reply (karga #29)
                 server != null && server.holdsAfter(current.turns.dropLast(1), last.prompt) ->
                     endOwn(current.copy(turns = server, runningTurnId = null))
+                // the turn was compacted while this phone was not listening: its prompt is in no row any more, its reply is (BL-71)
+                server != null && server.lastOrNull()?.carriesOnCompacted(last) == true ->
+                    endOwn(current.copy(turns = server.dropLast(1) + server.last().carriedOnto(last), runningTurnId = null))
                 // the prompt the server never received ends as interrupted and keeps its text for Retry
                 else -> {
                     val before = server
@@ -1767,6 +1770,11 @@ internal open class TypedChatController(
             return
         }
         val last = current.turns.lastOrNull()
+        // a turn cut off by the socket and compacted on the server: its reply ended there under no prompt (BL-71)
+        if (last != null && last.status == TypedChatTurn.Status.Interrupted && server.last().carriesOnCompacted(last)) {
+            mutableState.write { current.copy(turns = server.dropLast(1) + server.last().carriedOnto(last), runningTurnId = null).rowsCame() }
+            return
+        }
         val missed = server.size > current.turns.size ||
             (last?.status == TypedChatTurn.Status.Interrupted && server.endsWith(last.prompt) && server.last().reply.isNotEmpty()) ||
             // the screen says interrupted (the socket cut before the end) but the server's rows say the turn failed:

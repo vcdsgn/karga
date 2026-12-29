@@ -78,6 +78,33 @@ class TypedChatResyncTest {
         assertTrue(last.tools.none { it.running })
     }
 
+    /** BL-71, karga #32: the compaction left the prompt in no row, and the reply that ended read as a message the server lost. */
+    @Test
+    fun `a turn compacted while the phone was away comes back with its reply, without Retry`() = runTest {
+        val controller = sending("Build the landing page")
+        val row = TypedChatTurn("", "The draft is ready.", TypedChatTurn.Status.Complete, notices = listOf("[CONTEXT COMPACTION — REFERENCE ONLY] Earlier turns."))
+        resyncs.emit(ChatResync(listOf(row), running = false, askedAt = System.nanoTime()))
+        runCurrent()
+        val turn = controller.state.value.turns.single()
+        assertFalse(controller.state.value.busy)
+        assertEquals(TypedChatTurn.Status.Complete, turn.status)
+        assertEquals("Build the landing page", turn.prompt)
+        assertEquals("Looking at the designs.\n\nThe draft is ready.", turn.reply)
+        assertTrue(turn.tools.none { it.running })
+    }
+
+    @Test
+    fun `the same after the socket's end had already called it interrupted`() = runTest {
+        val controller = sending("Build the landing page")
+        resyncs.emit(ChatResync(turns = null, running = false, askedAt = System.nanoTime()))
+        runCurrent()
+        assertEquals(TypedChatTurn.Status.Interrupted, controller.state.value.turns.last().status)
+        val row = TypedChatTurn("", "The draft is ready.", TypedChatTurn.Status.Complete, notices = listOf("[CONTEXT COMPACTION — REFERENCE ONLY] Earlier turns."))
+        resyncs.emit(ChatResync(listOf(row), running = false, askedAt = System.nanoTime()))
+        runCurrent()
+        assertEquals(listOf(TypedChatTurn.Status.Complete), controller.state.value.turns.map { it.status })
+    }
+
     @Test
     fun `an answer asked for before the turn began does not end it`() = runTest {
         val asked = System.nanoTime()
