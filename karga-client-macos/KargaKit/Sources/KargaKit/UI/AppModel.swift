@@ -127,7 +127,8 @@ public final class AppModel {
     }
 
     public var canSend: Bool {
-        state.isLive && !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        // without a connection the message waits on this Mac, under the chat it is for
+        (state.isLive || state.isNewChat || state.sessionId != nil) && !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     public var isStreaming: Bool {
@@ -246,8 +247,20 @@ public final class AppModel {
         await core.send(prompt)
     }
 
+    /// Stops the reply. The messages that waited behind it come back to the composer, before what is typed there.
     public func stop() async {
-        try? await core?.interrupt()
+        guard let core else { return }
+        putBack(await core.stop())
+    }
+
+    /// A waiting message goes back to the composer.
+    public func edit(waiting entryID: String) async {
+        guard let text = await core?.takeBack(entryID) else { return }
+        putBack([text])
+    }
+
+    private func putBack(_ texts: [String]) {
+        draft = (texts + [draft]).filter { !$0.allSatisfy(\.isWhitespace) }.joined(separator: "\n\n")
     }
 
     // `false`: the answer did not arrive, and the card still asks.

@@ -86,6 +86,8 @@ public actor SessionCore {
     /// prompt waits behind the running turn, and one resume at the next start says whether that turn is its own.
     /// `steered`: no start of its own. An answer with a status the device does not know keeps the older rule.
     var ownStartsNext: Date?
+    /// The sends whose answer is still to come on this connection: rows without them prove nothing yet.
+    var submitting: Set<String> = []
     var ownQueuedPrompt: (text: String, at: Date)?
     /// Set at a start that may be this device's queued prompt: the resume it asks for decides, by comparing prompts.
     var pendingOwnershipPrompt: String?
@@ -175,7 +177,7 @@ public actor SessionCore {
     }
 
     var maySwitch: Bool {
-        draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !readingHistory
+        draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !readingHistory && !outbox.parked.contains(where: isShown)
     }
 
     // MARK: publishing and persistence

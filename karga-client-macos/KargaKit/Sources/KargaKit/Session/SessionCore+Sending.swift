@@ -3,13 +3,15 @@ import Foundation
 // MARK: - sending
 
 extension SessionCore {
-    /// The pending row shows at once; the send goes when a socket is up, else it parks.
+    /// The row shows at once. The message goes when there is a connection and no reply runs; else it waits, in its order
+    /// (Android's Flow 44: typed as two, they are two turns). While the bot waits on one question, it is the answer.
     @discardableResult
     public func send(_ text: String) async -> String? {
         guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, state.isNewChat || state.sessionId != nil else { return nil }
-        let connected = await owner.currentState.isConnected
-        // a second message typed while the chat is being made waits for it
-        let goesNow = connected && !(state.isNewChat && creatingChat)
+        if let asked = state.openRequests.first(where: { $0.clarify?.questions.count == 1 }), await answerClarify(id: asked.id, text: text) {
+            return nil
+        }
+        let goesNow = await mayGoNow()
         let entry = OutboxEntry(sessionId: state.isNewChat ? "" : state.sessionId ?? "", chat: state.isNewChat ? nil : openChat, text: text,
                                 state: goesNow ? .sending : .parked, afterRowId: state.transcript.maxConfirmedRowID)
         guard outbox.add(entry) else {
@@ -17,9 +19,10 @@ extension SessionCore {
             return nil
         }
         state.outbox = outbox.entries
-        state.transcript.rows.append(TranscriptRow(role: "user", text: text, timestamp: entry.createdAt.timeIntervalSince1970, state: .pending, entryID: entry.id))
+        state.transcript.rows.append(TranscriptRow(role: "user", text: text, timestamp: entry.createdAt.timeIntervalSince1970,
+                                                   state: goesNow ? .pending : .waiting, entryID: entry.id))
         publish()
-        if entry.state == .sending {
+        if goesNow {
             await deliver(entry)
         }
         return entry.id
@@ -28,19 +31,63 @@ extension SessionCore {
     /// "Send again": the same entry, a new attempt, anchored after the rows now confirmed.
     public func resend(_ entryID: String) async {
         guard var entry = outbox[entryID], entry.state == .notSent || entry.state == .unknown else { return }
+        let goesNow = await mayGoNow()
         entry.attempts += 1
         entry.afterRowId = state.transcript.maxConfirmedRowID
         entry.createdAt = Date()
-        let connected = await owner.currentState.isConnected
-        entry.state = connected ? .sending : .parked
+        entry.state = goesNow ? .sending : .parked
         outbox.remove(entryID)
         outbox.add(entry)
         state.outbox = outbox.entries
-        state.transcript.resolveLocal(entryID: entryID, verdict: .pending)
+        state.transcript.sendNow(entryID: entryID)
+        if !goesNow { state.transcript.wait(entryID: entryID) }
         publish()
-        if entry.state == .sending {
+        if goesNow {
             await deliver(entry)
         }
+    }
+
+    /// Whether a message can go at this moment: connected, no turn runs or is about to, and none is ahead of it.
+    private func mayGoNow() async -> Bool {
+        guard await owner.currentState.isConnected else { return false }
+        return !isBusy && !outbox.parked.contains(where: isShown)
+    }
+
+    /// A turn runs in the open chat, or one of this device's is on its way to being one.
+    private var isBusy: Bool {
+        if creatingChat || state.transcript.inflight != nil || outbox.entries.contains(where: { $0.state == .sending && isShown($0) }) { return true }
+        return ownStartsNext.map { Date().timeIntervalSince($0) < config.attributionSkew } ?? false
+    }
+
+    /// The message that has waited longest goes, when nothing stands in its way. Called where a turn ends and where a
+    /// connection is back; the next one follows when that message's turn has ended.
+    func sendNextWaiting() async {
+        guard await owner.currentState.isConnected, !isBusy, let next = outbox.parked.first(where: isShown) else { return }
+        outbox.mark(next.id, .sending)
+        state.outbox = outbox.entries
+        state.transcript.sendNow(entryID: next.id)
+        publish()
+        if let entry = outbox[next.id] { await deliver(entry) }
+    }
+
+    /// Takes a waiting message back to be edited; `nil` when it has gone meanwhile.
+    public func takeBack(_ entryID: String) async -> String? {
+        guard let entry = outbox[entryID], entry.state == .parked else { return nil }
+        await dismiss(entryID)
+        return entry.text
+    }
+
+    /// Stops the running turn. What waited behind it does not go: it comes back to be edited, the oldest first.
+    public func stop() async -> [String] {
+        let waiting = outbox.parked.filter(isShown)
+        for entry in waiting {
+            outbox.remove(entry.id)
+            state.transcript.removeLocal(entryID: entry.id)
+        }
+        state.outbox = outbox.entries
+        publish()
+        try? await interrupt()
+        return waiting.map(\.text)
     }
 
     /// The chat on screen by its stored id, else (a cache of an earlier build) by its runtime one.
@@ -56,6 +103,9 @@ extension SessionCore {
     }
 
     private func deliver(_ entry: OutboxEntry) async {
+        // from the first moment: a refetch may end at any pause between here and the answer
+        submitting.insert(entry.id)
+        defer { submitting.remove(entry.id) }
         if entry.awaitsChat {
             await createChat(for: entry)
         } else {
@@ -89,7 +139,6 @@ extension SessionCore {
             publish()
             guard let placed = outbox[entry.id] else { return }
             await submit(placed)
-            await flushParked()
         } catch {
             // nothing was sent: the prompt goes only once the chat is there
             creatingChat = false
@@ -122,7 +171,7 @@ extension SessionCore {
         // the chat's runtime id of now: the entry's may be of a gateway that has restarted since
         let shown = isShown(entry)
         let target = shown ? state.sessionId ?? entry.sessionId : entry.sessionId
-        let params = PromptSubmitParams(sessionId: target, text: entry.text)
+        let params = PromptSubmitParams(sessionId: target, text: entry.text, submissionId: await owner.isSessionAuthority ? entry.id : nil)
         do {
             let result = try await call(GatewayMethods.promptSubmit, params: JSONValue.encoding(params), timeout: config.rpcTimeout)
             let ack = result.decodingLenient(as: PromptSubmitResult.self)
@@ -147,7 +196,7 @@ extension SessionCore {
         } catch {
             // never left: stays parked, flushed when the socket returns
             outbox.mark(entry.id, .parked)
-            state.transcript.resolveLocal(entryID: entry.id, verdict: .pending)
+            state.transcript.wait(entryID: entry.id)
         }
         state.outbox = outbox.entries
         publish()
@@ -176,6 +225,8 @@ extension SessionCore {
         // another chat's rows prove nothing about a send of this one
         let verdicts = OutboxAttribution.attribute(entries: outbox.entries.filter(isShown), rows: state.transcript.rows, whole: state.transcript.whole, skew: config.attributionSkew)
         for (id, verdict) in verdicts {
+            // rows asked for before the send arrived lack it: its own answer is on the way and says what became of it
+            if submitting.contains(id), verdict == .notSent || verdict == .unknown { continue }
             switch verdict {
             case .sent(let rowId):
                 outbox.mark(id, .sent, userRowId: rowId)
@@ -199,17 +250,7 @@ extension SessionCore {
         for entry in outbox.entries where isShown(entry) && entry.state != .sent {
             guard !state.transcript.rows.contains(where: { $0.entryID == entry.id }) else { continue }
             state.transcript.rows.append(TranscriptRow(role: "user", text: entry.text, timestamp: entry.createdAt.timeIntervalSince1970,
-                                                       state: entry.state == .notSent ? .notSent : .pending, entryID: entry.id))
-        }
-    }
-
-    /// Sends of this chat that parked while no socket was up, in arrival order.
-    func flushParked() async {
-        for entry in outbox.parked where isShown(entry) && !entry.awaitsChat {
-            outbox.mark(entry.id, .sending)
-            state.transcript.resolveLocal(entryID: entry.id, verdict: .pending)
-            publish()
-            await submit(entry)
+                                                       state: entry.state == .notSent ? .notSent : entry.state == .parked ? .waiting : .pending, entryID: entry.id))
         }
     }
 }

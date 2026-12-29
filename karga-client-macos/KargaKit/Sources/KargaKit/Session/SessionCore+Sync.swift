@@ -99,6 +99,7 @@ extension SessionCore {
             guard shown == shownChat else { return }
             state.phase = .live
             publish(persist: false)
+            await sendNextWaiting()
             return
         }
         state.phase = .resuming
@@ -127,10 +128,10 @@ extension SessionCore {
         }
         guard shown == shownChat else { return }
         await attributeAndResolve()
-        await flushParked()
         guard shown == shownChat else { return }
         state.phase = .live
         publish()
+        await sendNextWaiting()
     }
 
     /// The most recent Karga chat, else the newest of the list; switch before the
@@ -181,6 +182,8 @@ extension SessionCore {
 
     func adopt(_ resumed: SessionResumeResult) {
         state.sessionId = resumed.sessionId
+        // the server's word: nothing runs, so no start of this device's is to come
+        if resumed.running == false { ownStartsNext = nil }
         state.transcript.replaceConfirmed(with: resumed.messages, whole: !(resumed.messagesOmitted ?? false))
         if let inflight = resumed.inflight, (inflight.streaming ?? false) {
             // the rows say what the turn holds so far: its pieces continue from their end (M2.0)
@@ -325,6 +328,7 @@ extension SessionCore {
         adoptRequests(resumed.openRequests)
         await attributeAndResolve()
         publish()
+        if state.transcript.inflight == nil { await sendNextWaiting() }
     }
 
     func apply(_ event: GatewayEventParams) async {
@@ -396,6 +400,10 @@ extension SessionCore {
         if outcome != .unchanged || metaChanged {
             let isDelta = event.type == GatewayEvents.messageDelta || event.type == GatewayEvents.reasoningDelta || event.type == GatewayEvents.thinkingDelta
             publish(immediate: !isDelta)
+        }
+        if event.type == GatewayEvents.messageComplete, !catchingUp {
+            // beside the events: the submit's answer must not hold back the ones behind it
+            Task { await sendNextWaiting() }
         }
         if outcome == .needsTranscript {
             // off the event loop: a refetch that waits out Hermes must not hold back the events behind it

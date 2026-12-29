@@ -66,7 +66,9 @@ extension Transcript {
     public var items: [ChatItem] {
         var items: [ChatItem] = []
         var prompt: String?
-        for row in rows where !MachineNotes.isHidden(row) {
+        // what waits stands under the reply it waits for, the oldest highest
+        let waiting = rows.filter { $0.state == .waiting }.map(ChatItem.user)
+        for row in rows where !MachineNotes.isHidden(row) && row.state != .waiting {
             switch row.role {
             case "user" where MachineNotes.isNote(row), "assistant" where MachineNotes.isNote(row):
                 let note = MachineNotes.quiet(row.text)
@@ -90,7 +92,7 @@ extension Transcript {
         }
         guard inflight != nil else {
             Self.close(&items)
-            return items
+            return items + waiting
         }
         var streams = false
         for (index, piece) in livePieces.enumerated() {
@@ -106,7 +108,7 @@ extension Transcript {
         if !streams || waitLine != nil {
             items.append(.working(id: Self.inflightRowID, line: waitLine, reasoning: liveReasoning))
         }
-        return items
+        return items + waiting
     }
 
     /// The last words of the turn that ended here take its actions.

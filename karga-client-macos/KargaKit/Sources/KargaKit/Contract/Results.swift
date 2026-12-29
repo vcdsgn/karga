@@ -493,16 +493,20 @@ public struct PromptSubmitParams: Sendable, Hashable, Codable {
     public var sessionId: String
     public var text: String
     public var queued: Bool?
+    /// The message's own id (Hermes 1.0): sent again under it, a message the server has is not a second one.
+    public var submissionId: String?
 
-    public init(sessionId: String, text: String, queued: Bool? = nil) {
+    public init(sessionId: String, text: String, queued: Bool? = nil, submissionId: String? = nil) {
         self.sessionId = sessionId
         self.text = text
         self.queued = queued
+        self.submissionId = submissionId
     }
 
     private enum CodingKeys: String, CodingKey {
         case text, queued
         case sessionId = "session_id"
+        case submissionId = "submission_id"
     }
 }
 

@@ -2,7 +2,7 @@ import Foundation
 
 /// How far a parked send has got.
 public enum DeliveryState: String, Sendable, Hashable, Codable {
-    /// Not sent yet: no socket when the user hit return.
+    /// Not sent yet: it waits on this Mac for the connection, or for the reply that runs.
     case parked
     /// On the wire, waiting for the ack.
     case sending

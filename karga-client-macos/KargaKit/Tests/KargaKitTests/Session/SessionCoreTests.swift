@@ -414,7 +414,7 @@ extension SessionCoreTests {
         script.submit = ["status": "accepted", "user_row_id": 41]
         _ = await core.send("while offline")
         let parked = await states.collect(until: { $0.outbox.first?.state == .parked }, timeout: 5)
-        #expect(parked.last?.transcript.rows.first { $0.text == "while offline" }?.state == .pending, "the pending row shows at once")
+        #expect(parked.last?.transcript.rows.first { $0.text == "while offline" }?.state == .waiting, "the row shows at once, as one that waits")
         #expect(script.callCount(GatewayMethods.promptSubmit) == 0, "nothing is tried without a socket")
         await owner.wake()
         let flushed = await states.collect(until: { $0.transcript.row(rowId: 41) != nil }, timeout: 6)

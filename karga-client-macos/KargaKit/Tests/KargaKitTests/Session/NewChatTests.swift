@@ -70,12 +70,83 @@ struct NewChatTests {
         #expect(ids.allSatisfy { $0 != nil })
         let state = await harness.core.currentState
         #expect(script.callCount(GatewayMethods.sessionCreate) == 1)
-        #expect(script.callCount(GatewayMethods.promptSubmit) == 2)
+        #expect(script.callCount(GatewayMethods.promptSubmit) == 1, "the second is a turn of its own, after the first")
+        #expect(state.transcript.rows.filter { $0.state == .waiting }.count == 1)
         #expect(script.lastParams(GatewayMethods.sessionCreate)?["source"] == "karga")
         #expect(script.lastParams(GatewayMethods.promptSubmit)?["session_id"] == "fixture-runtime-new")
         #expect(state.chatId == "fixture-stored-new", "the list and a resume know the stored id")
         #expect(!state.isNewChat)
         #expect(state.transcript.rows.filter(\.isUser).map(\.text).sorted() == ["one", "two"])
+    }
+
+    private func event(_ type: String, seq: Int, _ payload: String) -> String {
+        #"{"jsonrpc":"2.0","method":"event","params":{"type":"\#(type)","session_id":"\#(sessionA)","seq":\#(seq),"payload":\#(payload)}}"#
+    }
+
+    /// A chat with a reply running, and two messages typed meanwhile.
+    private func busy() async throws -> (Harness, [String]) {
+        let harness = try await open(SessionScript())
+        _ = await harness.states.collect(until: { $0.phase == .live })
+        harness.gateway.push(event("message.start", seq: 3, #"{"turn_id":"t9"}"#))
+        _ = await harness.states.collect(until: { $0.transcript.inflight != nil })
+        let ids = [await harness.core.send("first"), await harness.core.send("second")].compactMap { $0 }
+        return (harness, ids)
+    }
+
+    @Test
+    func whatIsTypedDuringAReplyWaitsAndGoesOneAtATime() async throws {
+        let (harness, ids) = try await busy()
+        defer { harness.gateway.stop() }
+        let held = await harness.core.currentState
+        #expect(harness.script.callCount(GatewayMethods.promptSubmit) == 0)
+        #expect(held.transcript.items.suffix(2).map(\.id) == held.transcript.rows.filter { ids.contains($0.entryID ?? "") }.map(\.id),
+                "they stand under the reply, the oldest highest")
+        harness.gateway.push(event("message.complete", seq: 4, #"{"turn_id":"t9","text":"done","status":"complete"}"#))
+        let went = await harness.states.collect(until: { state in !state.transcript.rows.contains { $0.entryID == ids[0] && $0.state == .waiting } })
+        #expect(went.last?.transcript.rows.contains { $0.entryID == ids[1] && $0.state == .waiting } == true)
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(harness.script.callCount(GatewayMethods.promptSubmit) == 1, "the second waits for the first one's reply")
+        #expect(harness.script.lastParams(GatewayMethods.promptSubmit)?["text"] == "first")
+    }
+
+    @Test
+    func rowsReadWhileAMessageIsOnItsWayDoNotCallItUnsent() async throws {
+        let script = SessionScript()
+        script.submit = nil // no answer yet
+        let harness = try await open(script)
+        defer { harness.gateway.stop() }
+        _ = await harness.states.collect(until: { $0.phase == .live })
+        let sending = Task { await harness.core.send("on its way") }
+        _ = await harness.states.collect(until: { $0.outbox.first?.state == .sending })
+        while script.callCount(GatewayMethods.promptSubmit) == 0 { try await Task.sleep(for: .milliseconds(5)) }
+        await harness.core.refetch()
+        #expect(await harness.core.currentState.outbox.map(\.state) == [.sending])
+        _ = await harness.core.send("behind it")
+        #expect(script.callCount(GatewayMethods.promptSubmit) == 1, "nothing overtakes it")
+        _ = await sending.value
+    }
+
+    @Test
+    func stopGivesTheWaitingMessagesBack() async throws {
+        let (harness, _) = try await busy()
+        defer { harness.gateway.stop() }
+        #expect(await harness.core.stop() == ["first", "second"])
+        let state = await harness.core.currentState
+        #expect(state.outbox.isEmpty)
+        #expect(!state.transcript.rows.contains { $0.state == .waiting })
+        #expect(harness.script.callCount(GatewayMethods.sessionInterrupt) == 1)
+        harness.gateway.push(event("message.complete", seq: 4, #"{"turn_id":"t9","text":"","status":"interrupted"}"#))
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(harness.script.callCount(GatewayMethods.promptSubmit) == 0, "nothing goes after a stop")
+    }
+
+    @Test
+    func aWaitingMessageIsTakenBackToBeEdited() async throws {
+        let (harness, ids) = try await busy()
+        defer { harness.gateway.stop() }
+        #expect(await harness.core.takeBack(ids[0]) == "first")
+        #expect(await harness.core.takeBack(ids[0]) == nil)
+        #expect(await harness.core.currentState.outbox.map(\.text) == ["second"])
     }
 
     @Test

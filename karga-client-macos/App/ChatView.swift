@@ -1,3 +1,4 @@
+import AppKit
 import KargaKit
 import SwiftUI
 
@@ -200,11 +201,22 @@ struct TranscriptView: View {
 struct ComposerView: View {
     @Environment(AppModel.self) private var model
 
+    private var hint: String {
+        model.isStreaming ? "Queue a message" : "Message \(model.speaker)"
+    }
+
     var body: some View {
         @Bindable var model = model
         HStack(alignment: .bottom, spacing: 6) {
-            TextField("", text: $model.draft, prompt: Text("Message Hermes").foregroundStyle(Color.Text.tertiary), axis: .vertical)
-                .accessibilityLabel("Message Hermes")
+            TextField("", text: $model.draft, prompt: Text(hint).foregroundStyle(Color.Text.tertiary), axis: .vertical)
+                .accessibilityLabel(hint)
+                // Return is the field's own (`onSubmit`), never a shortcut of the button: a shortcut takes the key before an
+                // input method that is composing a word with it
+                .onKeyPress(keys: [.return], phases: .down) { press in
+                    guard press.modifiers.contains(.shift) else { return .ignored }
+                    NSApp.sendAction(#selector(NSResponder.insertNewlineIgnoringFieldEditor(_:)), to: nil, from: nil)
+                    return .handled
+                }
                 .lineLimit(1...10)
                 .textFieldStyle(.plain)
                 .kargaType(.body)
@@ -222,7 +234,6 @@ struct ComposerView: View {
             }
             if !model.isStreaming || model.canSend {
                 RoundButton(label: "Send", icon: "arrow.up", fill: .Accent.default, ink: .Icon.onAccent, action: send)
-                    .keyboardShortcut(.return, modifiers: [])
                     .disabled(!model.canSend)
                     .accessibilityIdentifier("karga.send")
             }
@@ -237,6 +248,7 @@ struct ComposerView: View {
     }
 
     private func send() {
+        guard model.canSend else { return }
         let text = model.draft
         Task { await model.send(text) }
     }

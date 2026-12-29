@@ -499,7 +499,9 @@ Built: markdown, code with Copy, tables, links, Copy and Retry under a reply, th
 #### BL-79 The composer as drawn
 Size M · Priority 1 · Needs BL-77 · M06, M14, M33
 
-**Change.** Its shape is built. Left: its other states; Return sends, Shift-Return breaks the line, and neither while an input method composes; a message sent while a reply runs waits and is shown waiting (Flow 44's rules); Stop with a message waiting; the expanded editor. Each send carries a `submission_id` (DESIGN.md §6, Sends).
+Built: Return and Shift-Return; a message typed during a reply waits under it and goes when it has ended, with Edit; Stop gives what waits back; `submission_id` on the wire that has it (DESIGN.md §6, Sends).
+
+**Left.** The expanded editor (M33). The Queue and Steer switch of M14.02 is not built: Android only queues (Flow 44, W2), so the hint says "Queue a message" where the frame says "Steer Hermes or queue a message"; V decides whether the Mac steers. A Return that ends a word of an input method (Japanese, Chinese) is the text field's own now and was not tried with one.
 
 #### BL-80 What the agent is doing
 Size M · Priority 2 · Needs BL-78 · M10

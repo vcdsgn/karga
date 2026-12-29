@@ -4,6 +4,8 @@ import Foundation
 /// just sent is local until Hermes answers, and the outbox's absence check moves it on.
 public enum RowState: String, Sendable, Hashable, Codable {
     case confirmed
+    /// Not sent yet: it stands under the running reply and goes when that has ended, or when there is a connection.
+    case waiting
     case pending
     case checking
     case notSent
@@ -455,14 +457,14 @@ public struct Transcript: Sendable, Hashable, Codable {
 
     /// The pending row of a send this device made takes Hermes' row id as its identity from now on.
     private mutating func confirmLocalUserRow(rowId: Int64) {
-        guard let index = rows.firstIndex(where: { $0.entryID != nil && $0.rowId == nil && $0.role == "user" }) else { return }
+        guard let index = rows.firstIndex(where: { $0.entryID != nil && $0.rowId == nil && $0.role == "user" && $0.state != .waiting }) else { return }
         rows[index].rowId = rowId
         rows[index].id = "row-\(rowId)"
         rows[index].state = .confirmed
     }
 
     private func hasLocalUserRow() -> Bool {
-        rows.contains { $0.role == "user" && $0.isLocal }
+        rows.contains { $0.role == "user" && $0.isLocal && $0.state != .waiting }
     }
 
     /// Resolves a local row: Hermes confirmed it (by row id) or it was not sent.
@@ -490,6 +492,19 @@ public struct Transcript: Sendable, Hashable, Codable {
     }
 
     /// Drops a local row the user dismissed, and its outbox entry.
+    /// A message that waited goes now: it stands after everything that came before it.
+    mutating func sendNow(entryID: String) {
+        guard let index = rows.firstIndex(where: { $0.entryID == entryID }) else { return }
+        var row = rows.remove(at: index)
+        row.state = .pending
+        rows.append(row)
+    }
+
+    mutating func wait(entryID: String) {
+        guard let index = rows.firstIndex(where: { $0.entryID == entryID && $0.rowId == nil }) else { return }
+        rows[index].state = .waiting
+    }
+
     public mutating func removeLocal(entryID: String) {
         rows.removeAll { $0.entryID == entryID }
     }

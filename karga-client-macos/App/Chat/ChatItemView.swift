@@ -54,7 +54,8 @@ private struct UserMessage: View {
                 .fixedSize(horizontal: false, vertical: true)
                 .padding(.vertical, 9)
                 .padding(.horizontal, 14)
-                .background(Color.Surface.bubble, in: .rect(cornerRadius: 17))
+                .background(row.state == .waiting ? .clear : Color.Surface.bubble, in: .rect(cornerRadius: 17))
+                .overlay { if row.state == .waiting { RoundedRectangle(cornerRadius: 17).strokeBorder(Color.Border.default, style: StrokeStyle(lineWidth: 1, dash: [3, 3])) } }
                 .frame(maxWidth: KargaLayout.bubble, alignment: .trailing)
             if row.state != .confirmed { delivery.padding(.trailing, 6) }
         }
@@ -67,6 +68,15 @@ private struct UserMessage: View {
     private var delivery: some View {
         switch row.state {
         case .confirmed: EmptyView()
+        case .waiting:
+            HStack(spacing: 10) {
+                words(model.state.isLive ? "Queued · sends after this reply" : "Not sent yet · goes when you’re connected",
+                      model.state.isLive ? "text.line.last.and.arrowtriangle.forward" : "clock")
+                    .accessibilityIdentifier("karga.waiting")
+                if let entryID = row.entryID {
+                    link("Edit") { await model.edit(waiting: entryID) }
+                }
+            }
         case .pending: words("Sending…", "clock")
         case .checking: words("Delivery unknown · checking the server", "questionmark.circle")
         case .notSent:
