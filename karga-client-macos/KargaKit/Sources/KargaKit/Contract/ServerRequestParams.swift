@@ -71,7 +71,7 @@ public struct ClarifyQuestion: Sendable, Hashable, Codable {
 /**
  * The response-frame answer to an approval (`{choice, all}`), the shape Android sends and the one Hermes'
  * desktop bridge expects. The Mac answers approvals through `approval.respond` instead, so every attached device
- * hears `request.cancel` (K81); this type stays for the response-frame path and for the contract tests.
+ * hears `request.cancel`; this type stays for the response-frame path and for the contract tests.
  */
 public struct ApprovalResult: Sendable, Hashable, Codable {
     public var choice: ApprovalChoice

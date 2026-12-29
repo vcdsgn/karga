@@ -1,7 +1,7 @@
 /**
  KargaKit: the Mac client's non-UI core.
 
- One local Swift package under `karga-client-macos/`, beside the app target (03-engineering-plan.md §1). It ports
+ One local Swift package under `karga-client-macos/`, beside the app target. It ports
  the behaviour of Android's `net/`, `contract/` and `domain/` — not their code — and knows nothing of AppKit or
  SwiftUI, so every rule in it is unit-testable with `swift test`.
 

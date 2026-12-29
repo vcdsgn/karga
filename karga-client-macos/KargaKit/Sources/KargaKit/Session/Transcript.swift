@@ -1,7 +1,7 @@
 import Foundation
 
 /// How sure the device is of a transcript row. Server rows are `confirmed` (Hermes wrote them); a row the user
-/// just sent is local until Hermes answers, and the outbox's absence check (spec §4.3) moves it on.
+/// just sent is local until Hermes answers, and the outbox's absence check moves it on.
 public enum RowState: String, Sendable, Hashable, Codable {
     case confirmed
     case pending
@@ -156,7 +156,7 @@ public struct Transcript: Sendable, Hashable, Codable {
     public var streamingTurnID: String?
     public var completedTurnIDs: Set<String> = []
     /// Whether the rows came from a whole transcript (`session.resume` without omitted messages and no
-    /// truncated replay). An absence can only be proven against a whole transcript (spec §4.3).
+    /// truncated replay). An absence can only be proven against a whole transcript.
     public var whole: Bool = false
     public var notices: [String] = []
     /// Where the running turn's reply is, in the server's coordinates: recomputed from the rows whenever they are
@@ -240,7 +240,7 @@ public struct Transcript: Sendable, Hashable, Codable {
         inflight == nil ? shownRows.last?.id : Transcript.inflightRowID
     }
 
-    /// Replaces the confirmed rows with Hermes' transcript, by `row_id` (spec §4.4: never by text or
+    /// Replaces the confirmed rows with Hermes' transcript, by `row_id` (never by text or
     /// timestamp alone), keeping the local pending rows and the turn in flight.
     public mutating func replaceConfirmed(with messages: [TranscriptMessage], whole: Bool) {
         // this device's own unsent messages stay; every other row is the server's to say, those without a row id too
@@ -252,15 +252,22 @@ public struct Transcript: Sendable, Hashable, Codable {
     public enum Outcome: Sendable, Hashable {
         case unchanged
         case changed
-        /// The event implies a user row the device never saw (spec F-B): the transcript is owed.
+        /// The event implies a user row the device never saw : the transcript is owed.
         case needsTranscript
     }
 
     /// Shows the turn the server has running, from its rows: the reply so far is what the screen holds, and the
     /// pieces that stream next continue from its end (a join, or rows read again while the turn runs).
     public mutating func adoptInflight(_ turn: InflightTurn) {
+        // what was heard of this turn while its rows were read stays: its wait, its thoughts, and the calls that still
+        // run, which are in no row yet
+        let heard = inflight == nil ? nil : (waitLine, liveReasoning, marks.compactMap(\.tool).filter { $0.state == .running })
         inflight = turn
         clearLive()
+        if let heard {
+            (waitLine, liveReasoning) = (heard.0, heard.1)
+            marks = heard.2.map { LiveMark(at: turn.assistantText.utf16.count, tool: $0) }
+        }
         stream.showRows(turn.assistantText)
     }
 

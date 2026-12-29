@@ -3,7 +3,7 @@ import Foundation
 
 /// gzip1, the gateway's frame compression (kargachat.md, Android's `WsCompression.kt`): a frame of 1024 bytes
 /// or more is sent gzipped as a binary frame and recognised by the gzip magic; anything smaller stays text.
-/// Inflating is capped at 16 MiB, a bomb is not worth V's session, and anything that will not inflate reads
+/// Inflating is capped at 16 MiB, a bomb is not worth the session, and anything that will not inflate reads
 /// as `nil`, never as a throw.
 ///
 /// The DEFLATE body comes from the Compression framework (`COMPRESSION_ZLIB` is raw DEFLATE, RFC 1951); the

@@ -1,6 +1,6 @@
 import Foundation
 
-/// The reader's place in the transcript (04-design-brief.md: "the transcript never moves under the reader. At the
+/// The reader's place in the transcript (M31: "the transcript never moves under the reader. At the
 /// bottom, it follows; scrolled up, it stays"; Android's Flow 31, F31.01). At the end the window moves with it — a
 /// new row, the next piece of a reply — and above the end nothing moves it.
 public struct TranscriptFollow: Sendable, Hashable {

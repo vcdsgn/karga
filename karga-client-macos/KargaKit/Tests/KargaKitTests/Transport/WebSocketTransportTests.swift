@@ -319,7 +319,7 @@ struct WebSocketTransportTests {
         let (deadTransport, deadTap) = try makeTransport(dead, options: options)
         let deadConnecting = Task { await deadTransport.connect() }
         let events = await collect(deadTap, until: { if case .failure = $0 { return true }; return false }, timeout: 6)
-        #expect(events.last == .failure(.socket(detail: "pong timeout")), "the previous ping unanswered: the path is dead")
+        #expect(events.last == .failure(.socket(detail: "pong timeout")), "the previous ping unanswered: the path is dead: \(describe(events))")
         _ = await deadConnecting.value
     }
 }

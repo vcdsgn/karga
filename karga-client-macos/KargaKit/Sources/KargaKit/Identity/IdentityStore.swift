@@ -32,7 +32,7 @@ public final class InMemoryIdentityStore: IdentityStore, @unchecked Sendable {
 }
 
 /// A Karga server as paired: a tailnet address. The keychain account and the storage folder are named after it,
-/// so two servers never share a device key (03-engineering-plan.md §1).
+/// so two servers never share a device key.
 public struct ServerAddress: Sendable, Hashable, Codable {
     public var host: String
     public var port: Int

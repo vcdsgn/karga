@@ -158,8 +158,8 @@ Written 2026-12-22 from a read of the whole repository at `a2ff4516`, the open i
 | Chat core | `A/ui/karga/chat/GatewayChatPort.kt`, `A/ui/chat/TypedChat.kt` | BL-54, BL-57, BL-56, BL-40, BL-31, BL-32 |
 | Notices | `A/notify/`, `A/ClientRuntime.kt`, `A/MainActivity.kt` | BL-68, BL-35, BL-33 |
 | Screens | `A/ui/chat/KargaChatScreen.kt`, `KargaChatStage.kt`, `KargaChatsHost.kt` | BL-64, BL-69, then BL-36, BL-37, BL-46 |
-| Mac | `karga-client-macos/` | BL-72 to BL-76, BL-50, BL-77 to BL-80, BL-82, BL-83, then BL-84 to BL-92; BL-51 and BL-93 beside them |
-| Any | tools, CI, single files | BL-17, BL-30, BL-34, BL-38, BL-39, BL-94, BL-42 to BL-45, BL-47, BL-55 |
+| Mac | `karga-client-macos/` | BL-77 to BL-80, BL-82, BL-83, then BL-84 to BL-92; BL-51 and BL-93 beside them |
+| Any | tools, CI, single files | BL-30, BL-34, BL-38, BL-39, BL-94, BL-42 to BL-45, BL-47, BL-55 |
 
 **Release gates.** The app is ready for people other than V when stages 1 and 2 are done, BL-30's numbers are recorded and BL-42's scenarios pass on a device. Stage 3 and 4 items that are left then are known and listed, not discovered by users.
 
@@ -186,13 +186,6 @@ Lane: notices · Size S · Priority 2 · New · Seen on a device
 **Tests.** `NotificationCoordinator`: an open request in another chat, in the chat on screen, in a muted bot, and one answered before the app is left.
 
 **Done.** On a device, the same steps bring the notice.
-
-#### BL-17 The fixes of #29 and #30 are proven on a device and released
-Lane: release · Size S · Priority 1 · Closes #29, #30 · Released in 0.1.15
-
-A return to a reply that ended meanwhile, also with a background job that ends after the turn, and the drawer's recent chats were checked on a device.
-
-**Left.** Post the evidence on both issues and close them.
 
 ### Stage 2: every control does what it says
 
@@ -385,7 +378,7 @@ Lane: any · Size M · Priority 2 · *Measured*: of the last 35 runs 6 failed an
 
 **Why.** Read again on 2026-12-29, the failed runs whose logs still name a test had these causes, all fixed since: the Mac's client sent two close frames for one close (two runs, BL-74); a share test counted too early (BL-20); two Mac tests and one of the server's raced a shutdown (2026-12-10); and the scenarios lost a waiting question, which was a defect of the app.
 
-**Left.** Keep the failing tests' names in the job summary for the Mac and Rust too, as Android does.
+**Left.** Keep the failing tests' names in the job summary for the Mac and Rust too, as Android does. One is not explained: `theKeepalivePingsALivePathAndFailsADeadOne` failed once in 31 runs on a Mac and not under load; it says now which end it saw.
 
 **Done.** 20 runs in a row on `main` without a failure that a second run turns green.
 
@@ -480,11 +473,6 @@ The Mac client chats, approves and answers one question, in the window its file 
 
 First: it can be relied on:
 
-#### BL-50 A failed turn says so on the Mac
-Size M · Priority 2 · Closes #17 · *Reported* by reading; #17 holds the full account and the points to test
-
-Built: a failed turn has its reason and Retry, live and in a stored chat, and Hermes' wait line stands under "Thinking…". Left of #17's "Done means": a UI test for the wait line, and the live round trip. Look: the file's Notice in its danger tone, until a frame exists.
-
 Second: the approved window:
 
 #### BL-77 The window at every width
@@ -561,7 +549,7 @@ Size L · Priority 3 · Needs BL-85 · M15, M20, M22, M23, each flow its own com
 **Open.** M29's charts have no source in Hermes but HTML the agent wrote; showing that needs a decision and a security review, so it is not part of this.
 
 #### BL-92 The Mac client is released
-Size L · Priority 3 · Needs BL-72 to BL-86 · Needs V's go for each step
+Size L · Priority 3 · Needs BL-77 to BL-86 · Needs V's go for each step
 
 **Change.** The icon, a stable signature, the hardened runtime, notarization, how updates arrive, README and changelog.
 
@@ -574,7 +562,6 @@ V1, V5 and V6 were answered on 2026-12-22: K82, K84 and K83.
 | V2 | The lines for a list that could not be read. | As built: "These chats may be out of date." over the chats read before, "Couldn’t read your chats." where there are none, both with Retry | none |
 | V3 | Does the 1.4 s splash (K47) stay when the chat is ready sooner? | Keep the identity, end it when the chat is ready | BL-38 |
 | V4 | May a wake that finds nothing new still post "New activity — open Karga"? | No; only when the check itself failed | BL-68 |
-| V7 | The Mac's code cites a decision K81 (approvals go through `approval.respond`) that this file does not have. | Write it down as K81 | none |
 | V8 | May the app offer "Copy diagnostics": the last connection, push and media lines, no content, on a tap? | Yes; it replaces asking users for `adb logcat` | a new item |
 | V10 | The speed budgets, on the phone and build of BL-30. | Composer 1.5 s, transcript 2 s, opening a chat 0.7 s, a return 1 s and at most 50 KB, each whatever the length of the chat; slow frames under 10 % while a reply streams and under 5 % in the drawer | BL-30, then stage 3 |
 

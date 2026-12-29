@@ -29,7 +29,7 @@ public struct SessionState: Sendable, Hashable {
     public var settledNote: String?
     /// The outbox as it stands: parked sends and the ones still to be decided.
     public var outbox: [OutboxEntry] = []
-    /// Spec §4.1 step 3: a more recent Karga chat exists that this device did not switch to.
+    /// A more recent Karga chat exists that this device did not switch to.
     public var continueTitle: String?
     public var epoch: String?
     public var latestSeq: Int64?
@@ -49,7 +49,7 @@ public struct SessionState: Sendable, Hashable {
     }
 }
 
-/// The session core: spec §4.1 (open: cache, most recent Karga chat, resume, attach, replay, reconcile),
+/// The session core: an open (cache, most recent Karga chat, resume, attach, replay, reconcile),
 /// §4.3 (sending with an absence-checked outbox) and §4.4 (reconcile by Hermes identity) over the connection
 /// owner. One chat at a time; the Mac's one window.
 public actor SessionCore {
@@ -141,7 +141,7 @@ public actor SessionCore {
 
     // MARK: lifecycle
 
-    /// Spec §4.1: the cached chat at once, then the most recent Karga chat, resume, replay, reconcile.
+    /// The cached chat at once, then the most recent Karga chat, resume, replay, reconcile.
     public func open() async {
         guard !opened else { return }
         opened = true
@@ -167,7 +167,7 @@ public actor SessionCore {
         await owner.park()
     }
 
-    // MARK: the UI's facts (spec §4.1 step 3: switch only with no draft and not reading history)
+    // MARK: the UI's facts (switch only with no draft and not reading history)
 
     public func uiChanged(draft: String, readingHistory: Bool) async {
         self.draft = draft

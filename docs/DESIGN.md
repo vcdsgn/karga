@@ -235,4 +235,4 @@ What a wake does with what it finds is decided once, when the digest is over (`W
 - **Bots:** the roster is `/health`'s; the default bot is named by naming none. A switch closes the connection of the bot left (its reply goes on at the server) and opens the other on its last chat, with its own cache, outbox and draft.
 - **A reply** is read by Android's rules (`KargaKit/Parsing/`, after `MessageParser` and `InlineMarkdown`): only http, https and an authored mailto become links. A tool's output is kept to its first and last 8,000 characters.
 - **Prompt cards** stand under the transcript's end. A set of questions is asked one by one and answered whole; a masked value lives in its field alone. A request this build cannot show offers Skip, which refuses it, so the bot does not wait. A card that goes without this Mac's answer says why.
-- **No bots and no failed turn** are drawn yet (BL-51, BL-50).
+- **No bots and no failed turn** are drawn yet (BL-51).

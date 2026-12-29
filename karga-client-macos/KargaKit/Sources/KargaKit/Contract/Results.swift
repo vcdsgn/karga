@@ -614,7 +614,7 @@ public struct SessionDeleteParams: Sendable, Hashable, Codable {
 }
 
 /// `approval.respond`: the RPC path every Karga client uses to answer an approval, so every attached device
-/// hears `request.cancel {reason: "resolved"}` (K81; M0 gap G2).
+/// hears `request.cancel {reason: "resolved"}`.
 public struct ApprovalRespondParams: Sendable, Hashable, Codable {
     public var sessionId: String
     public var requestId: String

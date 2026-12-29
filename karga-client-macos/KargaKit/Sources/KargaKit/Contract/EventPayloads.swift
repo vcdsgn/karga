@@ -146,7 +146,7 @@ public struct MessageCompletePayload: Sendable, Hashable, Codable {
 }
 
 /// `request.cancel`: a prompt was withdrawn (`interrupted`, `timeout`) or settled, by this device or another
-/// (`resolved`). Either way the card becomes read-only (spec §4.5).
+/// (`resolved`). Either way the card becomes read-only.
 public struct RequestCancelPayload: Sendable, Hashable, Codable {
     public var id: String
     public var method: String?

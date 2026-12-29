@@ -1,7 +1,7 @@
 import KargaKit
 import XCTest
 
-/// The Karga Dev app at the window level (03-engineering-plan.md M1.1, M1.7). The live logic is proven in the
+/// The Karga Dev app at the window level. The live logic is proven in the
 /// package (`AppModelTests`); these run the app with `KARGA_DEV_IDENTITY=memory`, an identity and a cache
 /// that live for one launch, so nothing here touches the keychain or a server. `KargaKit` is linked for the
 /// cache's own types: a test writes the snapshot the app then opens cold.
@@ -199,7 +199,8 @@ final class KargaUITests: XCTestCase {
         transcript.replaceConfirmed(with: try rows.map { try $0.decoding(as: TranscriptMessage.self) }, whole: true)
         let approval = OpenRequestEntry(id: "srq-1", method: "approval", params: ["request_id": "r1", "command": "rm -rf /srv/backup/tmp/*", "choices": ["once", "session", "always", "deny"],
                                                                                 "description": "Frees about 18 GB of partial uploads."])
-        let clarify = OpenRequestEntry(id: "srq-2", method: "clarify", params: ["questions": [["qid": "a", "question": "Which backups should I keep?", "choices": ["The last 7 daily", "Only the newest"]],
+        let clarify = OpenRequestEntry(id: "srq-2", method: "clarify", params: ["questions": [
+            ["qid": "a", "question": "Which backups should I keep?", "choices": ["The last 7 daily", "Only the newest"]],
                                                                                               ["qid": "b", "question": "Anything else?"]]])
         let sudo = OpenRequestEntry(id: "srq-3", method: "sudo", params: ["command": "apt upgrade"])
         for (name, requests) in [("reply", []), ("approval", [approval]), ("questions", [clarify, sudo])] {
@@ -229,6 +230,58 @@ final class KargaUITests: XCTestCase {
             keep(app, "\(name)-Dark")
             app.terminate()
         }
+    }
+
+    /// The app on a live server: the package's own fake gateway, in this test's process (#17, BL-50).
+    @MainActor
+    func testALiveTurnThatWaitsAndFails() throws {
+        let gateway = FakeGateway()
+        let chat = "fixture-session-0001"
+        let runs = Flag()
+        let failed = Flag()
+        gateway.script.hello = [.text(#"{"jsonrpc":"2.0","method":"event","params":{"type":"gateway.ready","payload":{"replay_epoch":"e"}}}"#)]
+        gateway.script.rpcHandler = { method, _ in
+            switch method {
+            case GatewayMethods.sessionMostRecent: return ["session_id": .string(chat), "source": "karga", "title": "Live chat"]
+            case GatewayMethods.sessionList: return ["sessions": [["id": .string(chat), "title": "Live chat", "source": "karga"]]]
+            case GatewayMethods.sessionResume:
+                // the turn is another device's: the window reads its rows as it starts
+                let question: JSONValue = ["role": "user", "row_id": 1, "text": "Check the backup"]
+                let boundary: JSONValue = ["role": "assistant", "row_id": 2, "text": "Not processed.", "display_kind": "failed_turn", "display_metadata": ["error": "Rate limited"]]
+                let running = runs.isSet && !failed.isSet
+                return ["session_id": .string(chat), "running": .bool(running), "open_requests": [], "messages": .array(failed.isSet ? [question, boundary] : [question]),
+                        "inflight": running ? ["user": "Check the backup", "assistant": "", "streaming": true] : .null]
+            case GatewayMethods.sessionEventsSince: return ["count": 0, "epoch": "e", "latest_seq": 0, "truncated": false, "events": []]
+            default: return nil
+            }
+        }
+        do { try gateway.start() } catch { throw XCTSkip("this Xcode gives its test runner no right to listen (ENABLE_INCOMING_NETWORK_CONNECTIONS)") }
+        defer { gateway.stop() }
+        var seq = 0
+        func push(_ type: String, _ payload: JSONValue) {
+            seq += 1
+            gateway.push(#"{"jsonrpc":"2.0","method":"event","params":{"type":"\#(type)","session_id":"\#(chat)","seq":\#(seq),"payload":\#(payload.text)}}"#)
+        }
+        let app = launch(["KARGA_DEV_IDENTITY": "memory", "KARGA_DEV_SEED": Self.fixtureSeed, "KARGA_DEV_SERVER": "\(gateway.address.host):\(gateway.address.port)"])
+        XCTAssertTrue(app.staticTexts["karga.server.state"].waitForExistence(timeout: 15))
+        let connected = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in app.hasWords("Hermes · Connected") }, object: nil)
+        XCTAssertEqual(XCTWaiter().wait(for: [connected], timeout: 15), .completed)
+        runs.set()
+        push("message.start", ["turn_id": "t"])
+        push("thinking.delta", ["text": "⏳ Rate limited — retrying in 30s (attempt 2/5)"])
+        let wait = element(app, "karga.wait")
+        XCTAssertTrue(wait.waitForExistence(timeout: 5), "the wait for the provider is told")
+        XCTAssertTrue(Self.words(of: wait).contains("attempt 2/5"))
+        XCTAssertTrue(element(app, "karga.stop").exists, "a turn that runs can be stopped")
+        failed.set()
+        push("message.complete", ["text": "", "status": "error", "error": "Rate limited\nDetails: 429\nThen /retry."])
+        XCTAssertTrue(element(app, "karga.failed").waitForExistence(timeout: 5), "the turn is not an empty reply")
+        XCTAssertFalse(wait.exists)
+        app.buttons["Retry"].click()
+        let sent = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            gateway.clientFrames.contains { $0.contains("prompt.submit") && $0.contains("Check the backup") }
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter().wait(for: [sent], timeout: 5), .completed, "Retry asks the same again")
     }
 
     @MainActor
@@ -354,6 +407,14 @@ final class KargaUITests: XCTestCase {
         XCTAssertEqual(XCTWaiter().wait(for: [grew], timeout: 15), .completed, "the composer did not grow")
         assertTheEndIsInView(app)
     }
+}
+
+/// Set on the test's thread, read on the gateway's.
+private final class Flag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value = false
+    var isSet: Bool { lock.withLock { value } }
+    func set() { lock.withLock { value = true } }
 }
 
 private extension XCUIApplication {

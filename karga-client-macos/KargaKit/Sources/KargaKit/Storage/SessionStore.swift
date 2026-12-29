@@ -1,6 +1,6 @@
 import Foundation
 
-/// The last chat this device showed, as cached: shown immediately on open (spec §4.1 step 1).
+/// The last chat this device showed, as cached: shown immediately on open.
 public struct SessionSnapshot: Sendable, Hashable, Codable {
     public var sessionId: String
     /// The id `session.resume` takes (the listing's); the gateway does not know the runtime id above.

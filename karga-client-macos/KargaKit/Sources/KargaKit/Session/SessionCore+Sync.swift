@@ -133,7 +133,7 @@ extension SessionCore {
         publish()
     }
 
-    /// Spec §4.1 steps 2 and 3: the most recent Karga chat, else the newest of the list; switch before the
+    /// The most recent Karga chat, else the newest of the list; switch before the
     /// first paint of live content when nothing holds the device here, else offer "Continue".
     /// `false` when the server did not say which chats there are.
     func chooseSession() async -> Bool {
@@ -195,7 +195,7 @@ extension SessionCore {
         }
     }
 
-    /// Spec §4.4 on reconnect: fill the gap from the ring; a truncated ring owes the whole transcript.
+    /// Fill the gap from the ring; a truncated ring owes the whole transcript.
     func replay(sessionId: String, epoch: String, lastSeen: Int64?) async {
         guard let lastSeen else { return }
         let params = SessionEventsSinceParams(sessionId: sessionId, lastSeen: lastSeen, replayEpoch: epoch)

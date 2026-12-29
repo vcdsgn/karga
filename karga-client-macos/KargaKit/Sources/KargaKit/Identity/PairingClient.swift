@@ -113,7 +113,7 @@ public struct PairingClient: Sendable {
 }
 
 public extension PairingResult {
-    /// Android's wording, which the Mac reuses (02-continuity-spec.md); "phone" became "device".
+    /// Android's wording, which the Mac reuses (one wording for both); "phone" became "device".
     var userMessage: String {
         switch self {
         case .paired:

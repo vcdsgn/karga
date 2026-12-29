@@ -196,7 +196,7 @@ struct TranscriptView: View {
     }
 }
 
-/// One line at rest, growing; Return sends; ⌘. stops (04-design-brief.md §7, the shortcut list to confirm).
+/// One line at rest, growing; Return sends; ⌘. stops.
 struct ComposerView: View {
     @Environment(AppModel.self) private var model
 

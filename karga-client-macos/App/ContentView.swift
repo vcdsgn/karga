@@ -2,7 +2,7 @@ import KargaKit
 import SwiftUI
 
 /// M1.7: the pairing prompt until this device holds a key for a server, then the one window: the chat list, the
-/// transcript, the composer. System defaults only (03-engineering-plan.md M1.7).
+/// transcript, the composer. System defaults only.
 struct ContentView: View {
     @Environment(AppModel.self) private var model
 

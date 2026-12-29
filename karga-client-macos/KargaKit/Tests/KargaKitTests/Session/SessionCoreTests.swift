@@ -73,7 +73,7 @@ final class SessionScript: @unchecked Sendable {
 
 }
 
-/// The session core against the in-process fake gateway: spec §4.1 (open), §4.4 (reconcile: replay gap,
+/// The session core against the in-process fake gateway: opening, reconciling (replay gap,
 /// truncation, epoch change, duplicate-free merge) and §4.3 (sends: pending at once, confirmed, checking,
 /// not sent, unknown, parked).
 struct SessionCoreTests {
@@ -301,7 +301,7 @@ struct SessionCoreTests {
     }
 }
 
-/// Spec §4.3: the send paths.
+/// The send paths.
 extension SessionCoreTests {
     @Test
     func aSendShowsAtOnceAndConfirmsByRowID() async throws {
@@ -512,7 +512,7 @@ extension SessionCoreTests {
         gateway.push(#"{"jsonrpc":"2.0","id":"srq-approval-1","method":"approval","params":{"session_id":"fixture-session-0001","request_id":"req-1","command":"rm -rf /tmp/karga-fixture-dir"}}"#)
         _ = await states.collect(until: { $0.openRequests.count == 1 }, timeout: 5)
         await core.answerApproval(id: "srq-approval-1", choice: .once)
-        // K81: the RPC carries the prompt's own id, not the frame's, so every device hears the cancel
+        // the RPC carries the prompt's own id, not the frame's, so every device hears the cancel
         let frames = gateway.clientFrames.filter { $0.contains(GatewayMethods.approvalRespond) }
         #expect(frames.count == 1)
         #expect(frames.first?.contains(#""request_id":"req-1""#) == true)

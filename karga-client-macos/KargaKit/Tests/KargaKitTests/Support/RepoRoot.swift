@@ -1,7 +1,7 @@
 import Foundation
 
 /// Finds the repository root from this test file's own path, so the tests read the shared contract fixtures from
-/// `testdata/contracts/` in the checkout itself (03-engineering-plan.md M1.2: "from the repo, no copies").
+/// `testdata/contracts/` in the checkout itself.
 ///
 /// The root is the nearest ancestor of this file that holds `testdata/contracts`. Android does the same from its
 /// own sources (`GoldenCaptures.repoFile`), so both clients read the same bytes.

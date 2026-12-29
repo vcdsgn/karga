@@ -3,7 +3,7 @@ import Testing
 
 @testable import KargaKit
 
-/// Android's watermark rules and resync decision; the outbox's absence check (spec §4.3); the cache store.
+/// Android's watermark rules and resync decision; the outbox's absence check; the cache store.
 struct WatermarkAndOutboxTests {
     private func entry(_ text: String, state: DeliveryState, after: Int64? = 10, rowId: Int64? = nil, created: Date = Date(timeIntervalSince1970: 1_700_000_000)) -> OutboxEntry {
         OutboxEntry(sessionId: "fixture-session-0001", text: text, state: state, userRowId: rowId, afterRowId: after, createdAt: created)

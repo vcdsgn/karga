@@ -1,10 +1,9 @@
 import KargaKit
 import SwiftUI
 
-/// The Karga Mac client (M-D8: "Karga Dev" in development, `com.karga.macos.dev`; "Karga" in release).
+/// The Karga Mac client ("Karga Dev" in development, `com.karga.macos.dev`; "Karga" in release).
 ///
-/// The model lives here, above the scene, so the connection and the socket outlive the window (04-design-brief.md
-/// M40). Nothing in the app target but views: the logic is `KargaKit/UI/AppModel`, tested in the package.
+/// The model lives here, above the scene, so the connection and the socket outlive the window (M40). Nothing in the app target but views: the logic is `KargaKit/UI/AppModel`, tested in the package.
 @main
 struct KargaApp: App {
     @State private var model: AppModel

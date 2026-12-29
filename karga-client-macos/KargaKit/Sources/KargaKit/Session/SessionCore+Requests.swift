@@ -103,7 +103,7 @@ extension SessionCore {
         openRequestFloors = entries.reduce(into: [:]) { $0[$1.id] = Int64(handledFrameCount) }
     }
 
-    /// H1/H2 (the operator's note, section 4): an answer given on another device is not announced here. A request
+    /// An answer given on another device is not announced here. A request
     /// still open when the turn's next event arrives was settled there, or timed out without a cancel: close it.
     /// Replay does not come through here, so events from before the request cannot close it after a reconnect.
     func closeRequestsSettledElsewhere(after event: GatewayEventParams) {

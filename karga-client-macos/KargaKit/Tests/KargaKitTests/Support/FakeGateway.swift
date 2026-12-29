@@ -13,8 +13,8 @@ enum FakeGatewayError: Error, Sendable, Hashable {
 /// `GET /ws`, the latter refused with a status or upgraded to a WebSocket that speaks the chat v1 framing.
 /// Scripted by the test: it answers `ping` and `client.capabilities` on its own, replays the frames a test
 /// queues (gateway.ready first, as the gateway sends it), and records every request and every frame the client
-/// sent. No cargo on this Mac means no real karga-core in front of `scripts/fake_hermes.py`; this is the fake
-/// the plan allows instead (03-engineering-plan.md M1.4).
+/// sent. No cargo on this Mac means no real karga-core in front of `scripts/fake_hermes.py`; this
+/// stands in for it.
 final class FakeGateway: @unchecked Sendable {
     enum Step: Sendable, Hashable {
         case text(String)

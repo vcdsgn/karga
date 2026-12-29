@@ -1,6 +1,6 @@
 import Foundation
 
-/// How far a parked send has got (spec §4.3).
+/// How far a parked send has got.
 public enum DeliveryState: String, Sendable, Hashable, Codable {
     /// Not sent yet: no socket when the user hit return.
     case parked
@@ -125,7 +125,7 @@ public struct Outbox: Sendable, Hashable, Codable {
     }
 }
 
-/// Decides an unacked send against Hermes' transcript (spec §4.3): present → confirmed; absent → not sent;
+/// Decides an unacked send against Hermes' transcript: present → confirmed; absent → not sent;
 /// still unknown → unknown. Never two copies: a Hermes row satisfies at most one send.
 public enum OutboxAttribution {
     public enum Verdict: Sendable, Hashable {

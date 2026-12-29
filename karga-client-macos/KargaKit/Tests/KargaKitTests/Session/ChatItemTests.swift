@@ -105,6 +105,19 @@ struct ChatItemTests {
         #expect(turn.waitLine == nil)
     }
 
+    /// Another device's turn has its rows read as it starts; what was heard meanwhile is in none of them.
+    @Test
+    func rowsReadAsATurnRunsKeepWhatWasHeardOfIt() {
+        var turn = running()
+        turn.apply(event("tool.start", ["tool_id": "c1", "name": "terminal", "args": ["command": "ls"]]))
+        turn.apply(event("thinking.delta", ["text": "waiting"]))
+        turn.adoptInflight(InflightTurn(user: "do it", assistant: "So far.", streaming: true))
+        #expect(short(turn) == ["user do it", "reply So far.", "tool Running ls · Running…", "working waiting "])
+        var fresh = Transcript()
+        fresh.adoptInflight(InflightTurn(user: "do it", assistant: "", streaming: true))
+        #expect(short(fresh) == ["working  "])
+    }
+
     @Test
     func aFailureHermesSaysNothingOfAndAStopAreToldApart() {
         var failed = running()

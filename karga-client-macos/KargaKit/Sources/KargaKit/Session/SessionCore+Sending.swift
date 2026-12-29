@@ -1,6 +1,6 @@
 import Foundation
 
-// MARK: - sending (spec §4.3)
+// MARK: - sending
 
 extension SessionCore {
     /// The pending row shows at once; the send goes when a socket is up, else it parks.
