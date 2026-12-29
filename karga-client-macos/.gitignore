@@ -6,3 +6,6 @@ xcuserdata/
 *.xcuserstate
 *.xcscmblueprint
 .DS_Store
+
+# xcodebuild with -derivedDataPath build/… (AGENTS.md, CI)
+build/

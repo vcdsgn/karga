@@ -70,7 +70,8 @@ export JAVA_HOME=~/android-tools/jdk-17 ANDROID_HOME=~/android-tools/android-sdk
 # macOS (from repo root; Xcode's Swift 6 toolchain, no signing identity and no device needed)
 (cd karga-client-macos/KargaKit && swift test)   # the core, on the shared contract fixtures
 xcodebuild test -project karga-client-macos/Karga.xcodeproj -scheme KargaDev -destination 'platform=macOS'      # the app and its UI tests
-xcodebuild build -project karga-client-macos/Karga.xcodeproj -scheme KargaRelease -destination 'platform=macOS'  # the release configuration
+xcodebuild build -project karga-client-macos/Karga.xcodeproj -scheme KargaRelease -destination 'platform=macOS' -derivedDataPath karga-client-macos/build/release  # the release configuration
+plutil -extract NSAppTransportSecurity.NSAllowsArbitraryLoads raw karga-client-macos/build/release/Build/Products/Release/Karga.app/Contents/Info.plist  # must say true: without it the release build cannot pair
 
 # Rust (from repo root)
 cd karga-core && cargo test

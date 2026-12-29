@@ -511,13 +511,6 @@ Size S · Priority 1 · New · *Read*
 
 **Done.** Tests: a store that blocks leaves the main thread free; a refused read is its own state with Try again.
 
-#### BL-73 The release build can pair
-Size S · Priority 1 · New · *Read*
-
-**Fault.** `Karga-Info.plist`, with the App Transport Security exception, belongs to the Debug configuration alone. The server speaks plain HTTP inside the tailnet, so the release build is refused by the system before a packet leaves.
-
-**Done.** The release build carries the exception, and CI's release step fails without it.
-
 #### BL-76 A new chat
 Size M · Priority 1 · New · *Read* · M06, M45.04
 

@@ -100,13 +100,15 @@ jobs:
         run: >-
           xcodebuild test -project Karga.xcodeproj -scheme KargaDev
           -destination 'platform=macOS'
-      # The release configuration has no Info.plist of its own, so no
-      # plain-HTTP exception: it must build on its own.
+      # Karga's server speaks plain HTTP inside the tailnet: without the
+      # exception in its Info.plist the release build cannot pair at all.
       - name: The release configuration builds (KargaRelease)
         working-directory: karga-client-macos
         run: >-
           xcodebuild build -project Karga.xcodeproj -scheme KargaRelease
-          -destination 'platform=macOS'
+          -destination 'platform=macOS' -derivedDataPath build/release
+          && test "$(plutil -extract NSAppTransportSecurity.NSAllowsArbitraryLoads raw
+          build/release/Build/Products/Release/Karga.app/Contents/Info.plist)" = true
 
   server:
     name: Server
