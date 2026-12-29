@@ -9,12 +9,16 @@ struct SidebarView: View {
     @Environment(AppModel.self) private var model
     @State private var selection: String?
     @State private var query = ""
+    @State private var renaming: SessionListRow?
+    @State private var newTitle = ""
+    @State private var deleting: SessionListRow?
 
     private var shown: String? {
         model.state.isNewChat ? Self.newChat : model.state.chatId
     }
 
     var body: some View {
+        @Bindable var model = model
         let sections = ChatSection.sections(of: model.chats, matching: query)
         VStack(spacing: 0) {
             SearchField(query: $query)
@@ -30,14 +34,16 @@ struct SidebarView: View {
                         Text("Bots").kargaType(.sectionHeader).foregroundStyle(Color.Text.tertiary)
                     }
                 }
-                if model.state.isNewChat, query.isEmpty, sections.first?.day != .today {
+                if model.state.isNewChat, query.isEmpty, !sections.contains(where: { $0.day == .today }) {
                     Section { newChatRow } header: { header(.today) }
                 }
                 ForEach(sections) { section in
                     Section {
                         if model.state.isNewChat, query.isEmpty, section.day == .today { newChatRow }
                         ForEach(section.chats, id: \.id) { chat in
-                            SidebarRow(title: chat.name ?? "Untitled", isShown: chat.id == shown).tag(chat.id)
+                            SidebarRow(title: chat.name ?? "Untitled", icon: section.day == .pinned ? "pin" : "bubble", isShown: chat.id == shown)
+                                .tag(chat.id)
+                                .contextMenu { actions(for: chat) }
                         }
                     } header: {
                         header(section.day)
@@ -64,6 +70,52 @@ struct SidebarView: View {
             Task { await model.select(chat) }
         }
         .onChange(of: shown) { selection = shown }
+        .alert("Rename chat", isPresented: isPresent($renaming), presenting: renaming) { chat in
+            TextField("Title", text: $newTitle)
+            Button("Cancel", role: .cancel) {}
+            Button("Save") { change(chat, .rename(newTitle.trimmingCharacters(in: .whitespacesAndNewlines))) }
+                .disabled(!canSave(newTitle, over: chat))
+        }
+        .alert("Delete “\(deleting?.name ?? "")”?", isPresented: isPresent($deleting), presenting: deleting) { chat in
+            Button("Cancel", role: .cancel) {}
+            Button("Delete", role: .destructive) { change(chat, .delete) }
+        } message: { _ in
+            Text("It’s removed from \(model.serverName ?? "the server") and from every paired device. This can’t be undone.")
+        }
+        .alert(model.chatWriteFailure ?? "", isPresented: isPresent($model.chatWriteFailure)) {
+            Button("OK", role: .cancel) {}
+        }
+    }
+
+    @ViewBuilder
+    private func actions(for chat: SessionListRow) -> some View {
+        Group {
+            Button("Rename…", systemImage: "pencil") {
+                newTitle = chat.name ?? ""
+                renaming = chat
+            }
+            if model.pinsAndBranches {
+                Button(chat.pinned == true ? "Unpin" : "Pin", systemImage: chat.pinned == true ? "pin.slash" : "pin") { change(chat, .pin(chat.pinned != true)) }
+                Button("Branch", systemImage: "arrow.triangle.branch") { change(chat, .branch) }
+            }
+            Divider()
+            Button("Delete…", systemImage: "trash", role: .destructive) { deleting = chat }
+        }
+        .labelStyle(.titleAndIcon)
+        .disabled(model.link != .connected)
+    }
+
+    private func change(_ chat: SessionListRow, _ write: ChatWrite) {
+        Task { await model.write(write, to: chat) }
+    }
+
+    private func canSave(_ title: String, over chat: SessionListRow) -> Bool {
+        let title = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        return !title.isEmpty && title != chat.title
+    }
+
+    private func isPresent<T>(_ value: Binding<T?>) -> Binding<Bool> {
+        Binding { value.wrappedValue != nil } set: { if !$0 { value.wrappedValue = nil } }
     }
 
     private var newChatRow: some View {
@@ -79,11 +131,12 @@ struct SidebarView: View {
 
 private struct SidebarRow: View {
     let title: String
+    var icon = "bubble"
     let isShown: Bool
 
     var body: some View {
         HStack(spacing: 8) {
-            Image(systemName: "bubble")
+            Image(systemName: icon)
                 .font(.system(size: 12))
                 .foregroundStyle(isShown ? Color.Icon.onAccent : .Icon.secondary)
                 .frame(width: 14, height: 14)

@@ -371,6 +371,49 @@ final class KargaUITests: XCTestCase {
                        "KARGA_DEV_SERVER": "127.0.0.1:9", "KARGA_DEV_SNAPSHOT": text])
     }
 
+    /// The sidebar's menu (M17.04): pin, rename and delete, each written to the server and shown once it has said so.
+    @MainActor
+    func testAChatIsPinnedRenamedAndDeletedFromItsMenu() throws {
+        let gateway = FakeGateway()
+        gateway.script.hello = [.text(#"{"jsonrpc":"2.0","method":"event","params":{"type":"gateway.ready","payload":{"replay_epoch":"e","session_authority":true}}}"#)]
+        let store = ChatStore()
+        gateway.script.rpcHandler = { store.answer($0, $1) }
+        do { try gateway.start() } catch { throw XCTSkip("this Xcode gives its test runner no right to listen (ENABLE_INCOMING_NETWORK_CONNECTIONS)") }
+        defer { gateway.stop() }
+        let app = launch(["KARGA_DEV_IDENTITY": "memory", "KARGA_DEV_SEED": Self.fixtureSeed, "KARGA_DEV_SERVER": "\(gateway.address.host):\(gateway.address.port)"])
+        let row = app.outlines.staticTexts["Second chat"].firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 15))
+        XCTAssertFalse(app.staticTexts["Pinned"].exists)
+        row.rightClick()
+        let menu = XCTAttachment(screenshot: app.windows.firstMatch.screenshot())
+        menu.name = "chat-menu"
+        menu.lifetime = .keepAlways
+        add(menu)
+        app.menuItems["Pin"].click()
+        XCTAssertTrue(app.staticTexts["Pinned"].waitForExistence(timeout: 5))
+        row.rightClick()
+        app.menuItems["Rename…"].click()
+        let field = app.sheets.textFields.firstMatch
+        XCTAssertTrue(field.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.sheets.buttons["Save"].isEnabled, "nothing to save yet")
+        field.click()
+        field.typeKey("a", modifierFlags: .command)
+        field.typeText("A better name")
+        app.sheets.buttons["Save"].click()
+        let renamed = app.outlines.staticTexts["A better name"].firstMatch
+        XCTAssertTrue(renamed.waitForExistence(timeout: 5))
+        renamed.rightClick()
+        app.menuItems["Delete…"].click()
+        XCTAssertTrue(app.sheets.buttons["Delete"].waitForExistence(timeout: 5))
+        let question = XCTAttachment(screenshot: app.windows.firstMatch.screenshot())
+        question.name = "delete"
+        question.lifetime = .keepAlways
+        add(question)
+        app.sheets.buttons["Delete"].click()
+        XCTAssertTrue(renamed.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(app.outlines.staticTexts["First chat"].firstMatch.exists)
+    }
+
     /// The transcript's rows, oldest first. A row is one element named for its speaker, and its text is not on the
     /// element: a row is told by its place, and the turn in flight is the last row while there is one.
     @MainActor
@@ -458,5 +501,44 @@ private extension XCUIApplication {
             let value = snapshot.value as? String ?? ""
             return value.lowercased().contains(wanted) || snapshot.label.lowercased().contains(wanted)
         })
+    }
+}
+
+/// Two stored chats on Hermes 1.0's wire that take the sidebar's writes.
+private final class ChatStore: @unchecked Sendable {
+    private let lock = NSLock()
+    private var chats: [(id: String, title: String, pinned: Bool)] = [("one", "First chat", false), ("two", "Second chat", false)]
+
+    func answer(_ method: String, _ params: JSONValue) -> JSONValue? {
+        lock.withLock {
+            let id = params["session_id"]?.stringValue ?? "one"
+            switch method {
+            case GatewayMethods.sessionList:
+                let rows = chats.map { chat -> JSONValue in
+                    ["id": .string(chat.id), "session_id": .string(chat.id), "source": "local", "title": .string(chat.title), "pinned": .bool(chat.pinned),
+                     "last_active_at": chat.id == "one" ? 2 : 1]
+                }
+                return ["sessions": params["scope"] == "stored" ? .array(rows) : []]
+            case GatewayMethods.sessionResume:
+                return ["session_id": .string(id), "stored_session_id": .string(id), "revision": 1, "execution_generation": 1, "running": false, "messages": [], "open_requests": []]
+            case GatewayMethods.sessionEventsSince:
+                return ["count": 0, "epoch": "e", "latest_seq": 0, "truncated": false, "events": []]
+            case GatewayMethods.sessionMutate:
+                guard let index = chats.firstIndex(where: { $0.id == id }), let operation = params["operation"] else { return nil }
+                var out: JSONValue = ["session_id": .string(id), "operation": operation, "revision": 2]
+                switch operation.stringValue {
+                case "rename":
+                    chats[index].title = params["payload"]?["title"]?.stringValue ?? ""
+                    out["title"] = .string(chats[index].title)
+                case "sidebar": chats[index].pinned = params["payload"]?["pinned"]?.boolValue ?? false
+                default:
+                    chats.remove(at: index)
+                    out["deleted_ids"] = [.string(id)]
+                }
+                return out
+            default:
+                return nil
+            }
+        }
     }
 }

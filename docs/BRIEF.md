@@ -511,7 +511,7 @@ Built: tool rows with their input and output, reasoning, "Thinking…", Hermes' 
 #### BL-82 Find and manage chats
 Size M · Priority 2 · Needs BL-77 · M17, M45.05
 
-**Change.** The whole history, its days, search in what is loaded, and a list that follows the server's changes are built. Left: the server's own search (BL-26); the Pinned section; rename, pin, branch, export, delete.
+**Change.** The whole history, its days, search in what is loaded, a list that follows the server's changes, the Pinned section, and rename, pin, branch and delete from a chat's menu are built. Left: the server's own search (BL-26); export; the line "Branched from …" in the new chat (M10.06). "Copy link" of M17.04 waits for V: Karga has no link to a chat yet, so there is nothing to copy.
 
 #### BL-83 Pairing, the connection and unpairing
 Size M · Priority 2 · Needs BL-77 · M01 to M04, M26, M27, M42.03 to M42.07

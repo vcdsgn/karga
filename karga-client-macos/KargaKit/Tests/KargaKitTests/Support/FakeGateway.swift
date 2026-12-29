@@ -48,6 +48,8 @@ final class FakeGateway: @unchecked Sendable {
         var rpcHandler: (@Sendable (String, JSONValue) -> JSONValue?)?
         /// Answers a method with this error instead of a result (Hermes' 4007 "session not found" while it writes).
         var rpcError: (@Sendable (String, JSONValue) -> (code: Int, message: String)?)?
+        /// The `data` of such an error (a refusal's reason, and the fences it carries).
+        var rpcErrorData: (@Sendable (String, JSONValue) -> JSONValue?)?
         /// The answer to `GET /health`; `nil` for 404.
         var health: String?
         /// The answer to `POST /v1/pair`: status and body, or `nil` for 404.
@@ -482,7 +484,9 @@ extension FakeGateway {
             reply = ["jsonrpc": "2.0", "id": json["id"] ?? .null, "result": JSONValue.parseLenient(script.capabilitiesResult) ?? [:]]
         default:
             if let failure = script.rpcError?(method, json["params"] ?? [:]) {
-                reply = ["jsonrpc": "2.0", "id": json["id"] ?? .null, "error": ["code": .int(Int64(failure.code)), "message": .string(failure.message)]]
+                var error: JSONValue = ["code": .int(Int64(failure.code)), "message": .string(failure.message)]
+                if let data = script.rpcErrorData?(method, json["params"] ?? [:]) { error["data"] = data }
+                reply = ["jsonrpc": "2.0", "id": json["id"] ?? .null, "error": error]
             } else {
                 guard let handler = script.rpcHandler, let result = handler(method, json["params"] ?? [:]) else { return }
                 reply = ["jsonrpc": "2.0", "id": json["id"] ?? .null, "result": result]

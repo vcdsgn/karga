@@ -64,6 +64,12 @@ public final class AppModel {
     /// What was being typed in each bot, by its folder.
     private var drafts: [String: String] = [:]
     private var listing: Task<Void, Never>?
+    /// Counts this Mac's own writes to the list: a read that began before one would undo it on screen.
+    private var listWrites = 0
+    /// Whether the server pins and branches chats.
+    public private(set) var pinsAndBranches = false
+    /// What went wrong with a change to a chat, for one alert.
+    public var chatWriteFailure: String?
     private var isSwitching = false
     private var starting = false
     private var owner: ConnectionOwner?
@@ -299,8 +305,14 @@ public final class AppModel {
 
     private func readChats(pages: Int) async {
         guard let core else { return }
-        let read = await core.listChats(pages: pages)
+        var writes = listWrites
+        var read = await core.listChats(pages: pages)
+        while writes != listWrites, core === self.core {
+            writes = listWrites
+            read = await core.listChats(pages: pages)
+        }
         guard core === self.core else { return }
+        pinsAndBranches = await core.pinsAndBranches
         if read.isWhole {
             chats = read.chats
         } else {
@@ -320,6 +332,53 @@ public final class AppModel {
             guard let self, !Task.isCancelled else { return }
             self.listing = nil
             await self.readChats(pages: 1)
+        }
+    }
+
+    // MARK: changes to a chat
+
+    /// Renames, pins, branches or deletes a chat. The list follows once the server has said so; what went wrong is said
+    /// in one sentence (Android's words).
+    public func write(_ write: ChatWrite, to chat: SessionListRow) async {
+        guard let core else { return }
+        let result = await core.write(write, to: chat.id)
+        guard core === self.core else { return }
+        guard case .done(let title, let branch) = result else {
+            chatWriteFailure = Self.sentence(write, result)
+            // it may have been made all the same
+            if result == .unconfirmed { chatsChanged() }
+            return
+        }
+        listWrites += 1
+        switch write {
+        case .rename: amend(chat.id) { $0.title = title }
+        case .pin(let pinned): amend(chat.id) { $0.pinned = pinned }
+        case .delete: chats.removeAll { $0.id == chat.id }
+        case .branch: if let branch { await core.select(branch) }
+        }
+        chatsChanged()
+    }
+
+    private func amend(_ id: String, _ change: (inout SessionListRow) -> Void) {
+        guard let index = chats.firstIndex(where: { $0.id == id }) else { return }
+        change(&chats[index])
+    }
+
+    nonisolated static func sentence(_ write: ChatWrite, _ result: ChatWriteResult) -> String? {
+        switch (write, result) {
+        case (_, .done): nil
+        case (.delete, .busy): "A reply is still running in this chat. Stop it, then delete it."
+        case (_, .busy): "A reply is still running in this chat. Try again when it has ended."
+        case (.rename, .unconfirmed): "Title change not confirmed. Check the chat list if the connection changed."
+        case (.rename, _): "Hermes couldn’t save this title. Try another title or reopen the chat list."
+        case (.pin, .unsupported): "This server doesn’t support pinning saved chats."
+        case (.pin, .unconfirmed): "Pin not confirmed. Check your chats before trying again."
+        case (.pin, .refused): "Hermes couldn’t save the pin. Refresh your chats and try again."
+        case (.branch, .unsupported): "This server doesn’t support branching saved chats."
+        case (.branch, .unconfirmed): "Branch not confirmed. Check your chats before trying again."
+        case (.branch, .refused): "Hermes couldn’t branch this chat."
+        case (.delete, .unconfirmed): "Delete not confirmed. Check your chats before trying again."
+        case (.delete, _): "Hermes couldn’t delete this chat."
         }
     }
 

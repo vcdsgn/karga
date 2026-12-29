@@ -327,6 +327,8 @@ public struct SessionListRow: Sendable, Hashable, Codable {
     public var resolvedId: String?
     /// Hermes 1.0, asked with `picker`.
     public var lastActiveAt: Double?
+    /// Hermes 1.0, asked with `picker`; `nil`: the server does not say.
+    public var pinned: Bool?
 
     /// A chat of the bot's own platform (K29, K38), what the open policy and the list keep: `karga` as Hermes up to
     /// 0.23.4 and karga-core's ledger say it, `local` as Hermes 1.0 stores it. Not another platform's conversation.
@@ -341,7 +343,7 @@ public struct SessionListRow: Sendable, Hashable, Codable {
     public var usedAt: Double? { lastActiveAt ?? startedAt }
 
     private enum CodingKeys: String, CodingKey {
-        case id, title, preview, source
+        case id, title, preview, source, pinned
         case startedAt = "started_at"
         case messageCount = "message_count"
         case liveMessageCount = "live_message_count"
@@ -365,6 +367,7 @@ public struct SessionListRow: Sendable, Hashable, Codable {
         lineageRootId = try? row.decodeIfPresent(String.self, forKey: .lineageRootId)
         resolvedId = try? row.decodeIfPresent(String.self, forKey: .resolvedId)
         lastActiveAt = try? row.decodeIfPresent(Double.self, forKey: .lastActiveAt)
+        pinned = try? row.decodeIfPresent(Bool.self, forKey: .pinned)
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -379,6 +382,7 @@ public struct SessionListRow: Sendable, Hashable, Codable {
         try row.encodeIfPresent(lineageRootId, forKey: .lineageRootId)
         try row.encodeIfPresent(resolvedId, forKey: .resolvedId)
         try row.encodeIfPresent(lastActiveAt, forKey: .lastActiveAt)
+        try row.encodeIfPresent(pinned, forKey: .pinned)
     }
 }
 

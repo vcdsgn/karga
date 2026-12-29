@@ -88,6 +88,8 @@ public actor SessionCore {
     var ownStartsNext: Date?
     /// The sends whose answer is still to come on this connection: rows without them prove nothing yet.
     var submitting: Set<String> = []
+    /// Writes to chats whose answer is missing, by chat and operation: the same one goes again as it went.
+    var unanswered: [String: UnansweredWrite] = [:]
     var ownQueuedPrompt: (text: String, at: Date)?
     /// Set at a start that may be this device's queued prompt: the resume it asks for decides, by comparing prompts.
     var pendingOwnershipPrompt: String?
