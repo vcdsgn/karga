@@ -378,7 +378,7 @@ Lane: any · Size M · Priority 2 · *Measured*: of the last 35 runs 6 failed an
 
 **Why.** Read again on 2026-12-29, the failed runs whose logs still name a test had these causes, all fixed since: the Mac's client sent two close frames for one close (two runs, BL-74); a share test counted too early (BL-20); two Mac tests and one of the server's raced a shutdown (2026-12-10); and the scenarios lost a waiting question, which was a defect of the app.
 
-**Left.** Keep the failing tests' names in the job summary for the Mac and Rust too, as Android does. One is not explained: `theKeepalivePingsALivePathAndFailsADeadOne` failed once in 31 runs on a Mac and not under load; it says now which end it saw.
+**Left.** Keep the failing tests' names in the job summary for the Mac and Rust too, as Android does. One is not explained: `theKeepalivePingsALivePathAndFailsADeadOne` failed once in 31 runs on a Mac and once more since; it says now which end it saw. Another is not either: `testTheEndStaysInViewWhileTheComposerGrows` failed once on GitHub ("the composer did not grow"); it names the window, the composer and the letters typed now. GitHub also cancels the Mac job when it has no machine for 15 minutes: no step ran, and only a second run tells.
 
 **Done.** 20 runs in a row on `main` without a failure that a second run turns green.
 
@@ -479,6 +479,8 @@ Lane: any · Size S · Priority 3 · Hard rule 10 · *Read*
 **Done.** A search for the maintainer's initial in comments finds none, and the diff touches comments and test names only.
 
 ### Stage 5: the Mac client
+
+**Paused (V, 2026-12-29):** Android goes first. The Mac client is an early build: it chats, manages chats, pairs and says why it is not connected. Missing, by item: the expanded editor (BL-79), sub-agents and todos (BL-80), the server's search and export (BL-82), more than one server (BL-83), Settings' other pages (BL-85), notifications (BL-86), the model (BL-87), files and pictures (BL-88), the bots' own look (BL-89), dictation (BL-90), commands and automations (BL-91), a release (BL-92). Not tried against a real Hermes: rename, pin, branch, delete, Unpair and a clicked link.
 
 The Mac client chats, approves and answers one question, in the window its file draws. Its connection, replay and sending are built and tested, and so are its replies, tool rows and prompt cards. The frames of Flows 00 to 36 and 40 to 45 are its specification (K85, [DESIGN.md §7](DESIGN.md#7-macos-client)); `M` below is a flow of that file and `K/` is `karga-client-macos/KargaKit/Sources/KargaKit/`. Every item: Lane: Mac. Every item with a screen is done when it stands beside its frame, Light and Dark, with a `swift test` case for its logic and a UI test for its controls. What a test cannot show, the live round trip on a paired Mac does.
 
