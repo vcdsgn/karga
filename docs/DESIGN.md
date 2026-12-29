@@ -230,4 +230,6 @@ What a wake does with what it finds is decided once, when the digest is over (`W
 - **Pairing** is by link only; no camera. **Approvals** stand in the transcript. **Model and reasoning** are a popover of the toolbar, for the chat.
 - **Esc never stops a reply;** Stop is ⌘. or the composer's button.
 - **Another device** is never named: Hermes does not say which device answered, sent or deleted. "Answered on another device" stands where a frame names a phone.
+- **The list** is Android's (`StoredChats`): on Hermes 1.0 the open chats and up to five pages of 200 of the store, one order by last use, no other platform's conversations; read whole on a connect, and its first page again when the server says the list changed or a reply ends. A read that fails keeps what was there and says so.
+- **Bots:** the roster is `/health`'s; the default bot is named by naming none. A switch closes the connection of the bot left (its reply goes on at the server) and opens the other on its last chat, with its own cache, outbox and draft.
 - **No bots and no failed turn** are drawn yet (BL-51, BL-50).

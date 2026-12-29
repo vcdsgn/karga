@@ -10,6 +10,8 @@ public struct GatewayReadyPayload: Sendable, Hashable, Codable {
     public var changeEvents: Bool?
     public var heartbeat: Bool?
     public var replayEpoch: String
+    /// Hermes 1.0's wire: the chats are its store's, asked for by scope.
+    public var sessionAuthority: Bool?
     /// The gateway's colours and branding; raw until a milestone draws them.
     public var skin: JSONValue?
 
@@ -17,6 +19,7 @@ public struct GatewayReadyPayload: Sendable, Hashable, Codable {
         case changeEvents = "change_events"
         case heartbeat
         case replayEpoch = "replay_epoch"
+        case sessionAuthority = "session_authority"
         case skin
     }
 }

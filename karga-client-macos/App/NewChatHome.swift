@@ -26,7 +26,7 @@ struct NewChatHome: View {
                 .frame(width: 64, height: 64)
                 .accessibilityHidden(true)
             VStack(spacing: 6) {
-                Text(model.chats.isEmpty ? "No chats yet" : "What should Hermes do?")
+                Text(model.chats.isEmpty ? "No chats yet" : "What should \(model.speaker) do?")
                     .kargaType(.title1)
                     .foregroundStyle(Color.Text.primary)
                     .accessibilityIdentifier("karga.home")

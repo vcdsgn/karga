@@ -48,6 +48,8 @@ final class FakeGateway: @unchecked Sendable {
         var rpcHandler: (@Sendable (String, JSONValue) -> JSONValue?)?
         /// Answers a method with this error instead of a result (Hermes' 4007 "session not found" while it writes).
         var rpcError: (@Sendable (String, JSONValue) -> (code: Int, message: String)?)?
+        /// The answer to `GET /health`; `nil` for 404.
+        var health: String?
         /// The answer to `POST /v1/pair`: status and body, or `nil` for 404.
         var pairResponse: (status: Int, body: String)?
         /// The `result` of the `client.capabilities` reply.
@@ -275,6 +277,8 @@ extension FakeGateway {
                 guard let self, self.connections[id] != nil else { return }
                 self.respond(connection, status: self.script.challengeStatus, contentType: "application/json", body: self.script.challengeBody)
             }
+        } else if request.path == "/health", let health = script.health {
+            respond(connection, status: 200, contentType: "application/json", body: health)
         } else if request.path.hasPrefix("/v1/pair") {
             if let answer = script.pairResponse {
                 respond(connection, status: answer.status, contentType: "application/json", body: answer.body)

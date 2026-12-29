@@ -13,7 +13,7 @@ struct ChatView: View {
         }
         .background(Color.Surface.canvas)
         .navigationTitle(model.state.isNewChat ? "New chat" : model.state.title ?? "Karga")
-        .navigationSubtitle(model.serverName.map { "Hermes · \($0)" } ?? "")
+        .navigationSubtitle(model.serverName.map { "\(model.speaker) · \($0)" } ?? "")
         .toolbarBackground(.hidden, for: .windowToolbar)
         .toolbar {
             Button("New chat", systemImage: "square.and.pencil") { Task { await model.newChat() } }

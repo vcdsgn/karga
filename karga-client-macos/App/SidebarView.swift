@@ -19,7 +19,17 @@ struct SidebarView: View {
         VStack(spacing: 0) {
             SearchField(query: $query)
                 .padding(.init(top: 2, leading: 14, bottom: 8, trailing: 14))
+            if model.chatsAreStale {
+                StaleListLine(isEmpty: model.chats.isEmpty)
+            }
             List(selection: $selection) {
+                if let roster = model.roster, roster.bots.count > 1, query.isEmpty {
+                    Section {
+                        ForEach(roster.bots) { BotRow(bot: $0, isShown: $0.name == model.botName) }
+                    } header: {
+                        Text("Bots").kargaType(.sectionHeader).foregroundStyle(Color.Text.tertiary)
+                    }
+                }
                 if model.state.isNewChat, query.isEmpty, sections.first?.day != .today {
                     Section { newChatRow } header: { header(.today) }
                 }
@@ -27,7 +37,7 @@ struct SidebarView: View {
                     Section {
                         if model.state.isNewChat, query.isEmpty, section.day == .today { newChatRow }
                         ForEach(section.chats, id: \.id) { chat in
-                            SidebarRow(title: chat.title ?? "Untitled", isShown: chat.id == shown).tag(chat.id)
+                            SidebarRow(title: chat.name ?? "Untitled", isShown: chat.id == shown).tag(chat.id)
                         }
                     } header: {
                         header(section.day)
@@ -89,6 +99,67 @@ private struct SidebarRow: View {
     }
 }
 
+/// One of the server's bots. Its look waits for frames of its own (BL-51): the picture is Android's `Bot avatar`, the
+/// row the sidebar's own.
+private struct BotRow: View {
+    let bot: Bot
+    let isShown: Bool
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        Button {
+            Task { await model.switchBot(to: bot.name) }
+        } label: {
+            HStack(spacing: 8) {
+                Text(bot.name.prefix(1).uppercased())
+                    .kargaType(.caption)
+                    .foregroundStyle(Color.Text.primary)
+                    .frame(width: 20, height: 20)
+                    .background(Color.Surface.control, in: .circle)
+                    .overlay { Circle().strokeBorder(Color.Border.default) }
+                Text(bot.name)
+                    .kargaType(isShown ? .controlEmphasized : .control)
+                    .foregroundStyle(Color.Text.primary)
+                    .lineLimit(1)
+                Spacer(minLength: 0)
+                if !bot.isRunning {
+                    Text("Not running").kargaType(.caption).foregroundStyle(Color.Text.secondary)
+                } else if isShown {
+                    Image(systemName: "checkmark").font(.system(size: 11, weight: .medium)).foregroundStyle(Color.Icon.primary)
+                }
+            }
+            .frame(height: 22)
+            .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .disabled(!bot.isRunning)
+        .opacity(bot.isRunning ? 1 : 0.4)
+        .selectionDisabled()
+        .accessibilityLabel(bot.name)
+        .accessibilityValue(bot.isRunning ? (isShown ? "On screen" : "") : "Not running")
+        .accessibilityIdentifier("karga.bot.\(bot.name)")
+    }
+}
+
+/// A list that could not be read never looks like an empty one (BL-25).
+private struct StaleListLine: View {
+    let isEmpty: Bool
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        HStack {
+            Text(isEmpty ? "Couldn’t read your chats." : "These chats may be out of date.")
+                .kargaType(.callout)
+                .foregroundStyle(Color.Text.secondary)
+            Spacer(minLength: 4)
+            Button("Retry") { Task { await model.refreshChats() } }
+                .controlSize(.small)
+        }
+        .padding(.init(top: 0, leading: 16, bottom: 8, trailing: 14))
+        .accessibilityIdentifier("karga.chats.stale")
+    }
+}
+
 private struct SearchField: View {
     @Binding var query: String
 
@@ -122,7 +193,7 @@ private struct ServerFoot: View {
 
     private var state: (words: String, colour: Color) {
         switch model.link {
-        case .connected: ("Hermes · Connected", .Accent.success)
+        case .connected: ("\(model.speaker) · Connected", .Accent.success)
         case .connecting: ("Connecting…", .Accent.warning)
         case .offline: ("Not connected", .Icon.secondary)
         }

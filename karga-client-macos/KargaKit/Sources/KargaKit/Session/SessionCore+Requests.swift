@@ -11,7 +11,7 @@ extension SessionCore {
               let sessionId = state.sessionId else { return }
         let params = ApprovalRespondParams(sessionId: sessionId, requestId: requestID, choice: choice)
         do {
-            let result = try await owner.call(GatewayMethods.approvalRespond, params: JSONValue.encoding(params), timeout: config.rpcTimeout)
+            let result = try await call(GatewayMethods.approvalRespond, params: JSONValue.encoding(params), timeout: config.rpcTimeout)
             let resolved = result["resolved"]?.intValue ?? 1
             Self.requestLog.notice("approval answer · \(String(describing: choice), privacy: .public) · resolved \(resolved, privacy: .public)")
             state.openRequests.removeAll { $0.id == id }

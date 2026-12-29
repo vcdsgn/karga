@@ -77,6 +77,8 @@ public actor ConnectionOwner {
 
     private var generation = 0
     private var runTask: Task<Void, Never>?
+    /// Whether the gateway of this connection speaks Hermes 1.0's wire (`gateway.ready`'s own word).
+    public private(set) var isSessionAuthority = false
     private var transport: (any GatewayTransport)?
     private var heartbeatTask: Task<Void, Never>?
     private var readyTask: Task<Void, Never>?
@@ -369,7 +371,9 @@ extension ConnectionOwner {
     private func ready(_ event: RpcEvent) {
         readyTask?.cancel()
         readyTask = nil
-        let epoch = (try? event.params.payload(as: GatewayReadyPayload.self))?.replayEpoch
+        let payload = try? event.params.payload(as: GatewayReadyPayload.self)
+        let epoch = payload?.replayEpoch
+        isSessionAuthority = payload?.sessionAuthority ?? false
         Task { await self.finishConnect(replayEpoch: epoch) }
     }
 

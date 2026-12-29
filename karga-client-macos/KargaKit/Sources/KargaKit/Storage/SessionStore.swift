@@ -44,6 +44,12 @@ public enum CacheLocation {
         return base.appendingPathComponent(appName, isDirectory: true).appendingPathComponent(identity(server), isDirectory: true).appendingPathComponent(profile, isDirectory: true)
     }
 
+    /// The folder of a bot's chats beside the default bot's: never another bot's, whatever the names hold.
+    public static func folder(bot: String?) -> String {
+        guard let bot else { return "default" }
+        return "bot-" + Data(bot.utf8).map { String(format: "%02x", $0) }.joined()
+    }
+
     /// `host-port`, made safe for a folder name.
     public static func identity(_ server: ServerAddress) -> String {
         let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: ".-"))

@@ -33,6 +33,8 @@ public struct SessionState: Sendable, Hashable {
     public var latestSeq: Int64?
     public var lastError: String?
     public var cachedAt: Date?
+    /// Counts what the server said about its list of chats: a new number, and the list is worth reading again.
+    public var listRevision = 0
 
     public init() {}
 
@@ -50,7 +52,8 @@ public struct SessionState: Sendable, Hashable {
 /// owner. One chat at a time; the Mac's one window.
 public actor SessionCore {
     public struct Config: Sendable, Hashable {
-        public var profile = "default"
+        /// The bot every call names; `nil` is the server's default bot, which is named by naming none.
+        public var bot: String?
         public var listLimit: Int64 = 50
         public var rpcTimeout: TimeInterval = 30
         /// How far apart a send's local time and Hermes' row time may be and still be the same send.
@@ -106,6 +109,8 @@ public actor SessionCore {
     /// Counts the chats put on screen: an answer that arrives for one the window has left writes nothing.
     var shownChat = 0
     var creatingChat = false
+    /// The chats this window showed before, by either id.
+    var leftChats: Set<String> = []
     var draft = ""
     var readingHistory = false
     private var opened = false

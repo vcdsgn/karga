@@ -25,6 +25,12 @@ public final class AppModel {
     public nonisolated let stateChanges: AsyncStream<SessionState>
     private let stateContinuation: AsyncStream<SessionState>.Continuation
     public private(set) var chats: [SessionListRow] = []
+    /// The last read of the list failed, or read a part: `chats` may be out of date.
+    public private(set) var chatsAreStale = false
+    /// The server's bots; `nil` until it has named them.
+    public private(set) var roster: BotRoster?
+    /// The bot on screen, as this Mac remembers it (D5); `nil` is the server's default bot.
+    public private(set) var bot: String?
     public private(set) var pairing: PairingState = .unknown
     public private(set) var fingerprint: String?
     public var draft = "" {
@@ -48,6 +54,11 @@ public final class AppModel {
     private let seedSnapshot: SessionSnapshot?
     private let fetcher: any ChallengeFetcher
     private var core: SessionCore?
+    private var key: SoftwareDeviceKey?
+    /// What was being typed in each bot, by its folder.
+    private var drafts: [String: String] = [:]
+    private var listing: Task<Void, Never>?
+    private var isSwitching = false
     private var starting = false
     private var owner: ConnectionOwner?
     private var watchers: SystemWatchers?
@@ -144,6 +155,7 @@ public final class AppModel {
             return
         }
         pairing = .paired(server)
+        bot = defaults.string(forKey: botKey(server))
         await connect(to: server, key: key)
     }
 
@@ -197,6 +209,7 @@ public final class AppModel {
     public func unpair() async {
         await tearDown()
         if let server = rememberedServer() {
+            remember(bot: nil, on: server)
             let identity = identityFactory(server)
             try? await Self.offMain { try identity.deleteSeed() }
             forget(server)
@@ -204,6 +217,11 @@ public final class AppModel {
         fingerprint = nil
         state = SessionState()
         chats = []
+        chatsAreStale = false
+        roster = nil
+        bot = nil
+        key = nil
+        drafts = [:]
         pairing = .unpaired
     }
 
@@ -238,12 +256,86 @@ public final class AppModel {
         await core?.select(chat.id)
     }
 
+    /// Reads the whole list. What was read before stays where a read fails (BL-25).
     public func refreshChats() async {
+        await readChats(pages: SessionCore.allPages)
+    }
+
+    private func readChats(pages: Int) async {
         guard let core else { return }
-        let listed = await core.listChats()
-        if !listed.isEmpty {
-            chats = listed
+        let read = await core.listChats(pages: pages)
+        guard core === self.core else { return }
+        if read.isWhole {
+            chats = read.chats
+        } else {
+            let ids = Set(read.chats.map(\.id))
+            chats = read.chats + chats.filter { !ids.contains($0.id) }
         }
+        chatsAreStale = read.hasFailed
+        let (count, isWhole, hasFailed) = (chats.count, read.isWhole, read.hasFailed)
+        Self.log.notice("chats \(count, privacy: .public) · whole \(isWhole, privacy: .public) · failed \(hasFailed, privacy: .public)")
+    }
+
+    /// The server said its list changed, perhaps many times in a row: one short read, a moment later.
+    private func chatsChanged() {
+        guard listing == nil else { return }
+        listing = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(1))
+            guard let self, !Task.isCancelled else { return }
+            self.listing = nil
+            await self.readChats(pages: 1)
+        }
+    }
+
+    // MARK: bots
+
+    /// The bot on screen by name, once the server has named its bots.
+    public var botName: String? {
+        bot ?? roster?.defaultName
+    }
+
+    /// Who answers, as the window says it: the bot where the server has several, else Hermes (Android's rule).
+    public var speaker: String {
+        guard let roster, roster.bots.count > 1, let botName else { return "Hermes" }
+        return botName
+    }
+
+    /// Opens another bot where this Mac left it. A reply that runs goes on at the server.
+    public func switchBot(to name: String) async {
+        guard let roster, let target = roster.bot(name), target.isRunning, name != botName, !isSwitching else { return }
+        await show(bot: name == roster.defaultName ? nil : name)
+    }
+
+    private func show(bot next: String?) async {
+        guard case .paired(let server) = pairing, let key else { return }
+        isSwitching = true
+        defer { isSwitching = false }
+        let typed = draft
+        await tearDown()
+        drafts[CacheLocation.folder(bot: bot)] = typed
+        bot = next
+        remember(bot: next, on: server)
+        chats = []
+        chatsAreStale = false
+        state = SessionState()
+        await connect(to: server, key: key)
+        draft = drafts[CacheLocation.folder(bot: next)] ?? ""
+    }
+
+    /// Asks the server for its bots. A bot that is gone from it leaves the screen to the default bot (A2).
+    public func refreshBots() async {
+        guard case .paired(let server) = pairing, let read = await BotRoster.fetch(from: server) else { return }
+        guard case .paired(server) = pairing else { return }
+        roster = read
+        if let bot, read.bot(bot) == nil, !isSwitching {
+            await show(bot: nil)
+        }
+    }
+
+    private func botKey(_ server: ServerAddress) -> String { "karga.bot.\(server.key)" }
+
+    private func remember(bot: String?, on server: ServerAddress) {
+        if let bot { defaults.set(bot, forKey: botKey(server)) } else { defaults.removeObject(forKey: botKey(server)) }
     }
 
     public func resend(_ entryID: String) async {
@@ -269,13 +361,19 @@ public final class AppModel {
         let owner = ConnectionOwner(key: key, fetcher: fetcher, factory: { server in
             WebSocketTransport(server: server, key: key, fetcher: fetcher)
         })
-        let root = cacheRoot ?? (try? CacheLocation.defaultRoot(appName: appName, server: server, profile: profile))
+        self.key = key
+        let folder = CacheLocation.folder(bot: bot)
+        // the default bot's folder is the one every earlier build wrote
+        let root = cacheRoot.map { bot == nil ? $0 : $0.appendingPathComponent(folder, isDirectory: true) }
+            ?? (try? CacheLocation.defaultRoot(appName: appName, server: server, profile: bot == nil ? profile : folder))
         let store: any SessionStore = root.map { FileSessionStore(root: $0) } ?? InMemorySessionStore()
         if let seedSnapshot, (try? await store.loadSnapshot()) == nil {
             // the given chat stands in for what the device would have cached; a chat it cached itself is kept
             try? await store.save(snapshot: seedSnapshot)
         }
-        let core = SessionCore(server: server, owner: owner, store: store)
+        var config = SessionCore.Config()
+        config.bot = bot
+        let core = SessionCore(server: server, owner: owner, store: store, config: config)
         self.owner = owner
         self.core = core
         openedAt = Date()
@@ -290,6 +388,8 @@ public final class AppModel {
     private func tearDown() async {
         observation?.cancel()
         observation = nil
+        listing?.cancel()
+        listing = nil
         watchers?.stop()
         watchers = nil
         if let core {
@@ -303,6 +403,8 @@ public final class AppModel {
         observation = Task { [weak self] in
             var wasLive = false
             var lastChat: String?
+            var lastRevision = 0
+            var wasStreaming = false
             var lastPhase: SessionState.Phase?
             var lastEpoch: String?
             for await state in core.states {
@@ -314,8 +416,14 @@ public final class AppModel {
                 self.stateContinuation.yield(state)
                 let isNewToList = state.chatId != lastChat && !self.chats.contains { $0.id == state.chatId }
                 if state.phase == .live, !wasLive || (state.chatId != nil && isNewToList) {
-                    await self.refreshChats()
+                    // beside the states, not between them: a long history takes a while to read
+                    Task { await self.refreshChats() }
+                    if !wasLive { Task { await self.refreshBots() } }
+                } else if state.phase == .live, state.listRevision != lastRevision || (wasStreaming && state.transcript.inflight == nil) {
+                    self.chatsChanged()
                 }
+                lastRevision = state.listRevision
+                wasStreaming = state.transcript.inflight != nil
                 lastChat = state.chatId
                 wasLive = state.phase == .live
             }

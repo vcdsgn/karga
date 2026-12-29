@@ -1,6 +1,6 @@
 import Foundation
 
-/// The sidebar's list: the chats by the day they began, newest first, narrowed by what is typed in Search (M17.02, M17.03).
+/// The sidebar's list: the chats by the day they were last used, newest first, narrowed by what is typed in Search (M17.02, M17.03).
 public struct ChatSection: Sendable, Hashable, Identifiable {
     public enum Day: Int, Sendable, Hashable, CaseIterable {
         case today, yesterday, previous7Days, previous30Days, older
@@ -23,14 +23,14 @@ public struct ChatSection: Sendable, Hashable, Identifiable {
     /// The server's order is kept inside a day. A chat without a time is among the older ones.
     public static func sections(of chats: [SessionListRow], matching query: String = "", now: Date = Date(), calendar: Calendar = .current) -> [ChatSection] {
         let wanted = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        let shown = wanted.isEmpty ? chats : chats.filter { ($0.title ?? "").localizedStandardContains(wanted) }
-        let byDay = Dictionary(grouping: shown) { day(of: $0.startedAt, now: now, calendar: calendar) }
+        let shown = wanted.isEmpty ? chats : chats.filter { ($0.name ?? "").localizedStandardContains(wanted) }
+        let byDay = Dictionary(grouping: shown) { day(of: $0.usedAt, now: now, calendar: calendar) }
         return Day.allCases.compactMap { day in byDay[day].map { ChatSection(day: day, chats: $0) } }
     }
 
-    private static func day(of startedAt: Double?, now: Date, calendar: Calendar) -> Day {
-        guard let startedAt else { return .older }
-        let from = calendar.startOfDay(for: Date(timeIntervalSince1970: startedAt))
+    private static func day(of time: Double?, now: Date, calendar: Calendar) -> Day {
+        guard let time else { return .older }
+        let from = calendar.startOfDay(for: Date(timeIntervalSince1970: time))
         let days = calendar.dateComponents([.day], from: from, to: calendar.startOfDay(for: now)).day ?? .max
         return switch days {
         case ...0: .today

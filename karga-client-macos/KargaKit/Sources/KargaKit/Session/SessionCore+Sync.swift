@@ -30,6 +30,8 @@ extension SessionCore {
             await apply(event.params)
             closeRequestsSettledElsewhere(after: event.params)
         case .serverRequest(let request):
+            // a chat this window has left still asks over the same socket: its card waits there, not in this chat
+            if let asked = request.params["session_id"]?.stringValue, asked != state.sessionId, asked != state.chatId, leftChats.contains(asked) { return }
             let entry = OpenRequestEntry(id: request.id, method: request.method, params: request.params)
             do {
                 if !state.openRequests.contains(where: { $0.id == entry.id }) {
@@ -136,12 +138,13 @@ extension SessionCore {
     func chooseSession() async -> Bool {
         var recent: (id: String, title: String?)?
         var answered = false
-        if let result = try? await owner.call(GatewayMethods.sessionMostRecent, timeout: config.rpcTimeout),
+        if await !owner.isSessionAuthority, let result = try? await call(GatewayMethods.sessionMostRecent, timeout: config.rpcTimeout),
            let most = result.decodingLenient(as: SessionMostRecentResult.self), most.isKargaChat, let id = most.sessionId {
             recent = (id, most.title)
-        } else if let result = try? await owner.call(GatewayMethods.sessionList, params: JSONValue.encoding(SessionListParams(limit: config.listLimit)), timeout: config.rpcTimeout),
-                  let list = result.decodingLenient(as: SessionListResult.self), Self.noting(&answered), let newest = list.kargaChats.first {
-            recent = (newest.id, newest.title)
+        } else {
+            let listing = await listChats(pages: 1)
+            answered = !listing.hasFailed
+            recent = listing.chats.first.map { ($0.id, $0.name) }
         }
         guard let recent else {
             state.continueTitle = nil
@@ -166,14 +169,9 @@ extension SessionCore {
         return true
     }
 
-    private static func noting(_ flag: inout Bool) -> Bool {
-        flag = true
-        return true
-    }
-
     func resume(_ sessionId: String) async throws -> SessionResumeResult {
         let params = SessionResumeParams(sessionId: sessionId, source: "karga")
-        let result = try await owner.call(GatewayMethods.sessionResume, params: JSONValue.encoding(params), timeout: config.rpcTimeout)
+        let result = try await call(GatewayMethods.sessionResume, params: JSONValue.encoding(params), timeout: config.rpcTimeout)
         guard let resumed = result.decodingLenient(as: SessionResumeResult.self) else {
             throw ConnectionOwner.OwnerError.rpc(RpcError(code: RpcError.malformedResult, message: "session.resume carried no session id"))
         }
@@ -201,7 +199,7 @@ extension SessionCore {
         guard let lastSeen else { return }
         let params = SessionEventsSinceParams(sessionId: sessionId, lastSeen: lastSeen, replayEpoch: epoch)
         do {
-            let result = try await owner.call(GatewayMethods.sessionEventsSince, params: JSONValue.encoding(params), timeout: config.rpcTimeout)
+            let result = try await call(GatewayMethods.sessionEventsSince, params: JSONValue.encoding(params), timeout: config.rpcTimeout)
             guard let replayed = result.decodingLenient(as: SessionEventsSinceResult.self) else {
                 throw ConnectionOwner.OwnerError.rpc(RpcError(code: RpcError.malformedResult, message: "session.events.since carried no epoch"))
             }
@@ -391,6 +389,9 @@ extension SessionCore {
                 openRequestFloors[id] = nil
                 metaChanged = metaChanged || state.openRequests.count != before
             }
+        case GatewayEvents.sessionsChanged:
+            state.listRevision += 1
+            metaChanged = true
         default:
             break
         }
@@ -409,13 +410,6 @@ extension SessionCore {
 // MARK: - for the window
 
 extension SessionCore {
-    /// The Karga chats on this identity, newest first (the listing cannot filter by source; M0).
-    public func listChats() async -> [SessionListRow] {
-        guard let result = try? await owner.call(GatewayMethods.sessionList, params: JSONValue.encoding(SessionListParams(limit: config.listLimit)), timeout: config.rpcTimeout),
-              let list = result.decodingLenient(as: SessionListResult.self) else { return [] }
-        return list.kargaChats
-    }
-
     /// Another chat in the window: the transcript resets, the session resumes, the gap replays.
     public func select(_ sessionId: String) async {
         guard sessionId != openChat else { return }
@@ -445,6 +439,7 @@ extension SessionCore {
 
     private func clearChat() {
         shownChat += 1
+        leftChats.formUnion([state.sessionId, state.chatId].compactMap(\.self))
         state.isNewChat = false
         state.sessionId = nil
         resumeHandle = nil
@@ -465,6 +460,6 @@ extension SessionCore {
     /// Stops the running turn (the composer's stop button).
     public func interrupt() async throws {
         guard let sessionId = state.sessionId else { throw ConnectionOwner.OwnerError.notConnected }
-        _ = try await owner.call(GatewayMethods.sessionInterrupt, params: JSONValue.encoding(SessionInterruptParams(sessionId: sessionId)), timeout: config.rpcTimeout)
+        _ = try await call(GatewayMethods.sessionInterrupt, params: JSONValue.encoding(SessionInterruptParams(sessionId: sessionId)), timeout: config.rpcTimeout)
     }
 }

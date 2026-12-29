@@ -14,7 +14,7 @@ Karga is intended to be open source and independently installable. Users keep co
 - **karga-core and the `karga` TUI (Rust):** setup, pairing, devices, the bridge to Hermes (its 1.0 wire and the one before), several bots (K80), notification modes, dictation. In daily use on V's machine.
 - **Android client:** Flows 00 to 44 are drawn; most are built. Built as screens but not connected to the running app: background work (Flow 15). The backlog lists them (§6).
 - **Speech:** through karga-core (K50), local or the user's own API (K51).
-- **Mac client:** chats, approves and answers one question; in the window its frames draw (K85); replies are plain text, and it has no bots and no notifications yet. An iOS client is not started.
+- **Mac client:** chats, approves and answers one question; in the window its frames draw (K85); replies are plain text, and it has no notifications yet. An iOS client is not started.
 - **Not ready for production.** The open work, in order and with its evidence, is the backlog in §6.
 
 ## 3. Decisions
@@ -541,7 +541,7 @@ Size M · Priority 1 · Needs BL-77 · M11, M12, M13, M42.02, M42.06 · *Read*
 #### BL-82 Find and manage chats
 Size M · Priority 2 · Needs BL-77 · M17, M45.05
 
-**Change.** Days and search by title are built. Left: the list follows the server's changes; the Pinned section; rename, pin, branch, export, delete. A list that could not be read keeps what it had and says so (BL-25's rules; today an empty answer and a failed one look alike).
+**Change.** The whole history, its days, search in what is loaded, and a list that follows the server's changes are built. Left: the server's own search (BL-26); the Pinned section; rename, pin, branch, export, delete.
 
 #### BL-83 Pairing, the connection and unpairing
 Size M · Priority 2 · Needs BL-77 · M01 to M04, M26, M27, M42.03 to M42.07
@@ -576,10 +576,12 @@ Fourth: bots, and the rest of Android:
 #### BL-51 Bots are drawn for the Mac
 Size M · Priority 2 · Closes #16, then #9 · Needs V
 
-**Change.** The file has no bots: frames for the sidebar with bots and chats, a bot's menu, the switch by keyboard, notices per bot, a bot that is not running, as #16 says. No build before the frames are approved (K02). Until BL-89 the Mac speaks to the default bot alone.
+**Change.** The file has no bots: frames for the sidebar with bots and chats, a bot's menu, the switch by keyboard, notices per bot, a bot that is not running, as #16 says. The switch between bots works ahead of them, as a plain section of the sidebar (name, initial, running or not); the frames decide its look (K02).
 
 #### BL-89 Bots on the Mac
 Size L · Priority 2 · Needs BL-51, BL-86
+
+Each bot has its own chats, drafts and cache, and every call names it. Left: the look (BL-51); marks for what waits in another bot; pin, hide and mute; the notice for a bot that is not running or has left.
 
 #### BL-90 Dictation
 Size L · Priority 2 · Needs BL-79 · M05, M07 to M09, M25, M32

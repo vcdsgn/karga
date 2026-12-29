@@ -292,15 +292,23 @@ public struct SessionListParams: Sendable, Hashable, Codable {
     public var limit: Int64?
     public var includeHidden: Bool?
     public var title: String?
+    /// From Hermes 1.0: `live`, the chats that are open, or `stored`, the store's rows behind `cursor`.
+    public var scope: String?
+    /// Adds when a chat was last active and its first prompt.
+    public var picker: Bool?
+    public var cursor: String?
 
-    public init(limit: Int64? = nil, includeHidden: Bool? = nil, title: String? = nil) {
+    public init(limit: Int64? = nil, includeHidden: Bool? = nil, title: String? = nil, scope: String? = nil, picker: Bool? = nil, cursor: String? = nil) {
         self.limit = limit
         self.includeHidden = includeHidden
         self.title = title
+        self.scope = scope
+        self.picker = picker
+        self.cursor = cursor
     }
 
     private enum CodingKeys: String, CodingKey {
-        case limit, title
+        case limit, title, scope, picker, cursor
         case includeHidden = "include_hidden"
     }
 }
@@ -317,9 +325,20 @@ public struct SessionListRow: Sendable, Hashable, Codable {
     public var source: String?
     public var lineageRootId: String?
     public var resolvedId: String?
+    /// Hermes 1.0, asked with `picker`.
+    public var lastActiveAt: Double?
 
-    /// True for a chat Karga owns (K29): what the open policy and the chat list keep.
-    public var isKargaChat: Bool { source == "karga" }
+    /// A chat of the bot's own platform (K29, K38), what the open policy and the list keep: `karga` as Hermes up to
+    /// 0.23.4 and karga-core's ledger say it, `local` as Hermes 1.0 stores it. Not another platform's conversation.
+    public var isKargaChat: Bool { source == "karga" || source == "local" }
+
+    /// The chat's name; one Hermes left untitled is named by its first prompt. `nil`: nothing to show.
+    public var name: String? {
+        [title, preview].lazy.compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }.first { !$0.isEmpty }
+    }
+
+    /// When the chat was last used, as far as the server says.
+    public var usedAt: Double? { lastActiveAt ?? startedAt }
 
     private enum CodingKeys: String, CodingKey {
         case id, title, preview, source
@@ -328,21 +347,61 @@ public struct SessionListRow: Sendable, Hashable, Codable {
         case liveMessageCount = "live_message_count"
         case lineageRootId = "_lineage_root_id"
         case resolvedId = "resolved_id"
+        case lastActiveAt = "last_active_at"
+        case sessionId = "session_id"
+    }
+
+    /// The chat's handle is `session_id`, the tip of its lineage, where the row has one; else `id`.
+    public init(from decoder: Decoder) throws {
+        let row = try decoder.container(keyedBy: CodingKeys.self)
+        let tip = try? row.decodeIfPresent(String.self, forKey: .sessionId)
+        id = if let tip, !tip.isEmpty { tip } else { try row.decode(String.self, forKey: .id) }
+        title = try? row.decodeIfPresent(String.self, forKey: .title)
+        preview = try? row.decodeIfPresent(String.self, forKey: .preview)
+        startedAt = try? row.decodeIfPresent(Double.self, forKey: .startedAt)
+        messageCount = try? row.decodeIfPresent(Int64.self, forKey: .messageCount)
+        liveMessageCount = try? row.decodeIfPresent(Int64.self, forKey: .liveMessageCount)
+        source = try? row.decodeIfPresent(String.self, forKey: .source)
+        lineageRootId = try? row.decodeIfPresent(String.self, forKey: .lineageRootId)
+        resolvedId = try? row.decodeIfPresent(String.self, forKey: .resolvedId)
+        lastActiveAt = try? row.decodeIfPresent(Double.self, forKey: .lastActiveAt)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var row = encoder.container(keyedBy: CodingKeys.self)
+        try row.encode(id, forKey: .id)
+        try row.encodeIfPresent(title, forKey: .title)
+        try row.encodeIfPresent(preview, forKey: .preview)
+        try row.encodeIfPresent(startedAt, forKey: .startedAt)
+        try row.encodeIfPresent(messageCount, forKey: .messageCount)
+        try row.encodeIfPresent(liveMessageCount, forKey: .liveMessageCount)
+        try row.encodeIfPresent(source, forKey: .source)
+        try row.encodeIfPresent(lineageRootId, forKey: .lineageRootId)
+        try row.encodeIfPresent(resolvedId, forKey: .resolvedId)
+        try row.encodeIfPresent(lastActiveAt, forKey: .lastActiveAt)
     }
 }
 
 public struct SessionListResult: Sendable, Hashable, Codable {
     public var sessions: [SessionListRow]
+    /// Where the store's next page starts; `nil` once the listing is exhausted.
+    public var nextCursor: String?
 
     public init(sessions: [SessionListRow] = []) {
         self.sessions = sessions
     }
 
-    private enum CodingKeys: String, CodingKey { case sessions }
+    private enum CodingKeys: String, CodingKey {
+        case sessions
+        case nextCursor = "next_cursor"
+    }
 
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
-        sessions = (try? container.decodeIfPresent([SessionListRow].self, forKey: .sessions)) ?? []
+        // a row that cannot be read is left out, never the whole list with it
+        let rows = (try? container.decodeIfPresent([JSONValue].self, forKey: .sessions)) ?? []
+        sessions = rows.compactMap { $0.decodingLenient(as: SessionListRow.self) }
+        nextCursor = (try? container.decodeIfPresent(String.self, forKey: .nextCursor)).flatMap { $0.isEmpty ? nil : $0 }
     }
 
     /// The Karga chats only, most recent first as the gateway lists them.
@@ -356,7 +415,7 @@ public struct SessionMostRecentResult: Sendable, Hashable, Codable {
     public var startedAt: Double?
     public var title: String?
 
-    public var isKargaChat: Bool { source == "karga" }
+    public var isKargaChat: Bool { source == "karga" || source == "local" }
 
     private enum CodingKeys: String, CodingKey {
         case source, title

@@ -71,7 +71,7 @@ extension SessionCore {
         let shown = shownChat
         do {
             let params = SessionCreateParams(idempotencyKey: entry.id)
-            let result = try await owner.call(GatewayMethods.sessionCreate, params: JSONValue.encoding(params), timeout: config.rpcTimeout)
+            let result = try await call(GatewayMethods.sessionCreate, params: JSONValue.encoding(params), timeout: config.rpcTimeout)
             guard let created = result.decodingLenient(as: SessionCreateResult.self) else {
                 throw ConnectionOwner.OwnerError.rpc(RpcError(code: RpcError.malformedResult, message: "session.create carried no session id"))
             }
@@ -124,7 +124,7 @@ extension SessionCore {
         let target = shown ? state.sessionId ?? entry.sessionId : entry.sessionId
         let params = PromptSubmitParams(sessionId: target, text: entry.text)
         do {
-            let result = try await owner.call(GatewayMethods.promptSubmit, params: JSONValue.encoding(params), timeout: config.rpcTimeout)
+            let result = try await call(GatewayMethods.promptSubmit, params: JSONValue.encoding(params), timeout: config.rpcTimeout)
             let ack = result.decodingLenient(as: PromptSubmitResult.self)
             if let rowId = ack?.userRowId, rowId > 0 {
                 outbox.mark(entry.id, .sent, userRowId: rowId)
