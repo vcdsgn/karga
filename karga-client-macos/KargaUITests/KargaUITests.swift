@@ -162,6 +162,75 @@ final class KargaUITests: XCTestCase {
         }
     }
 
+    private static let reply = """
+    The backup stopped at 03:14 because `/srv/backup` ran out of space. **restic** left 18 GB behind, see [the log](https://example.com/log).
+
+    ## What you can free
+    - 18 GB of partial uploads
+      - all from failed runs
+    - 8 GB of old snapshots
+
+    | Folder | Size | Note |
+    | --- | --- | --- |
+    | /srv/backup/tmp | 18 GB | Left by last week’s failed runs, safe to remove once no backup is running |
+    | /srv/backup/old | 8 GB | Older than the policy |
+
+    ```bash
+    restic snapshots --latest 3
+    df -h /srv/backup
+    ```
+    """
+
+    /// A stored chat with everything a reply can hold, and the cards that wait (M10, M11, M12, M13, M28, M34).
+    @MainActor
+    func testAChatWithEverythingAsDrawn() throws {
+        let rows: [JSONValue] = [
+            ["role": "user", "row_id": 1, "text": "Check why last night’s backup failed."],
+            ["role": "assistant", "row_id": 2, "text": "", "reasoning": "Look at the log first, then at the disk."],
+            ["role": "tool", "name": "read_file", "tool_call_id": "c1", "args": ["path": "/var/log/restic/nightly.log"], "content": "no space left"],
+            ["role": "tool", "name": "terminal", "tool_call_id": "c2", "args": ["command": "df -h /srv/backup"], "content": #"{"output":"100%","exit_code":1}"#],
+            ["role": "assistant", "row_id": 5, "text": .string(Self.reply)],
+            ["role": "user", "row_id": 6, "text": "[System note: Background process ended]\nexit 0"],
+            ["role": "user", "row_id": 7, "text": "Clean it up."],
+            ["role": "assistant", "row_id": 8, "text": "x", "display_kind": "failed_turn",
+             "display_metadata": ["error": "Rate limited\nDetails: 429 Too Many Requests\nThen /retry."]],
+        ]
+        var transcript = Transcript()
+        transcript.replaceConfirmed(with: try rows.map { try $0.decoding(as: TranscriptMessage.self) }, whole: true)
+        let approval = OpenRequestEntry(id: "srq-1", method: "approval", params: ["request_id": "r1", "command": "rm -rf /srv/backup/tmp/*", "choices": ["once", "session", "always", "deny"],
+                                                                                "description": "Frees about 18 GB of partial uploads."])
+        let clarify = OpenRequestEntry(id: "srq-2", method: "clarify", params: ["questions": [["qid": "a", "question": "Which backups should I keep?", "choices": ["The last 7 daily", "Only the newest"]],
+                                                                                              ["qid": "b", "question": "Anything else?"]]])
+        let sudo = OpenRequestEntry(id: "srq-3", method: "sudo", params: ["command": "apt upgrade"])
+        for (name, requests) in [("reply", []), ("approval", [approval]), ("questions", [clarify, sudo])] {
+            let snapshot = SessionSnapshot(sessionId: "fixture-session-0001", title: "Nightly backup check", transcript: transcript, openRequests: requests, resumeHandle: "fixture-session-0001")
+            let app = launch(["KARGA_DEV_IDENTITY": "memory", "KARGA_DEV_SEED": Self.fixtureSeed, "KARGA_DEV_SERVER": "127.0.0.1:9", "KARGA_DEV_LOOK": "Dark",
+                              "KARGA_DEV_SNAPSHOT": String(decoding: try SessionStoreJSON.encoder.encode(snapshot), as: UTF8.self)])
+            XCTAssertTrue(element(app, "karga.transcript").waitForExistence(timeout: 15))
+            switch name {
+            case "reply":
+                XCTAssertTrue(element(app, "karga.failed").waitForExistence(timeout: 5), "a failed turn says so")
+                XCTAssertFalse(app.hasWords("/retry"), "the step written for a terminal is left out")
+                keep(app, "failed-Dark")
+                element(app, "karga.transcript").scroll(byDeltaX: 0, deltaY: 600)
+                app.buttons.matching(identifier: "karga.tool").firstMatch.click()
+                XCTAssertTrue(app.hasWords("no space left"), "a tool row opens on what came back")
+            case "approval":
+                app.buttons["More options"].click()
+                app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Always allow'")).firstMatch.click()
+                element(app, "karga.approve.once").click()
+                XCTAssertTrue(app.hasWords("permanent allowlist"), "Always allow asks first")
+            default:
+                XCTAssertTrue(app.secureTextFields["karga.value.field"].exists, "a password has a field of its own")
+                app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Only the newest'")).firstMatch.click()
+                app.buttons["Next"].click()
+                XCTAssertTrue(app.hasWords("Anything else?"), "the second question follows the first")
+            }
+            keep(app, "\(name)-Dark")
+            app.terminate()
+        }
+    }
+
     @MainActor
     private func keep(_ app: XCUIApplication, _ name: String) {
         let picture = XCTAttachment(screenshot: app.windows.firstMatch.screenshot())

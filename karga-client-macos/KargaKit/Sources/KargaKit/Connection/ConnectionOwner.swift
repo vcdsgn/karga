@@ -238,6 +238,13 @@ public actor ConnectionOwner {
         guard await transport.send(text: text) else { throw OwnerError.notConnected }
     }
 
+    /// Refuses a server request this build cannot serve (JSON-RPC "method not found", as Android).
+    public func refuse(srqID: String, message: String) async throws {
+        guard let transport, socketUp else { throw OwnerError.notConnected }
+        let text = GatewayWire.responseError(id: .string(srqID), code: -32601, message: message)
+        guard await transport.send(text: text) else { throw OwnerError.notConnected }
+    }
+
     // MARK: the loop
 
     private static func describe(_ seconds: TimeInterval) -> String {

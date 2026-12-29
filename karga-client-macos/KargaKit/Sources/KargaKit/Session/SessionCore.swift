@@ -25,6 +25,8 @@ public struct SessionState: Sendable, Hashable {
     public var transcript = Transcript()
     public var info: SessionInfoPayload?
     public var openRequests: [OpenRequestEntry] = []
+    /// Why a card went without this device answering it.
+    public var settledNote: String?
     /// The outbox as it stands: parked sends and the ones still to be decided.
     public var outbox: [OutboxEntry] = []
     /// Spec §4.1 step 3: a more recent Karga chat exists that this device did not switch to.
@@ -109,6 +111,8 @@ public actor SessionCore {
     /// Counts the chats put on screen: an answer that arrives for one the window has left writes nothing.
     var shownChat = 0
     var creatingChat = false
+    /// The requests an answer of this device is on its way to.
+    var answering: Set<String> = []
     /// The chats this window showed before, by either id.
     var leftChats: Set<String> = []
     var draft = ""

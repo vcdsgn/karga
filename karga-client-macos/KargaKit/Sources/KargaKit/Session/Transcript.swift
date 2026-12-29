@@ -22,6 +22,11 @@ public struct TranscriptRow: Sendable, Hashable, Codable, Identifiable {
     public var entryID: String?
     public var turnID: String?
     public var displayKind: String?
+    /// A tool's row: the call it stands for.
+    public var tool: ToolRun?
+    public var reasoning: String?
+    /// Why the turn this row closes failed, in Hermes' words.
+    public var failure: String?
 
     public init(id: String? = nil, rowId: Int64? = nil, role: String, text: String, timestamp: Double? = nil, state: RowState = .confirmed,
                 entryID: String? = nil, turnID: String? = nil, displayKind: String? = nil) {
@@ -36,8 +41,19 @@ public struct TranscriptRow: Sendable, Hashable, Codable, Identifiable {
         self.displayKind = displayKind
     }
 
-    public static func from(_ message: TranscriptMessage) -> TranscriptRow {
-        TranscriptRow(rowId: message.rowId, role: message.role, text: message.flattenedText, timestamp: message.timestamp, displayKind: message.displayKind)
+    /// `place`: the row's place in the transcript, the name of a row the server gave none (a tool's).
+    public static func from(_ message: TranscriptMessage, place: Int = 0) -> TranscriptRow {
+        let id = message.rowId == nil ? "at-\(place)" : nil
+        guard !message.isTool else {
+            let callID = message.toolCallId.flatMap { $0.isEmpty ? nil : $0 } ?? "at-\(place)"
+            var row = TranscriptRow(id: id, rowId: message.rowId, role: message.role, text: "", timestamp: message.timestamp)
+            row.tool = ToolRun(message: message, callID: callID)
+            return row
+        }
+        var row = TranscriptRow(id: id, rowId: message.rowId, role: message.role, text: message.flattenedText, timestamp: message.timestamp, displayKind: message.displayKind)
+        row.reasoning = message.reasoning
+        row.failure = message.displayMetadata?["error"]?.stringValue
+        return row
     }
 
     public var isUser: Bool {
@@ -146,6 +162,46 @@ public struct Transcript: Sendable, Hashable, Codable {
     /// Where the running turn's reply is, in the server's coordinates: recomputed from the rows whenever they are
     /// shown, so it is not persisted.
     public var stream = StreamPlacer()
+    /// Where the running reply is cut: a tool call, or a commentary that ended. Kept while the turn runs, not stored.
+    private var marks: [LiveMark] = []
+    /// Hermes' own line while it waits on its provider (`thinking.delta`, a fallback's `status.update`): never kept.
+    public private(set) var waitLine: String?
+    public private(set) var liveReasoning = ""
+
+    private struct LiveMark: Sendable, Hashable {
+        /// In UTF-16 units of the reply so far, as the stream counts.
+        var at: Int
+        var tool: ToolRun?
+    }
+
+    enum LivePiece {
+        case text(String)
+        case tool(ToolRun)
+    }
+
+    /// The running reply cut at its marks: its words and its calls in the order they came.
+    var livePieces: [LivePiece] {
+        let whole = Array((inflight?.assistantText ?? "").utf16)
+        var pieces: [LivePiece] = []
+        var from = 0
+        func words(to end: Int) {
+            let text = String(decoding: whole[from..<max(from, min(end, whole.count))], as: UTF16.self)
+            if !text.allSatisfy(\.isWhitespace) { pieces.append(.text(text)) }
+            from = max(from, min(end, whole.count))
+        }
+        for mark in marks {
+            words(to: mark.at)
+            if let tool = mark.tool { pieces.append(.tool(tool)) }
+        }
+        words(to: whole.count)
+        return pieces
+    }
+
+    private mutating func clearLive() {
+        marks = []
+        waitLine = nil
+        liveReasoning = ""
+    }
 
     private enum CodingKeys: String, CodingKey {
         case rows, inflight, streamingTurnID, completedTurnIDs, whole, notices
@@ -187,8 +243,9 @@ public struct Transcript: Sendable, Hashable, Codable {
     /// Replaces the confirmed rows with Hermes' transcript, by `row_id` (spec §4.4: never by text or
     /// timestamp alone), keeping the local pending rows and the turn in flight.
     public mutating func replaceConfirmed(with messages: [TranscriptMessage], whole: Bool) {
-        let kept = rows.filter(\.isLocal)
-        rows = messages.map(TranscriptRow.from) + kept
+        // this device's own unsent messages stay; every other row is the server's to say, those without a row id too
+        let kept = rows.filter { $0.isLocal && $0.entryID != nil }
+        rows = messages.enumerated().map { TranscriptRow.from($1, place: $0) } + kept
         self.whole = whole
     }
 
@@ -203,6 +260,7 @@ public struct Transcript: Sendable, Hashable, Codable {
     /// pieces that stream next continue from its end (a join, or rows read again while the turn runs).
     public mutating func adoptInflight(_ turn: InflightTurn) {
         inflight = turn
+        clearLive()
         stream.showRows(turn.assistantText)
     }
 
@@ -220,12 +278,51 @@ public struct Transcript: Sendable, Hashable, Codable {
             return applyInterim(payload)
         case GatewayEvents.messageComplete:
             return applyComplete(payload)
+        case GatewayEvents.toolStart, GatewayEvents.toolComplete:
+            return applyTool(event.type, payload)
+        case GatewayEvents.thinkingDelta:
+            return setWaitLine(payload["text"]?.stringValue)
+        case GatewayEvents.statusUpdate where payload["kind"]?.stringValue == "fallback":
+            return setWaitLine(payload["text"]?.stringValue ?? payload["message"]?.stringValue)
+        case GatewayEvents.reasoningDelta:
+            guard inflight != nil, let text = payload["text"]?.stringValue, !text.isEmpty else { return .unchanged }
+            liveReasoning += text
+            return .changed
         case GatewayEvents.error, GatewayEvents.notice:
             notices.append(payload["message"]?.stringValue ?? payload["text"]?.stringValue ?? event.type)
             return .changed
         default:
             return .unchanged
         }
+    }
+
+    private mutating func setWaitLine(_ text: String?) -> Outcome {
+        guard inflight != nil else { return .unchanged }
+        let line = text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let next = line.isEmpty ? nil : line
+        guard next != waitLine else { return .unchanged }
+        waitLine = next
+        return .changed
+    }
+
+    private mutating func applyTool(_ type: String, _ payload: JSONValue) -> Outcome {
+        guard inflight != nil else { return .unchanged }
+        let end = inflight?.assistantText.utf16.count ?? 0
+        waitLine = nil
+        if type == GatewayEvents.toolStart {
+            guard let start = payload.decodingLenient(as: ToolStartPayload.self), let id = start.toolId,
+                  !marks.contains(where: { $0.tool?.callID == id }) else { return .unchanged }
+            marks.append(LiveMark(at: end, tool: ToolRun(callID: id, name: start.name ?? "", preview: start.preview ?? start.context, args: start.args)))
+            return .changed
+        }
+        guard let complete = payload.decodingLenient(as: ToolCompletePayload.self), let id = complete.toolId else { return .unchanged }
+        // a call that began before this device joined is known by its end alone
+        let index = marks.firstIndex { $0.tool?.callID == id } ?? {
+            marks.append(LiveMark(at: end, tool: ToolRun(callID: id, name: complete.name ?? "")))
+            return marks.count - 1
+        }()
+        marks[index].tool?.complete(complete)
+        return .changed
     }
 
     private mutating func applyStart(_ payload: JSONValue) -> Outcome {
@@ -235,6 +332,7 @@ public struct Transcript: Sendable, Hashable, Codable {
         }
         inflight = InflightTurn(user: nil, assistant: "", streaming: true, status: "running")
         streamingTurnID = turnID
+        clearLive()
         stream.started()
         return .changed
     }
@@ -246,6 +344,7 @@ public struct Transcript: Sendable, Hashable, Codable {
         // where the rows end, a piece the screen holds is nothing, and one that leaves a hole waits for the rows
         guard stream.place(segment: delta.segment, offset: delta.offset, text: delta.text) == .append else { return .unchanged }
         turn.assistant = turn.assistantText + delta.text
+        waitLine = nil
         inflight = turn
         return .changed
     }
@@ -263,13 +362,13 @@ public struct Transcript: Sendable, Hashable, Codable {
         }
         // a commentary beside tool calls closes the reply's segment: the answer streams as the next one, from offset 0
         stream.seal()
+        marks.append(LiveMark(at: turn.assistantText.utf16.count, tool: nil))
         inflight = turn
         return .changed
     }
 
     private mutating func applyComplete(_ payload: JSONValue) -> Outcome {
         guard let complete = payload.decodingLenient(as: MessageCompletePayload.self) else { return .unchanged }
-        let text = complete.flattenedText.isEmpty ? (inflight?.assistantText ?? "") : complete.flattenedText
         let persisted = complete.persistedTurn
         let turnID = streamingTurnID
         let userRowID = persisted?.userRowId.flatMap { $0 > 0 ? $0 : nil }
@@ -278,7 +377,17 @@ public struct Transcript: Sendable, Hashable, Codable {
             // Hermes wrote the user's row, and this device never saw it (F-B): the transcript is owed
             outcome = .needsTranscript
         }
-        placeAssistantRow(text: text, rowId: persisted?.finalAssistantRowId.flatMap { $0 > 0 ? $0 : nil }, turnID: turnID)
+        let text = settleLiveRows(finalText: complete.flattenedText, turnID: turnID)
+        let failed = complete.status == .error
+        if !(failed && text.isEmpty) {
+            placeAssistantRow(text: text, rowId: persisted?.finalAssistantRowId.flatMap { $0 > 0 ? $0 : nil }, turnID: turnID)
+        }
+        if failed || complete.status == .interrupted {
+            var end = TranscriptRow(id: "end-\(turnID ?? UUID().uuidString)", role: "assistant", text: "", turnID: nil,
+                                    displayKind: failed ? MachineNotes.failedTurn : MachineNotes.interruptedTurn)
+            end.failure = [complete.error, complete.failureReason].lazy.compactMap(\.self).first { !$0.isEmpty }
+            rows.append(end)
+        }
         if let userRowID {
             confirmLocalUserRow(rowId: userRowID)
         }
@@ -287,11 +396,38 @@ public struct Transcript: Sendable, Hashable, Codable {
         }
         inflight = nil
         streamingTurnID = nil
+        clearLive()
         stream = StreamPlacer()
         if let warning = complete.warning, !warning.isEmpty {
             notices.append(warning)
         }
         return outcome
+    }
+
+    /// The turn is over: its commentary and calls become rows, and what is left is the reply's last part. The frame's own
+    /// text is that last part alone, or the whole of a reply that had none.
+    private mutating func settleLiveRows(finalText: String, turnID: String?) -> String {
+        let streamed = inflight?.assistantText ?? ""
+        guard !marks.isEmpty else { return finalText.isEmpty ? streamed : finalText }
+        var pieces = livePieces
+        var last = ""
+        if case .text(let text)? = pieces.last {
+            last = text
+            pieces.removeLast()
+        }
+        let place = rows.count
+        for (index, piece) in pieces.enumerated() {
+            switch piece {
+            case .text(let text):
+                rows.append(TranscriptRow(id: "live-\(place)-\(index)", role: "assistant", text: text))
+            case .tool(var tool):
+                if tool.state == .running { tool.state = .stopped }
+                var row = TranscriptRow(id: "tool-\(tool.callID)", role: "tool", text: "")
+                row.tool = tool
+                rows.append(row)
+            }
+        }
+        return finalText.isEmpty || finalText == streamed ? last : finalText
     }
 
     /// The final assistant row: by Hermes' row id when there is one, else the streamed row, else a new one.

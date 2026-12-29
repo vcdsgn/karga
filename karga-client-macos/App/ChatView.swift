@@ -4,12 +4,14 @@ import SwiftUI
 /// The chat: a status line in words (M42: never colour alone), the transcript, the composer.
 struct ChatView: View {
     @Environment(AppModel.self) private var model
+    /// What a scroll bar that is always there takes from the transcript: the composer keeps the column's middle.
+    @State private var gutter: CGFloat = 0
 
     var body: some View {
         VStack(spacing: 0) {
-            StatusBar()
-            TranscriptView()
-            ComposerView()
+            StatusBar().padding(.trailing, gutter)
+            TranscriptView(gutter: $gutter)
+            ComposerView().padding(.trailing, gutter)
         }
         .background(Color.Surface.canvas)
         .navigationTitle(model.state.isNewChat ? "New chat" : model.state.title ?? "Karga")
@@ -69,83 +71,31 @@ struct StatusBar: View {
             .padding(.bottom, 6)
             .accessibilityIdentifier("karga.continue")
         }
-        ForEach(model.state.openRequests, id: \.id) { entry in
-            RequestCard(entry: entry)
-                .padding(.horizontal, 12)
-                .padding(.bottom, 6)
-        }
     }
 }
 
-/// A question Hermes waits to have answered, on this device or another. M1's card is plain controls; the designed
-/// card is M2's. An approval goes out through `approval.respond`, a clarify as the response frame (K81, H2).
-struct RequestCard: View {
-    @Environment(AppModel.self) private var model
-    let entry: OpenRequestEntry
-    @State private var answer = ""
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            if let approval = entry.approval {
-                approvalCard(approval)
-            } else if let clarify = entry.clarify {
-                clarifyCard(clarify)
-            } else {
-                Text("Karga is waiting for an answer to a prompt.")
-            }
-        }
-        .font(.callout)
-    }
-
-    private func approvalCard(_ approval: ApprovalRequestParams) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text("Karga asks to run this command. Allow it once, or deny it.")
-            Text(approval.command ?? approval.description ?? "")
-                .font(.system(.callout, design: .monospaced))
-                .textSelection(.enabled)
-            HStack(spacing: 8) {
-                Button("Allow once") { Task { await model.answerApproval(entry, choice: .once) } }
-                    .accessibilityIdentifier("karga.approve.once")
-                Button("Deny") { Task { await model.answerApproval(entry, choice: .deny) } }
-                    .accessibilityIdentifier("karga.approve.deny")
-            }
-        }
-    }
-
-    private func clarifyCard(_ clarify: ClarifyRequestParams) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text(clarify.questions.first?.question ?? "Karga has a question.")
-            TextField("Answer", text: $answer)
-                .textFieldStyle(.roundedBorder)
-                .onSubmit { sendAnswer() }
-                .accessibilityIdentifier("karga.clarify.field")
-            Button("Answer", action: sendAnswer)
-                .disabled(answer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                .accessibilityIdentifier("karga.clarify.send")
-        }
-    }
-
-    private func sendAnswer() {
-        let text = answer.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty else { return }
-        answer = ""
-        Task { await model.answerClarify(entry, text: text) }
-    }
-}
-
-/// The transcript: text rows only (M1.7), each with its state in words where the device is unsure of it.
+/// The transcript: what `ChatItem` says, then the cards that wait for an answer.
 /// The window keeps one place in it (`TranscriptFollow`): at the end it moves with the transcript — the live rows
 /// replacing the cached ones, the next piece of a reply, a new row — and above the end it stays where the reader
 /// left it (F4).
 struct TranscriptView: View {
     @Environment(AppModel.self) private var model
+    @Binding var gutter: CGFloat
     @State private var follow = TranscriptFollow()
+    @State private var viewportWidth: CGFloat = 0
     @State private var viewportHeight: CGFloat = 0
     /// The content's frame the last time the window looked, and the one a scroll was asked against.
     @State private var contentFrame: CGRect?
     @State private var askedFrame: CGRect?
 
     private static let space = "karga.transcript"
+    private static let end = "karga.end"
+    /// Rows are laid out for real, so a long chat opens on its newest ones; the rest is a click away.
+    private static let page = 80
+    @State private var limit = TranscriptView.page
+
+    private var hidden: Int { max(0, model.items.count - limit) }
+
     /// How far short of the end still counts as the end: a row's padding and rounding.
     private static let slack: CGFloat = 24
 
@@ -158,15 +108,26 @@ struct TranscriptView: View {
                         NewChatHome()
                             .frame(maxWidth: .infinity, minHeight: max(0, viewportHeight - 40))
                     }
-                    // An interrupted turn that wrote nothing leaves an empty assistant row until Hermes' wording arrives.
-                    ForEach(model.state.transcript.shownRows) { row in
-                        RowView(row: row)
-                            .id(row.id)
+                    if hidden > 0 {
+                        CardButton("Show earlier messages", kind: .link) {
+                            let first = model.items.dropFirst(hidden).first?.id
+                            limit += Self.page
+                            // what was on top stays where the reader looks
+                            Task { @MainActor in proxy.scrollTo(first, anchor: .top) }
+                        }
+                        .frame(maxWidth: .infinity)
+                        .accessibilityIdentifier("karga.earlier")
                     }
-                    if let inflight = model.state.transcript.inflight {
-                        RowView(row: TranscriptRow(role: "assistant", text: inflight.assistantText, state: .pending))
-                            .id(Transcript.inflightRowID)
+                    ForEach(model.items.dropFirst(hidden)) { item in
+                        ChatItemView(item: item).id(item.id)
                     }
+                    ForEach(model.state.openRequests, id: \.id) { entry in
+                        PromptCard(entry: entry).id(entry.id)
+                    }
+                    if let note = model.state.settledNote {
+                        Text(note).kargaType(.caption).foregroundStyle(Color.Text.secondary).accessibilityIdentifier("karga.settled")
+                    }
+                    Color.clear.frame(height: 1).id(Self.end)
                 }
                 .frame(maxWidth: KargaLayout.column, alignment: .leading)
                 .padding(.vertical, 20)
@@ -187,7 +148,11 @@ struct TranscriptView: View {
             .coordinateSpace(name: Self.space)
             .background {
                 GeometryReader { geometry in
-                    Color.clear.onChange(of: geometry.size.height, initial: true) { _, height in
+                    Color.clear.onChange(of: geometry.size.width, initial: true) { _, width in
+                        viewportWidth = width
+                        if let frame = contentFrame { gutter = max(0, width - frame.width) }
+                    }
+                    .onChange(of: geometry.size.height, initial: true) { _, height in
                         viewportHeight = height
                         // A shorter window — a draft grown to more lines, a resized window — takes the end out of
                         // view without touching the content: look again.
@@ -196,6 +161,10 @@ struct TranscriptView: View {
                 }
             }
             .accessibilityIdentifier("karga.transcript")
+            .onChange(of: model.state.chatId) {
+                limit = Self.page
+                follow = TranscriptFollow()
+            }
         }
     }
 
@@ -205,10 +174,11 @@ struct TranscriptView: View {
     private func place(in proxy: ScrollViewProxy, frame: CGRect, viewport: CGFloat) {
         let moved = contentFrame.map { $0.origin.y != frame.origin.y } ?? false
         contentFrame = frame
+        if viewportWidth > 0 { gutter = max(0, viewportWidth - frame.width) }
         follow.changed(moved: moved, atEnd: frame.maxY <= viewport + Self.slack)
         guard follow.follows, !model.readingHistory else { return }
-        guard frame.maxY > viewport + Self.slack, let end = model.state.transcript.endRowID else { return }
-        withAnimation(.none) { proxy.scrollTo(end, anchor: .bottom) }
+        guard frame.maxY > viewport + Self.slack, !model.items.isEmpty || !model.state.openRequests.isEmpty else { return }
+        withAnimation(.none) { proxy.scrollTo(Self.end, anchor: .bottom) }
         guard askedFrame == nil else { return }
         askedFrame = frame
         // A scroll asked for before the rows were in their place lands nowhere: look once more a moment on.
@@ -221,70 +191,8 @@ struct TranscriptView: View {
     private func lookAgain(in proxy: ScrollViewProxy) {
         defer { askedFrame = nil }
         guard follow.follows, !model.readingHistory, let frame = contentFrame, frame == askedFrame else { return }
-        guard frame.maxY > viewportHeight + Self.slack, let end = model.state.transcript.endRowID else { return }
-        withAnimation(.none) { proxy.scrollTo(end, anchor: .bottom) }
-    }
-}
-
-struct RowView: View {
-    let row: TranscriptRow
-    @Environment(AppModel.self) private var model
-
-    var body: some View {
-        VStack(alignment: row.isUser ? .trailing : .leading, spacing: 5) {
-            Text(row.text)
-                .kargaType(.body)
-                .foregroundStyle(Color.Text.primary)
-                .textSelection(.enabled)
-                // whole, however narrow the bubble: offered less height, a text ends in "…"
-                .fixedSize(horizontal: false, vertical: true)
-                .padding(.vertical, row.isUser ? 9 : 0)
-                .padding(.horizontal, row.isUser ? 14 : 0)
-                .background(row.isUser ? Color.Surface.bubble : .clear, in: .rect(cornerRadius: 17))
-                .frame(maxWidth: row.isUser ? KargaLayout.bubble : .infinity, alignment: row.isUser ? .trailing : .leading)
-            if row.isLocal || row.state != .confirmed {
-                localState
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: row.isUser ? .trailing : .leading)
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel(row.isUser ? "You" : "Hermes")
-    }
-
-    @ViewBuilder
-    private var localState: some View {
-        switch row.state {
-        case .confirmed:
-            EmptyView()
-        case .pending:
-            Label(row.role == "assistant" ? "Writing…" : "Sending…", systemImage: "clock")
-                .kargaType(.caption)
-                .foregroundStyle(Color.Text.secondary)
-        case .checking:
-            Label("Checking delivery…", systemImage: "questionmark.circle")
-                .kargaType(.caption)
-                .foregroundStyle(Color.Text.secondary)
-        case .notSent:
-            HStack(spacing: 8) {
-                Label("Not sent", systemImage: "exclamationmark.triangle")
-                    .kargaType(.caption)
-                    .foregroundStyle(Color.Text.secondary)
-                if let entryID = row.entryID {
-                    Button("Send again") { Task { await model.resend(entryID) } }
-                    Button("Dismiss") { Task { await model.dismiss(entryID) } }
-                }
-            }
-        case .unknown:
-            HStack(spacing: 8) {
-                Label("Delivery unknown", systemImage: "questionmark.circle")
-                    .kargaType(.caption)
-                    .foregroundStyle(Color.Text.secondary)
-                if let entryID = row.entryID {
-                    Button("Check again") { Task { await model.checkAgain() } }
-                    Button("Send again") { Task { await model.resend(entryID) } }
-                }
-            }
-        }
+        guard frame.maxY > viewportHeight + Self.slack, !model.items.isEmpty || !model.state.openRequests.isEmpty else { return }
+        withAnimation(.none) { proxy.scrollTo(Self.end, anchor: .bottom) }
     }
 }
 

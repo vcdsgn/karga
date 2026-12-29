@@ -36,6 +36,7 @@ extension SessionCore {
             do {
                 if !state.openRequests.contains(where: { $0.id == entry.id }) {
                     state.openRequests.append(entry)
+                    state.settledNote = nil
                     openRequestFloors[entry.id] = Int64(handledFrameCount)
                     let openCount = state.openRequests.count
                     Self.log.notice("request \(request.method, privacy: .public) · open \(openCount, privacy: .public)")
@@ -340,6 +341,7 @@ extension SessionCore {
             let verdict = String(describing: outcome)
             Self.log.notice("apply \(event.type, privacy: .public) seq \(event.seq ?? 0, privacy: .public) · \(verdict, privacy: .public)")
         }
+        if event.type == GatewayEvents.messageComplete { state.settledNote = nil }
         if event.type == GatewayEvents.messageStart, outcome != .unchanged, !catchingUp {
             // F-B (M0): no event carries a user's text. A turn this device did not start owes the transcript:
             // ask for it as the turn starts (the row is usually written by then) ...
@@ -383,12 +385,7 @@ extension SessionCore {
                 metaChanged = true
             }
         case GatewayEvents.requestCancel:
-            if let id = event.payload?["id"]?.stringValue {
-                let before = state.openRequests.count
-                state.openRequests.removeAll { $0.id == id }
-                openRequestFloors[id] = nil
-                metaChanged = metaChanged || state.openRequests.count != before
-            }
+            _ = cancelled(event.payload)
         case GatewayEvents.sessionsChanged:
             state.listRevision += 1
             metaChanged = true
@@ -448,6 +445,7 @@ extension SessionCore {
         state.transcript = Transcript()
         state.info = nil
         state.openRequests = []
+        state.settledNote = nil
         openRequestFloors = [:]
         state.latestSeq = nil
         state.continueTitle = nil

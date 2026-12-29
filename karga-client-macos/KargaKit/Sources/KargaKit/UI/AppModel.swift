@@ -20,7 +20,13 @@ public final class AppModel {
         case failed(String)
     }
 
-    public private(set) var state = SessionState()
+    public private(set) var state = SessionState() {
+        didSet {
+            if state.transcript != oldValue.transcript { items = state.transcript.items }
+        }
+    }
+    /// The chat as the window draws it.
+    public private(set) var items: [ChatItem] = []
     /// Every state in order, for the app's notifications and for tests; `state` is the latest.
     public nonisolated let stateChanges: AsyncStream<SessionState>
     private let stateContinuation: AsyncStream<SessionState>.Continuation
@@ -234,17 +240,34 @@ public final class AppModel {
         await core.send(trimmed)
     }
 
+    /// Asks again what a turn was asked: a new turn, the one before stays.
+    public func retry(_ prompt: String) async {
+        guard state.isLive, !isStreaming, let core else { return }
+        await core.send(prompt)
+    }
+
     public func stop() async {
         try? await core?.interrupt()
     }
 
-    /// Answers an approval on this device (K81: through `approval.respond`, so every device hears the cancel).
-    public func answerApproval(_ entry: OpenRequestEntry, choice: ApprovalChoice) async {
-        await core?.answerApproval(id: entry.id, choice: choice)
+    // `false`: the answer did not arrive, and the card still asks.
+
+    public func answerApproval(_ entry: OpenRequestEntry, choice: ApprovalChoice) async -> Bool {
+        await core?.answerApproval(id: entry.id, choice: choice) ?? false
     }
 
-    public func answerClarify(_ entry: OpenRequestEntry, text: String) async {
-        await core?.answerClarify(id: entry.id, text: text)
+    /// `nil` skips the questions.
+    public func answerClarify(_ entry: OpenRequestEntry, answers: [String: String]?) async -> Bool {
+        await core?.answerClarify(id: entry.id, answers: answers) ?? false
+    }
+
+    /// An empty value declines.
+    public func answerValue(_ entry: OpenRequestEntry, value: String) async -> Bool {
+        await core?.answerValue(id: entry.id, value: value) ?? false
+    }
+
+    public func declineUnsupported(_ entry: OpenRequestEntry) async -> Bool {
+        await core?.declineUnsupported(id: entry.id) ?? false
     }
 
     /// An empty chat; a draft that is being typed comes along.
