@@ -446,9 +446,9 @@ internal fun KargaChatScreen(
                                     state = when (approval.answered) {
                                         null -> KargaApprovalState.Pending
                                         TurnApprovalAnswer.Deny -> KargaApprovalState.Rejected
-                                        TurnApprovalAnswer.Once -> KargaApprovalState.Allowed(KargaApprovalScope.Once, "this server")
-                                        TurnApprovalAnswer.Session -> KargaApprovalState.Allowed(KargaApprovalScope.Session, "this server")
-                                        TurnApprovalAnswer.Always -> KargaApprovalState.Allowed(KargaApprovalScope.Always, "this server")
+                                        TurnApprovalAnswer.Once -> KargaApprovalState.Allowed(KargaApprovalScope.Once, serverName ?: "this server")
+                                        TurnApprovalAnswer.Session -> KargaApprovalState.Allowed(KargaApprovalScope.Session, serverName ?: "this server")
+                                        TurnApprovalAnswer.Always -> KargaApprovalState.Allowed(KargaApprovalScope.Always, serverName ?: "this server")
                                     },
                                     onCopy = { onCopyText(approval.command) },
                                     onRun = { onApproval(TurnApprovalAnswer.Once) },
@@ -678,6 +678,7 @@ internal fun KargaChatScreen(
             KargaScrim(onDismiss = { approvalSheet = false })
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
                 KargaApprovalOptionsSheet(
+                    host = serverName ?: "this server",
                     onAllowSession = {
                         approvalSheet = false
                         onApproval(TurnApprovalAnswer.Session)
@@ -743,7 +744,7 @@ internal fun KargaChatScreen(
                     label = if (isPassword) KargaSecretCopy.PASSWORD else KargaSecretCopy.VALUE,
                     value = typed,
                     revealed = secretRevealed,
-                    helper = if (isPassword) KargaSecretCopy.PASSWORD_HELPER else KargaSecretCopy.SECRET_HELPER,
+                    helper = (serverName ?: "this server").let { if (isPassword) KargaSecretCopy.passwordHelper(it) else KargaSecretCopy.secretHelper(it) },
                     primaryLabel = if (isPassword) KargaSecretCopy.SEND else KargaSecretCopy.SAVE,
                     onValueChange = { secretText[pendingSecret.requestId] = it },
                     onToggleReveal = { secretRevealed = !secretRevealed },

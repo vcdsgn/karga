@@ -530,7 +530,7 @@ internal fun KargaChatStage(
         compressedTurns = compressed?.removed,
         // the saved toast is for a secret Hermes keeps (F13.01); a password is only sent for this session
         onSecretAnswer = { value, isPassword ->
-            if (karga.chat.answerSecret(value) && value.isNotEmpty() && !isPassword) onToast(KargaSecretCopy.SAVED_TOAST)
+            if (karga.chat.answerSecret(value) && value.isNotEmpty() && !isPassword) onToast(KargaSecretCopy.savedToast(serverName ?: "this server"))
         },
         onStop = { karga.chat.stop() },
         messageSheetFor = messageSheetFor,

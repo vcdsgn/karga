@@ -50,7 +50,7 @@ internal object KargaApprovalCopy {
     const val ALLOW_SESSION = "Allow this session"
     const val ALLOW_SESSION_DETAIL = "Don't ask again for this command until the chat ends."
     const val ALWAYS = "Always allow…"
-    const val ALWAYS_DETAIL = "Adds a permanent pattern to the allowlist on studio."
+    fun alwaysDetail(host: String): String = "Adds a permanent pattern to the allowlist on $host."
     const val ALWAYS_TITLE = "Always allow this command?"
     const val ALWAYS_CONFIRM = "Always allow"
     const val CANCEL = "Cancel"
@@ -245,6 +245,7 @@ private fun MorePill(modifier: Modifier = Modifier, onClick: () -> Unit) {
  */
 @Composable
 fun KargaApprovalOptionsSheet(
+    host: String,
     onAllowSession: () -> Unit,
     onAlwaysAllow: () -> Unit,
     onClose: () -> Unit,
@@ -254,7 +255,7 @@ fun KargaApprovalOptionsSheet(
         title = null,
         rows = listOf(
             KargaSheetRow(R.drawable.karga_sheet_row_session, KargaApprovalCopy.ALLOW_SESSION, detail = KargaApprovalCopy.ALLOW_SESSION_DETAIL, onClick = onAllowSession),
-            KargaSheetRow(R.drawable.karga_sheet_row_always, KargaApprovalCopy.ALWAYS, detail = KargaApprovalCopy.ALWAYS_DETAIL, onClick = onAlwaysAllow),
+            KargaSheetRow(R.drawable.karga_sheet_row_always, KargaApprovalCopy.ALWAYS, detail = KargaApprovalCopy.alwaysDetail(host), onClick = onAlwaysAllow),
         ),
         onClose = onClose,
         modifier = modifier,

@@ -224,7 +224,7 @@ class ChatsFramesTest {
         var confirmed = 0
         var cancelled = 0
         compose.setContent {
-            KargaDeleteChatDialog(title = CHAT_OPEN, onConfirm = { confirmed++ }, onCancel = { cancelled++ })
+            KargaDeleteChatDialog(title = CHAT_OPEN, server = "studio", onConfirm = { confirmed++ }, onCancel = { cancelled++ })
         }
         compose.onNodeWithText("Cancel").performClick()
         assertEquals(0 to 1, confirmed to cancelled)

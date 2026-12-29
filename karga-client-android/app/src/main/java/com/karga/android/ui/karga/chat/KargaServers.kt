@@ -41,7 +41,6 @@ internal object KargaServerCopy {
     const val UNPAIR_THIS = "Unpair this phone"
     /** Switching lives here since the drawer card opens Settings (V, 2026-11-25). */
     fun switchTo(server: String): String = "Switch to $server"
-    const val UNPAIR_TITLE = "Unpair from studio?"
     /** F27.03, with the frame's fixture "studio" replaced by the server's name. */
     fun unpairBody(server: String): String = "This phone's key is revoked on $server. Chats stay on the server. Notifications from this server stop."
     const val CANCEL = "Cancel"

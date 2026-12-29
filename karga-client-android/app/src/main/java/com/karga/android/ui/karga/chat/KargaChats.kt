@@ -95,7 +95,7 @@ internal object KargaChatsCopy {
     const val DELETE = "Delete"
     const val CANCEL = "Cancel"
     const val DELETE_TITLE = "Delete this chat?"
-    fun deleteBody(title: String): String = "“$title” and its history are removed from studio. This can't be undone."
+    fun deleteBody(title: String, server: String): String = "“$title” and its history are removed from $server. This can't be undone."
     /** BL-25: what the drawer says of a delete, by how it ended. */
     const val DELETE_DELETED = "Chat deleted"
     const val DELETE_BUSY = "A reply is still running in this chat. Stop it, then delete it."
@@ -358,10 +358,10 @@ fun KargaChatActionsSheet(
 
 /** Delete this chat? (Figma F17.05): the title and the history line, with Cancel and a danger Delete. */
 @Composable
-fun KargaDeleteChatDialog(title: String, onConfirm: () -> Unit, onCancel: () -> Unit, modifier: Modifier = Modifier) {
+fun KargaDeleteChatDialog(title: String, server: String, onConfirm: () -> Unit, onCancel: () -> Unit, modifier: Modifier = Modifier) {
     KargaDialog(
         title = KargaChatsCopy.DELETE_TITLE,
-        body = KargaChatsCopy.deleteBody(title),
+        body = KargaChatsCopy.deleteBody(title, server),
         confirmLabel = KargaChatsCopy.DELETE,
         onConfirm = onConfirm,
         cancelLabel = KargaChatsCopy.CANCEL,

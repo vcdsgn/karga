@@ -122,6 +122,7 @@ internal fun ApprovalFlowScene(
                 KargaScrim(onDismiss = onDismiss)
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
                     KargaApprovalOptionsSheet(
+                        host = "studio",
                         onAllowSession = onAllowSession,
                         onAlwaysAllow = onAlwaysAllow,
                         onClose = onDismiss,

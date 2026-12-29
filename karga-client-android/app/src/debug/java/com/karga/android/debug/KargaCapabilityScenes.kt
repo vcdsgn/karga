@@ -140,7 +140,7 @@ internal fun SettingsFlowScene(frame: SettingsFrame, dictationOff: Boolean = fal
                     KargaSettingsRow(icon = R.drawable.karga_chat_mic, label = "Dictation off", detail = "Set up with karga setup dictation", end = KargaSettingEnd.None, onClick = {})
                 } else {
                     KargaSettingsRow(icon = R.drawable.karga_chat_mic, label = KargaSettingsCopy.DICTATION, end = KargaSettingEnd.Value("Ready"), onClick = {})
-                    KargaSettingsRow(icon = R.drawable.karga_chat_wand, label = KargaSettingsCopy.CLEAN_UP, detail = KargaSettingsCopy.CLEAN_UP_DETAIL, end = KargaSettingEnd.Unknown, onClick = {})
+                    KargaSettingsRow(icon = R.drawable.karga_chat_wand, label = KargaSettingsCopy.CLEAN_UP, detail = KargaSettingsCopy.cleanUpDetail("studio"), end = KargaSettingEnd.Unknown, onClick = {})
                 }
             }
             KargaSettingsGroup(label = null) {

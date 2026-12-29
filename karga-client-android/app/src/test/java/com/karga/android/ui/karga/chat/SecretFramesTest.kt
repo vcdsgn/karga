@@ -102,7 +102,7 @@ class SecretFramesTest {
                 label = KargaSecretCopy.VALUE,
                 value = value.value,
                 revealed = false,
-                helper = KargaSecretCopy.SECRET_HELPER,
+                helper = KargaSecretCopy.secretHelper("studio"),
                 primaryLabel = KargaSecretCopy.SAVE,
                 onValueChange = { value.value = it },
                 onToggleReveal = { toggled++ },

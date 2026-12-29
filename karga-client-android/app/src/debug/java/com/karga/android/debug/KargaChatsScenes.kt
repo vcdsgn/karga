@@ -74,7 +74,7 @@ internal fun ChatsFlowScene(frame: ChatsFrame) {
             KargaChatSearchPreview(query = SEARCH_QUERY, results = SEARCH_RESULTS, onOpen = {}, onActions = {})
             KargaScrim(onDismiss = null)
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                KargaDeleteChatDialog(title = CHAT_OPEN, onConfirm = {}, onCancel = {})
+                KargaDeleteChatDialog(title = CHAT_OPEN, server = "studio", onConfirm = {}, onCancel = {})
             }
         }
     }

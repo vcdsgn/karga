@@ -69,7 +69,7 @@ internal fun SecretFlowScene(frame: SecretFrame, revealed: Boolean = false) {
                 }
             }
             if (frame == SecretFrame.Saved) {
-                KargaToast(message = KargaSecretCopy.SAVED_TOAST, modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
+                KargaToast(message = KargaSecretCopy.savedToast("studio"), modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
             }
             KargaComposer(
                 value = "",
@@ -92,7 +92,7 @@ internal fun SecretFlowScene(frame: SecretFrame, revealed: Boolean = false) {
                         label = KargaSecretCopy.VALUE,
                         value = SECRET_SAMPLE_VALUE,
                         revealed = revealed,
-                        helper = KargaSecretCopy.SECRET_HELPER,
+                        helper = KargaSecretCopy.secretHelper("studio"),
                         primaryLabel = KargaSecretCopy.SAVE,
                         onValueChange = {},
                         onToggleReveal = {},
@@ -108,7 +108,7 @@ internal fun SecretFlowScene(frame: SecretFrame, revealed: Boolean = false) {
                         label = KargaSecretCopy.PASSWORD,
                         value = SECRET_SAMPLE_VALUE,
                         revealed = revealed,
-                        helper = KargaSecretCopy.PASSWORD_HELPER,
+                        helper = KargaSecretCopy.passwordHelper("studio"),
                         primaryLabel = KargaSecretCopy.SEND,
                         onValueChange = {},
                         onToggleReveal = {},

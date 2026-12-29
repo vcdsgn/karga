@@ -474,6 +474,7 @@ internal fun KargaChatsHost(
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
             KargaDeleteChatDialog(
                 title = deleteChat.title,
+                server = bots?.server?.takeIf { it.isNotBlank() } ?: "this server",
                 onConfirm = {
                     deleteFor = null
                     scope.launch {

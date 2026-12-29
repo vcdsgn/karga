@@ -203,7 +203,7 @@ internal object KargaSettingsCopy {
     const val SHOW_REASONING = "Show reasoning"
     const val DICTATION = "Dictation"
     const val CLEAN_UP = "Clean up dictation"
-    const val CLEAN_UP_DETAIL = "Fix punctuation and filler words on studio"
+    fun cleanUpDetail(server: String): String = "Fix punctuation and filler words on $server"
     const val LANGUAGE = "Language"
     const val APP = "App"
     const val THEME = "Theme"
