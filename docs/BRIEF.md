@@ -159,7 +159,7 @@ Written 2026-12-22 from a read of the whole repository at `a2ff4516`, the open i
 | Notices | `A/notify/`, `A/ClientRuntime.kt`, `A/MainActivity.kt` | BL-68, BL-35, BL-33 |
 | Screens | `A/ui/chat/KargaChatScreen.kt`, `KargaChatStage.kt`, `KargaChatsHost.kt` | BL-64, BL-69, then BL-36, BL-37, BL-46 |
 | Mac | `karga-client-macos/` | BL-72 to BL-76, BL-50, BL-77 to BL-80, BL-82, BL-83, then BL-84 to BL-92; BL-51 beside them |
-| Any | tools, CI, single files | BL-17, BL-30, BL-34, BL-38, BL-39, BL-42 to BL-45, BL-47, BL-53, BL-55 |
+| Any | tools, CI, single files | BL-17, BL-30, BL-34, BL-38, BL-39, BL-42 to BL-45, BL-47, BL-55 |
 
 **Release gates.** The app is ready for people other than V when stages 1 and 2 are done, BL-30's numbers are recorded and BL-42's scenarios pass on a device. Stage 3 and 4 items that are left then are known and listed, not discovered by users.
 
@@ -217,13 +217,9 @@ A return to a reply that ended meanwhile, also with a background job that ends a
 #### BL-64 Sentences name the server and the reason they mean
 Lane: screens · Size S · Priority 2 · New · *Read*
 
-**Why.** Some sentences still carry the frames' sample server: "removed from studio" (`KargaChatsCopy.deleteBody`), "on studio" in `KargaSecretCopy.SECRET_HELPER`, `PASSWORD_HELPER` and `SAVED_TOAST`, `KargaApprovalCopy.ALWAYS_DETAIL` and `KargaSettings`' `CLEAN_UP_DETAIL`. An answered approval says "this server" where its dialog names it. Two more say what may not be true: a recording that cannot start for another reason than the permission (another app holds the microphone) reads "Microphone is off for Karga"; and the microphone question says "Audio goes only to <server> for transcription." also where that server sends it on to the user's own speech API (K51).
+The sentences that carried the frames' sample server name the server they mean, and a source check keeps it so.
 
-**Change.** Pass the server's name, as the dictation sheets have it. A capture that failed with the permission there says so ("The microphone is in use by another app."). With an outside API the question reads "Audio goes to <server>, which sends it to your speech API." New copy is a draft until it is approved.
-
-**Tests.** Each sentence with a server of another name; a source check that no copy says "studio".
-
-**Done.** No sentence on a device names a server the phone is not paired with.
+**Left.** Two that may say what is not true: a recording that cannot start for another reason than the permission reads "Microphone is off for Karga"; and the microphone question says "Audio goes only to <server> for transcription." also where that server sends it on to the user's own speech API (K51). A capture that failed with the permission there says so ("The microphone is in use by another app."); with an outside API the question reads "Audio goes to <server>, which sends it to your speech API." New copy is a draft until it is approved.
 
 #### BL-69 Compress can be reached before the context is nearly full
 Lane: screens · Size S · Priority 3 · New · *Proven* on a device · Needs a decision and a frame
@@ -395,13 +391,9 @@ Lane: any, after BL-33 · Size M · Priority 3 · New · *Read*
 #### BL-45 karga-core starts cleanly at boot
 Lane: any server · Size S · Priority 3 · Noted on #20 · *Reported*
 
-**Why.** At boot the tailnet address is not there yet, the bind fails (os error 99), and systemd starts the service again 5 s later.
+karga-core waits up to two minutes for its address, says so once, and ends in plain words when it never comes.
 
-**Change.** In `C/runtime.rs`, wait for the configured address with a bounded back-off, say it once in the log, and stop with a plain message when it never comes. Any other bind error still fails at once.
-
-**Tests.** An address that appears later, one that never does, and a port in use.
-
-**Done.** One clean start in the journal after a reboot of the test identity.
+**Left.** One clean start in the journal after a reboot of the test identity.
 
 #### BL-46 A usable app for everyone
 Lane: screens · Size M · Priority 2 · New
@@ -420,17 +412,6 @@ Both flavours' release builds are built by the gates' workflow, the scenarios ru
 **Left.** 0.1.16 is the first release made by the list. Its last steps are open: the signed APK installed over the release before, and the release published.
 
 **Done.** 0.1.16 is published by the list.
-
-#### BL-53 `karga run` starts the server it was built with
-Lane: any · Size S · Priority 2 · K67 · *Proven*
-
-**Why.** `run_identity` (`C/install.rs`) looks for `karga-core` on `PATH` before it looks next to itself. On a machine with an installed Karga, `KARGA_HOME=<folder> ./target/debug/karga run` therefore runs the installed server under the second identity: a change in the checkout looks untested or broken, and nothing says so (`/health` and the first log line name the installed build).
-
-**Change.** The `karga-core` beside the running `karga` first, `PATH` only when there is none. Say in one line which file was started. `karga update` and the services keep their own way.
-
-**Tests.** A `PATH` with another `karga-core` first: the one beside the program is chosen.
-
-**Done.** With Karga installed, `karga run` from a checkout logs the checkout's commit. Until then: `PATH=<build folder>:$PATH`.
 
 #### BL-54 Two reads of one chat keep their order
 Lane: chat core · Size S · Priority 1 · New · *Proven* for (2), the rest *Read*

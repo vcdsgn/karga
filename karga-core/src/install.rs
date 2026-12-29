@@ -62,6 +62,12 @@ pub fn find_on_path(name: &str) -> Option<PathBuf> {
     std::env::split_paths(&path).map(|dir| dir.join(name)).find(|p| p.is_file())
 }
 
+/// The `karga-core` built with this `karga`: the one in its folder. A second identity runs from a checkout, and the
+/// one on `PATH` is the installed Karga's (BL-53: it was started instead, and a change looked untested).
+fn server_beside(karga: Option<&Path>) -> Option<PathBuf> {
+    karga?.parent().map(|dir| dir.join("karga-core")).filter(|p| p.is_file())
+}
+
 /// The computer's Tailscale IPv4 address, when Tailscale is installed and running.
 pub fn tailnet_ip() -> Option<Ipv4Addr> {
     let out = Command::new("tailscale").args(["ip", "-4"]).output().ok()?;
@@ -1210,9 +1216,10 @@ pub fn run_identity() -> Result<()> {
     }
     let hermes = find_on_path("hermes")
         .context("Hermes is not installed or not on PATH; this identity's dashboard cannot start without it.")?;
-    let server = find_on_path("karga-core")
-        .or_else(|| std::env::current_exe().ok()?.parent().map(|d| d.join("karga-core")).filter(|p| p.is_file()))
+    let server = server_beside(std::env::current_exe().ok().as_deref())
+        .or_else(|| find_on_path("karga-core"))
         .context("karga-core is not next to karga. Run this from the folder both are in (target/debug, or ~/.local/bin).")?;
+    println!("Starting {}.", server.display());
     let token = dashboard_token(&layout.env_file())?;
     let dport = dashboard_port();
     let mut dashboard = Command::new(&hermes)
@@ -1833,6 +1840,18 @@ mod tests {
         assert_eq!(parse_reachable_ip("127.0.0.1"), None);
         assert_eq!(parse_reachable_ip("0.0.0.0"), None);
         assert_eq!(parse_reachable_ip("not-an-address"), None);
+    }
+
+    #[test]
+    fn a_second_identity_starts_the_server_beside_it() {
+        let dir = std::env::temp_dir().join(format!("karga-beside-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let karga = dir.join("karga");
+        assert_eq!(server_beside(Some(&karga)), None, "none there: PATH is asked");
+        std::fs::write(dir.join("karga-core"), "").unwrap();
+        assert_eq!(server_beside(Some(&karga)), Some(dir.join("karga-core")));
+        assert_eq!(server_beside(None), None);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

@@ -13,6 +13,9 @@ use tracing_subscriber::EnvFilter;
 
 /// Bound on graceful-shutdown drain after SIGTERM/SIGINT (AUDIT F9).
 const DRAIN_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long the configured address is waited for (BL-45): at boot this server can start before Tailscale has its
+/// address, and a bind to it fails until then.
+const BIND_WAIT: Duration = Duration::from_secs(120);
 /// How often the config file is checked for allowlist changes (AUDIT F11:
 /// `pair`/`unpair` take effect without bouncing live connections).
 const RELOAD_POLL: Duration = Duration::from_secs(5);
@@ -171,7 +174,7 @@ async fn serve() -> Result<()> {
         wire,
         roster,
     );
-    let listener = tokio::net::TcpListener::bind(&cfg.bind).await?;
+    let listener = bind_when_there(&cfg.bind, BIND_WAIT, || tokio::net::TcpListener::bind(&cfg.bind)).await?;
     tracing::info!("listening on {}", cfg.bind);
 
     spawn_device_reload(store, config::config_path());
@@ -221,6 +224,38 @@ async fn serve() -> Result<()> {
     // live means every frame is on the wire. Wait for that, same budget.
     drain_sessions(&metrics, deadline).await;
     Ok(())
+}
+
+/// Binds `addr`, waiting up to `limit` for this machine to have the address (BL-45). Any other failure, a port in
+/// use among them, is the caller's at once.
+async fn bind_when_there<T, F>(addr: &str, limit: Duration, mut bind: impl FnMut() -> F) -> Result<T>
+where
+    F: std::future::Future<Output = std::io::Result<T>>,
+{
+    let deadline = tokio::time::Instant::now() + limit;
+    let mut pause = Duration::from_millis(500);
+    let mut said = false;
+    loop {
+        match bind().await {
+            Ok(listener) => return Ok(listener),
+            Err(e) if e.kind() == std::io::ErrorKind::AddrNotAvailable => {
+                if tokio::time::Instant::now() + pause > deadline {
+                    anyhow::bail!(
+                        "this computer does not have the address {addr}, after {} s of waiting. Is Tailscale running? If the \
+                         address has changed, run karga setup again.",
+                        limit.as_secs()
+                    );
+                }
+                if !said {
+                    tracing::info!("waiting for this computer to have the address {addr}");
+                    said = true;
+                }
+                tokio::time::sleep(pause).await;
+                pause = (pause * 2).min(Duration::from_secs(5));
+            }
+            Err(e) => return Err(e).with_context(|| format!("listening on {addr}")),
+        }
+    }
 }
 
 /// Wait until no session is live, or until the drain deadline passes.
@@ -338,6 +373,43 @@ async fn shutdown_signal(shutdown: Arc<watch::Sender<bool>>) {
 
 #[cfg(test)]
 mod tests {
+    mod bind {
+        use super::super::*;
+        use std::io::{Error, ErrorKind};
+
+        /// A bind that fails `times` with `kind`, then answers how often it was asked.
+        async fn after(times: u32, kind: ErrorKind) -> (Result<u32>, u32) {
+            let asked = std::cell::Cell::new(0);
+            let answer = bind_when_there("192.0.2.1:8904", Duration::from_secs(120), || {
+                asked.set(asked.get() + 1);
+                let n = asked.get();
+                async move { if n <= times { Err(Error::from(kind)) } else { Ok(n) } }
+            })
+            .await;
+            (answer, asked.get())
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn an_address_that_comes_later_is_waited_for() {
+            assert_eq!(after(4, ErrorKind::AddrNotAvailable).await.0.unwrap(), 5);
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn an_address_that_never_comes_ends_in_plain_words() {
+            let (answer, asked) = after(u32::MAX, ErrorKind::AddrNotAvailable).await;
+            let words = answer.unwrap_err().to_string();
+            assert!(words.contains("does not have the address 192.0.2.1:8904"), "{words}");
+            assert!(asked > 5 && asked < 60, "asked {asked} times");
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn a_port_in_use_fails_at_once() {
+            let (answer, asked) = after(u32::MAX, ErrorKind::AddrInUse).await;
+            assert!(answer.unwrap_err().to_string().contains("listening on"));
+            assert_eq!(asked, 1);
+        }
+    }
+
     use super::*;
 
     #[tokio::test(start_paused = true)]
