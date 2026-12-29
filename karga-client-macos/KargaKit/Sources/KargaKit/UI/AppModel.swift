@@ -39,6 +39,9 @@ public final class AppModel {
     private let cacheRoot: URL?
     private let serverOverride: ServerAddress?
     private let pairOnStart: String?
+    /// A cached chat the store opens on when it holds none: `KARGA_DEV_SNAPSHOT` under the memory identity, so a UI
+    /// test opens the app cold on a transcript of its own making. A chat the device cached itself always wins.
+    private let seedSnapshot: SessionSnapshot?
     private let fetcher: any ChallengeFetcher
     private var core: SessionCore?
     private var owner: ConnectionOwner?
@@ -55,9 +58,11 @@ public final class AppModel {
     ///   - serverOverride: a development server that replaces the remembered one (KARGA_DEV_SERVER)
     ///   - pairOnStart: a `karga-pair://` code to join with at start when this device holds no key yet (the same
     ///     path as the Pair button): the development switch KARGA_DEV_PAIR, and tests
+    ///   - seedSnapshot: the cached chat the store opens on when it holds none (KARGA_DEV_SNAPSHOT under the memory
+    ///     identity; never with the standard identity, whose cache is the device's own)
     public init(appName: String, profile: String = "default", identityFactory: @escaping @Sendable (ServerAddress) -> any IdentityStore,
                 defaults: UserDefaults, cacheRoot: URL? = nil, serverOverride: ServerAddress? = nil, pairOnStart: String? = nil,
-                fetcher: any ChallengeFetcher = URLSessionChallengeFetcher()) {
+                seedSnapshot: SessionSnapshot? = nil, fetcher: any ChallengeFetcher = URLSessionChallengeFetcher()) {
         self.appName = appName
         self.profile = profile
         self.identityFactory = identityFactory
@@ -65,6 +70,7 @@ public final class AppModel {
         self.cacheRoot = cacheRoot
         self.serverOverride = serverOverride
         self.pairOnStart = pairOnStart
+        self.seedSnapshot = seedSnapshot
         self.fetcher = fetcher
         let (stream, continuation) = AsyncStream.makeStream(of: SessionState.self, bufferingPolicy: .bufferingNewest(64))
         stateChanges = stream
@@ -208,6 +214,10 @@ public final class AppModel {
         })
         let root = cacheRoot ?? (try? CacheLocation.defaultRoot(appName: appName, server: server, profile: profile))
         let store: any SessionStore = root.map { FileSessionStore(root: $0) } ?? InMemorySessionStore()
+        if let seedSnapshot, (try? await store.loadSnapshot()) == nil {
+            // the given chat stands in for what the device would have cached; a chat it cached itself is kept
+            try? await store.save(snapshot: seedSnapshot)
+        }
         let core = SessionCore(server: server, owner: owner, store: store)
         self.owner = owner
         self.core = core

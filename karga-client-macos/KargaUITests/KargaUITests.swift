@@ -1,8 +1,10 @@
+import KargaKit
 import XCTest
 
 /// The Karga Dev app at the window level (03-engineering-plan.md M1.1, M1.7). The live logic is proven in the
 /// package (`AppModelTests`); these run the app with `KARGA_DEV_IDENTITY=memory`, an identity and a cache
-/// that live for one launch, so nothing here touches the keychain or a server.
+/// that live for one launch, so nothing here touches the keychain or a server. `KargaKit` is linked for the
+/// cache's own types: a test writes the snapshot the app then opens cold.
 final class KargaUITests: XCTestCase {
     /// The chat fixture's device key seed (testdata/contracts, make_fixtures.py `seed()`), base64.
     private static let fixtureSeed = "IKUQU9FMebVrxUsqHS8zonluIWt5/rizd/iL+N8GH1c="
@@ -138,6 +140,92 @@ final class KargaUITests: XCTestCase {
         expectation(for: NSPredicate { object, _ in Self.words(of: object as? XCUIElement).localizedCaseInsensitiveContains("Connecting") },
                     evaluatedWith: status)
         waitForExpectations(timeout: 30)
+    }
+
+    // MARK: a cold open lands on the end (F4, the M2.0 device round)
+
+    /// Sixty rows of three lines, far taller than the window. A turn in flight comes from its wire shape, as
+    /// `session.resume` carries it.
+    private static func longTranscript(turnInFlight: Bool) throws -> Transcript {
+        var transcript = Transcript()
+        transcript.rows = (1...60).map { index in
+            let text = "This is row \(index) of sixty, each one long enough to run to a third line in the window: "
+                + String(repeating: "the quick brown fox jumps over the lazy dog. ", count: 4)
+            return TranscriptRow(rowId: Int64(index), role: index % 2 == 1 ? "user" : "assistant", text: text)
+        }
+        if turnInFlight {
+            let wire = #"{"user":"the newest question","assistant":"A reply that is still being written, "#
+                + #"one piece at a time, while this device was closed.","streaming":true,"status":"running"}"#
+            transcript.inflight = try JSONDecoder().decode(InflightTurn.self, from: Data(wire.utf8))
+        }
+        return transcript
+    }
+
+    /// Opens the app cold on a transcript a device was live on until it closed: the snapshot goes in the app's
+    /// environment as `session.json`'s text (`KARGA_DEV_SNAPSHOT`), and nothing listens on the server's port.
+    @MainActor
+    private func launchCold(on transcript: Transcript) throws -> XCUIApplication {
+        let snapshot = SessionSnapshot(sessionId: "fixture-session-0001", title: "A long chat", transcript: transcript)
+        let text = String(decoding: try SessionStoreJSON.encoder.encode(snapshot), as: UTF8.self)
+        return launch(["KARGA_DEV_IDENTITY": "memory", "KARGA_DEV_SEED": Self.fixtureSeed,
+                       "KARGA_DEV_SERVER": "127.0.0.1:9", "KARGA_DEV_SNAPSHOT": text])
+    }
+
+    /// The transcript's rows, oldest first. A row is one element named for its speaker, and its text is not on the
+    /// element: a row is told by its place, and the turn in flight is the last row while there is one.
+    private static func rows(_ app: XCUIApplication) -> [XCUIElement] {
+        let speakers = NSPredicate(format: "label BEGINSWITH 'You' OR label BEGINSWITH 'Karga'")
+        let transcript = app.descendants(matching: .any).matching(identifier: "karga.transcript").firstMatch
+        return transcript.children(matching: .any).matching(speakers).allElementsBoundByIndex
+    }
+
+    /// The transcript runs on past the window, and its end — the newest row, or the turn in flight — is whole in
+    /// view. Read again on every try, on the snapshot: a row redrawn while it is resolved breaks the scan.
+    @MainActor
+    private func assertTheEndIsInView(_ app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line) {
+        let transcript = element(app, "karga.transcript")
+        XCTAssertTrue(transcript.waitForExistence(timeout: 15), "no transcript", file: file, line: line)
+        let landed = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            let viewport = transcript.frame
+            guard let oldest = Self.rows(app).first, let newest = Self.rows(app).last else { return false }
+            return newest.frame.minY - oldest.frame.minY > viewport.height
+                && newest.frame.minY >= viewport.minY - 1 && newest.frame.maxY <= viewport.maxY + 1
+        }, object: nil)
+        let result = XCTWaiter().wait(for: [landed], timeout: 15)
+        if result != .completed {
+            let newest = Self.rows(app).last
+            XCTFail("the end of the transcript is not in view: newest row \(newest?.frame ?? .zero)"
+                + " · transcript \(transcript.frame)", file: file, line: line)
+        }
+    }
+
+    @MainActor
+    func testAColdOpenLandsOnTheNewestRowOfALongChat() throws {
+        let app = try launchCold(on: Self.longTranscript(turnInFlight: false))
+        assertTheEndIsInView(app)
+    }
+
+    @MainActor
+    func testAColdOpenLandsOnATurnInFlight() throws {
+        let app = try launchCold(on: Self.longTranscript(turnInFlight: true))
+        assertTheEndIsInView(app)
+    }
+
+    /// A draft that runs to more lines takes height from the transcript, and nothing else changes: no row, no turn.
+    /// The window was on the end, and stays on it.
+    @MainActor
+    func testTheEndStaysInViewWhileTheComposerGrows() throws {
+        let app = try launchCold(on: Self.longTranscript(turnInFlight: false))
+        assertTheEndIsInView(app)
+        let transcript = element(app, "karga.transcript")
+        let composer = element(app, "karga.composer")
+        let before = transcript.frame.height
+        composer.click()
+        composer.typeText(String(repeating: "a draft long enough to run over several lines of the composer ", count: 5))
+        let grew = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in transcript.frame.height < before - 20 },
+                                             object: nil)
+        XCTAssertEqual(XCTWaiter().wait(for: [grew], timeout: 15), .completed, "the composer did not grow")
+        assertTheEndIsInView(app)
     }
 }
 

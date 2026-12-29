@@ -127,8 +127,20 @@ struct RequestCard: View {
 }
 
 /// The transcript: text rows only (M1.7), each with its state in words where the device is unsure of it.
+/// The window keeps one place in it (`TranscriptFollow`): at the end it moves with the transcript — the live rows
+/// replacing the cached ones, the next piece of a reply, a new row — and above the end it stays where the reader
+/// left it (F4).
 struct TranscriptView: View {
     @Environment(AppModel.self) private var model
+    @State private var follow = TranscriptFollow()
+    @State private var viewportHeight: CGFloat = 0
+    /// The content's frame the last time the window looked, and the one a scroll was asked against.
+    @State private var contentFrame: CGRect?
+    @State private var askedFrame: CGRect?
+
+    private static let space = "karga.transcript"
+    /// How far short of the end still counts as the end: a row's padding and rounding.
+    private static let slack: CGFloat = 24
 
     var body: some View {
         ScrollViewReader { proxy in
@@ -136,24 +148,66 @@ struct TranscriptView: View {
                 // rows are laid out for real: a lazy stack only estimates a long row, and a scroll to the end lands short
                 VStack(alignment: .leading, spacing: 10) {
                     // An interrupted turn that wrote nothing leaves an empty assistant row until Hermes' wording arrives.
-                    ForEach(model.state.transcript.rows.filter { $0.isUser || !$0.text.isEmpty }) { row in
+                    ForEach(model.state.transcript.shownRows) { row in
                         RowView(row: row)
                             .id(row.id)
                     }
                     if let inflight = model.state.transcript.inflight {
                         RowView(row: TranscriptRow(role: "assistant", text: inflight.assistantText, state: .pending))
-                            .id("karga.inflight")
+                            .id(Transcript.inflightRowID)
                     }
                 }
                 .padding(12)
-            }
-            .accessibilityIdentifier("karga.transcript")
-            .onChange(of: model.state.transcript.rows.last?.id) {
-                if let last = model.state.transcript.rows.last?.id, !model.readingHistory {
-                    withAnimation(.none) { proxy.scrollTo(last, anchor: .bottom) }
+                .background {
+                    // The content's place in the scroll view's own space. It is observed here, on the reader itself:
+                    // measured on macOS 27, a preference raised inside a scroll view is seen by nobody, not even by
+                    // the content's own handler.
+                    GeometryReader { geometry in
+                        Color.clear.onChange(of: geometry.frame(in: .named(Self.space)), initial: true) { _, frame in
+                            place(in: proxy, frame: frame, viewport: viewportHeight)
+                        }
+                    }
                 }
             }
+            .coordinateSpace(name: Self.space)
+            .background {
+                GeometryReader { geometry in
+                    Color.clear.onChange(of: geometry.size.height, initial: true) { _, height in
+                        viewportHeight = height
+                        // A shorter window — a draft grown to more lines, a resized window — takes the end out of
+                        // view without touching the content: look again.
+                        if let frame = contentFrame { place(in: proxy, frame: frame, viewport: height) }
+                    }
+                }
+            }
+            .accessibilityIdentifier("karga.transcript")
         }
+    }
+
+    /// The content is in its place (this runs after layout, never before the new rows are there). The window moved
+    /// over the content when its origin shifted: the reader scrolled, or a smaller content pulled it back. A turn in
+    /// flight or a new row below the fold moves nothing, so a window on the end asks to be taken to it again.
+    private func place(in proxy: ScrollViewProxy, frame: CGRect, viewport: CGFloat) {
+        let moved = contentFrame.map { $0.origin.y != frame.origin.y } ?? false
+        contentFrame = frame
+        follow.changed(moved: moved, atEnd: frame.maxY <= viewport + Self.slack)
+        guard follow.follows, !model.readingHistory else { return }
+        guard frame.maxY > viewport + Self.slack, let end = model.state.transcript.endRowID else { return }
+        withAnimation(.none) { proxy.scrollTo(end, anchor: .bottom) }
+        guard askedFrame == nil else { return }
+        askedFrame = frame
+        // A scroll asked for before the rows were in their place lands nowhere: look once more a moment on.
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(150))
+            lookAgain(in: proxy)
+        }
+    }
+
+    private func lookAgain(in proxy: ScrollViewProxy) {
+        defer { askedFrame = nil }
+        guard follow.follows, !model.readingHistory, let frame = contentFrame, frame == askedFrame else { return }
+        guard frame.maxY > viewportHeight + Self.slack, let end = model.state.transcript.endRowID else { return }
+        withAnimation(.none) { proxy.scrollTo(end, anchor: .bottom) }
     }
 }
 

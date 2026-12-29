@@ -523,13 +523,6 @@ Size S · Priority 1 · New · *Proven* by CI: `disconnectClosesTheSocketAndRepo
 
 **Done.** A close asked for twice, or answered by the peer meanwhile, sends one frame, by a test that does not depend on timing.
 
-#### BL-75 The transcript stands at its end
-Size S · Priority 1 · New · Seen on a device
-
-**Fault.** A long chat opened cold can stand at its top, and the end leaves the view as the draft grows.
-
-**Done.** One rule: at the end the window follows, scrolled up it stays; with UI tests for a cold open and a growing draft.
-
 #### BL-76 A new chat
 Size M · Priority 1 · New · *Read* · M06, M45.04
 

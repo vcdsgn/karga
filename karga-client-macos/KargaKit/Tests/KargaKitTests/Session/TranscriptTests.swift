@@ -192,4 +192,30 @@ struct TranscriptTests {
         transcript.resolveLocal(entryID: "e2", verdict: .notSent)
         #expect(transcript.rows.last?.state == .confirmed, "a confirmed row is not undone")
     }
+
+    @Test
+    func theEndIsTheTurnInFlightElseTheLastShownRow() {
+        var transcript = Transcript()
+        #expect(transcript.endRowID == nil, "an empty transcript has no end")
+        transcript.rows = [
+            TranscriptRow(rowId: 1, role: "user", text: "question"),
+            TranscriptRow(rowId: 2, role: "assistant", text: "answer"),
+        ]
+        #expect(transcript.shownRows.map(\.rowId) == [1, 2])
+        #expect(transcript.endRowID == "row-2")
+        // an interrupted turn that wrote nothing leaves an empty assistant row: the window neither shows it
+        // nor ends on it
+        transcript.rows += [
+            TranscriptRow(rowId: 3, role: "user", text: "next question"),
+            TranscriptRow(rowId: 4, role: "assistant", text: ""),
+        ]
+        #expect(transcript.shownRows.map(\.rowId) == [1, 2, 3])
+        #expect(transcript.endRowID == "row-3", "a question nothing has answered yet is the end")
+        // a send the device is still placing ends the transcript until it is confirmed
+        transcript.rows += [TranscriptRow(role: "user", text: "pending send", state: .pending, entryID: "e1")]
+        #expect(transcript.endRowID == "local-e1")
+        // a turn in flight ends it
+        transcript.adoptInflight(InflightTurn(user: nil, assistant: "Hel", streaming: true))
+        #expect(transcript.endRowID == Transcript.inflightRowID)
+    }
 }

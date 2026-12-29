@@ -75,18 +75,28 @@ public actor InMemorySessionStore: SessionStore {
     }
 }
 
+/// The one decoder and encoder of the cache's files (`session.json`, `outbox.json`): dates as milliseconds since 1970.
+/// A snapshot handed to the app from outside (`KARGA_DEV_SNAPSHOT`, a UI test's) is read in this shape.
+public enum SessionStoreJSON {
+    public static let decoder: JSONDecoder = {
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .millisecondsSince1970
+        return decoder
+    }()
+
+    public static let encoder: JSONEncoder = {
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .millisecondsSince1970
+        return encoder
+    }()
+}
+
 /// Codable files, written atomically: `session.json` and `outbox.json`.
 public struct FileSessionStore: SessionStore {
     public let root: URL
-    private let encoder: JSONEncoder
-    private let decoder: JSONDecoder
 
     public init(root: URL) {
         self.root = root
-        encoder = JSONEncoder()
-        encoder.dateEncodingStrategy = .millisecondsSince1970
-        decoder = JSONDecoder()
-        decoder.dateDecodingStrategy = .millisecondsSince1970
     }
 
     public init(appName: String, server: ServerAddress, profile: String) throws {
@@ -123,11 +133,11 @@ public struct FileSessionStore: SessionStore {
 
     private func read<T: Decodable>(_ type: T.Type, from url: URL) throws -> T? {
         guard FileManager.default.fileExists(atPath: url.path) else { return nil }
-        return try decoder.decode(T.self, from: Data(contentsOf: url))
+        return try SessionStoreJSON.decoder.decode(T.self, from: Data(contentsOf: url))
     }
 
     private func write<T: Encodable>(_ value: T, to url: URL) throws {
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        try encoder.encode(value).write(to: url, options: .atomic)
+        try SessionStoreJSON.encoder.encode(value).write(to: url, options: .atomic)
     }
 }

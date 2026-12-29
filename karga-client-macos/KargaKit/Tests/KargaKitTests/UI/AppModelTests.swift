@@ -31,9 +31,10 @@ struct AppModelTests {
     }
 
     /// A model wired to the fake: `seed` is the device key the identity holds (`nil`: never paired), `snapshot`
-    /// seeds the cache in a temporary folder, `remembered` whether the server is already known.
+    /// seeds the cache in a temporary folder, `remembered` whether the server is already known, `seedSnapshot` the
+    /// chat the store opens on when it holds none.
     private func makeModel(_ gateway: FakeGateway, seed: Data?, remembered: Bool = true, snapshot: SessionSnapshot? = nil,
-                           pairOnStart: String? = nil) async throws -> Harness {
+                           pairOnStart: String? = nil, seedSnapshot: SessionSnapshot? = nil) async throws -> Harness {
         let suiteName = "karga.appmodel.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suiteName) ?? .standard
         if remembered {
@@ -45,7 +46,8 @@ struct AppModelTests {
         if let snapshot {
             try await FileSessionStore(root: root).save(snapshot: snapshot)
         }
-        let model = AppModel(appName: "Karga Dev Tests", identityFactory: { _ in identity }, defaults: defaults, cacheRoot: root, pairOnStart: pairOnStart)
+        let model = AppModel(appName: "Karga Dev Tests", identityFactory: { _ in identity }, defaults: defaults,
+                             cacheRoot: root, pairOnStart: pairOnStart, seedSnapshot: seedSnapshot)
         return Harness(model: model, identity: identity, states: StreamTap(model.stateChanges))
     }
 
@@ -189,5 +191,39 @@ struct AppModelTests {
         let live = await harness.states.collect(until: { $0.phase == .live }, timeout: 8)
         #expect(live.last?.sessionId == sessionA, "the draft reached the core before the open decision")
         #expect(live.last?.continueTitle == "Newer chat")
+    }
+
+    // MARK: a seeded snapshot is the cold chat (F4's UI test opens the app on it)
+
+    @Test
+    func aSeededSnapshotIsTheColdChatWhenTheCacheHoldsNone() async throws {
+        let gateway = makeGateway(SessionScript(), challengeDelay: 0.4)
+        try gateway.start()
+        defer { gateway.stop() }
+        var transcript = Transcript()
+        transcript.rows = [TranscriptRow(rowId: 1, role: "user", text: "seeded question")]
+        let seeded = SessionSnapshot(sessionId: sessionA, title: "Seeded", transcript: transcript)
+        let harness = try await makeModel(gateway, seed: fixtureSeed, seedSnapshot: seeded)
+        await harness.model.start()
+        let states = await harness.states.collect(until: { $0.phase == .cached }, timeout: 3)
+        #expect(states.contains { $0.phase == .cached }, "the store held none, so the seeded chat is the cached one")
+        #expect(states.first { $0.phase == .cached }?.transcript.rows.map(\.text) == ["seeded question"])
+    }
+
+    @Test
+    func whatTheDeviceCachedItselfWinsOverASeededSnapshot() async throws {
+        let gateway = makeGateway(SessionScript(), challengeDelay: 0.4)
+        try gateway.start()
+        defer { gateway.stop() }
+        var cachedTranscript = Transcript()
+        cachedTranscript.rows = [TranscriptRow(rowId: 1, role: "user", text: "cached question")]
+        var seededTranscript = Transcript()
+        seededTranscript.rows = [TranscriptRow(rowId: 1, role: "user", text: "seeded question")]
+        let cached = SessionSnapshot(sessionId: sessionA, title: "Cached", transcript: cachedTranscript)
+        let seeded = SessionSnapshot(sessionId: sessionA, title: "Seeded", transcript: seededTranscript)
+        let harness = try await makeModel(gateway, seed: fixtureSeed, snapshot: cached, seedSnapshot: seeded)
+        await harness.model.start()
+        let states = await harness.states.collect(until: { $0.phase == .cached }, timeout: 3)
+        #expect(states.first { $0.phase == .cached }?.transcript.rows.map(\.text) == ["cached question"])
     }
 }

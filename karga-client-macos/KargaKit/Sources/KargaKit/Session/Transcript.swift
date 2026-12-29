@@ -170,6 +170,20 @@ public struct Transcript: Sendable, Hashable, Codable {
         rows.filter(\.isLocal)
     }
 
+    /// The row the window gives the turn in flight, after the last confirmed row.
+    public static let inflightRowID = "karga.inflight"
+
+    /// The rows the window shows: every question, and an answer only once it has text (an interrupted turn that wrote
+    /// nothing leaves an empty assistant row until Hermes' wording arrives, C08).
+    public var shownRows: [TranscriptRow] {
+        rows.filter { $0.isUser || !$0.text.isEmpty }
+    }
+
+    /// Where the transcript ends for the window: the turn in flight, else the last row it shows.
+    public var endRowID: String? {
+        inflight == nil ? shownRows.last?.id : Transcript.inflightRowID
+    }
+
     /// Replaces the confirmed rows with Hermes' transcript, by `row_id` (spec §4.4: never by text or
     /// timestamp alone), keeping the local pending rows and the turn in flight.
     public mutating func replaceConfirmed(with messages: [TranscriptMessage], whole: Bool) {
