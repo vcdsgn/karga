@@ -86,7 +86,9 @@ class MainActivity : ComponentActivity() {
         handleNoticeOpen(runtime, intent, redelivered = savedInstanceState != null)
         handleShareIntent(runtime, intent, redelivered = savedInstanceState != null)
         setContent {
-            AppGate(runtime, onAllowNotifications = ::askNotificationPermission)
+            androidx.compose.runtime.CompositionLocalProvider(androidx.compose.foundation.LocalIndication provides com.karga.android.ui.karga.kit.KargaPressWash) {
+                AppGate(runtime, onAllowNotifications = ::askNotificationPermission)
+            }
         }
     }
 

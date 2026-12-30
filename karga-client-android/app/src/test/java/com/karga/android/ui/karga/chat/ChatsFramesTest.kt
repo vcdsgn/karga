@@ -103,7 +103,7 @@ class ChatsFramesTest {
         compose.setContent { ChatsFlowScene(ChatsFrame.Delete) }
         compose.onNodeWithText("Delete this chat?").assertIsDisplayed()
         compose.onNodeWithText(
-            "“$CHAT_OPEN” and its history are removed from studio. This can't be undone.",
+            "“$CHAT_OPEN” will be deleted from studio for good. There’s no undo.",
         ).assertIsDisplayed()
         compose.onNodeWithText("Cancel").assertIsDisplayed()
         compose.onNodeWithText("Delete").assertIsDisplayed()

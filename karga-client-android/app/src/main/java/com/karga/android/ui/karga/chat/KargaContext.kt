@@ -39,18 +39,18 @@ internal object KargaContextCopy {
     const val TITLE = "Context"
     const val USAGE_CAPTION = "Context"
     const val COMPRESS = "Compress conversation"
-    const val COMPRESS_NOTE = "Older turns are summarized; recent turns stay word for word."
-    const val COMPRESSING = "Compressing context"
-    const val COMPRESSED = "Compressed context"
+    const val COMPRESS_NOTE = "Older messages become a summary. Recent ones stay word for word."
+    const val COMPRESSING = "Compressing…"
+    const val COMPRESSED = "Compressed"
     /** DG6 §28: no claim of automatic compression unless it is known to be enabled. */
     fun banner(percent: Int): String = "Context is $percent% full."
     const val DETAILS = "Details"
     fun usage(percent: Int, used: String, limit: String): String = "$percent% · $used / $limit"
     /** BL-65: how a compression ended, in a word above the composer. */
-    const val NOTHING_TO_COMPRESS = "There is nothing to compress yet."
-    const val BUSY = "A reply is still running. Compress when it has ended."
+    const val NOTHING_TO_COMPRESS = "Nothing to compress yet."
+    const val BUSY = "Still replying. Compress once it’s done."
     const val COULD_NOT_COMPRESS = "Hermes couldn’t compress this chat."
-    const val UNCONFIRMED = "Compression not confirmed. Check the context again in a moment."
+    const val UNCONFIRMED = "Not sure that finished. Check the context again in a moment."
 
     /**
      * BL-65: the compressed row's line (F21.04): the tokens before and after where both are known, the turns summarized
@@ -60,7 +60,7 @@ internal object KargaContextCopy {
         if (before != null && after != null) "$before → $after tokens" else null,
         turns?.let { "$it turns summarized" },
     ).joinToString(" · ")
-    fun afterCompression(percent: Int): String = "Context at $percent%. Recent turns kept word for word."
+    fun afterCompression(percent: Int): String = "Context is at $percent%. Recent messages are untouched."
     fun subtitle(model: String): String = "$model · this chat"
 }
 

@@ -47,8 +47,8 @@ internal object KargaPasteCopy {
     const val HELPER = "Links work once and expire after 5 minutes."
     /** Body under the error states (F02.05, F02.06). */
     const val ERROR_BODY = "Paste the full pairing code from your server, then check its address before pairing."
-    const val MALFORMED = "Paste the complete karga-pair:// code."
-    const val USED_OR_EXPIRED = "Code used or expired. Run karga pair for a new code."
+    const val MALFORMED = "That’s not the whole code. It starts with karga-pair://"
+    const val USED_OR_EXPIRED = "That code is used up or expired. Run karga pair for a new one."
     const val CONTINUE = "Continue"
 }
 

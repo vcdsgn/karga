@@ -132,7 +132,7 @@ class PairingScreensTest {
                 model = "Sonnet 4.5", device = "Galaxy Z Fold", onStart = { started++ },
             )
         }
-        compose.onNodeWithText("You're connected").assertIsDisplayed()
+        compose.onNodeWithText("You’re in").assertIsDisplayed()
         compose.onNodeWithText("Paired").assertIsDisplayed()
         compose.onNodeWithText("Sonnet 4.5").assertIsDisplayed()
         compose.onNodeWithText("Start chatting").performClick()

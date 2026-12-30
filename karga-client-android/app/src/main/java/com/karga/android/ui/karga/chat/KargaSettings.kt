@@ -1,5 +1,13 @@
 package com.karga.android.ui.karga.chat
 
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.selected
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.runtime.getValue
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -54,26 +62,38 @@ private val SETTINGS_ROW_FIXED_WIDTH = 82.dp
 /** A segmented control (Figma `Segmented`): equal segments in a pill; the chosen one is filled. */
 @Composable
 fun KargaSegmentedControl(options: List<String>, selected: Int, onSelect: (Int) -> Unit, modifier: Modifier = Modifier) {
+    // the chosen one's pill slides to the next, so the eye follows the choice
+    val at by androidx.compose.animation.core.animateFloatAsState(selected.toFloat(), com.karga.android.ui.karga.kit.KargaMotion.arrive(), label = "karga-segment")
+    val pill = KargaTokenColors.bgPressed
+    val gap = 2.dp
+    val chosen = selected
     Row(
         modifier
             .fillMaxWidth()
             .height(40.dp)
             .clip(KargaShapes.pill)
             .background(KargaTokenColors.bgSurface, KargaShapes.pill)
-            .padding(horizontal = 4.dp, vertical = 2.dp),
-        horizontalArrangement = Arrangement.spacedBy(2.dp),
+            .padding(horizontal = 4.dp, vertical = 2.dp)
+            .drawBehind {
+                val width = (size.width - gap.toPx() * (options.size - 1)) / options.size
+                val step = (width + gap.toPx()) * at
+                val x = if (layoutDirection == androidx.compose.ui.unit.LayoutDirection.Rtl) size.width - width - step else step
+                drawRoundRect(pill, topLeft = Offset(x, 0f), size = Size(width, size.height), cornerRadius = CornerRadius(size.height / 2))
+            },
+        horizontalArrangement = Arrangement.spacedBy(gap),
     ) {
         options.forEachIndexed { index, label ->
+            val color by androidx.compose.animation.animateColorAsState(if (index == selected) KargaTokenColors.textPrimary else KargaTokenColors.textSecondary, label = "karga-segment-text")
             Box(
                 Modifier
                     .weight(1f)
                     .fillMaxSize()
                     .clip(KargaShapes.pill)
-                    .background(if (index == selected) KargaTokenColors.bgPressed else KargaTokenColors.bgSurface, KargaShapes.pill)
+                    .semantics { this.selected = index == chosen }
                     .clickable(role = Role.Tab, onClick = { onSelect(index) }),
                 contentAlignment = Alignment.Center,
             ) {
-                BasicText(label, style = KargaTokenType.captionStrong.copy(color = KargaTokenColors.textPrimary), maxLines = 1)
+                BasicText(label, style = KargaTokenType.captionStrong.copy(color = color), maxLines = 1)
             }
         }
     }
@@ -100,7 +120,7 @@ sealed interface KargaSettingEnd {
  * measured, so a value that fits is drawn whole, as the frames have it.
  */
 @Composable
-fun KargaSettingsRow(icon: Int, label: String, end: KargaSettingEnd, onClick: (() -> Unit)? = null, detail: String? = null, modifier: Modifier = Modifier, detailMaxLines: Int = Int.MAX_VALUE, busy: Boolean = false) {
+fun KargaSettingsRow(icon: Int?, label: String, end: KargaSettingEnd, onClick: (() -> Unit)? = null, detail: String? = null, modifier: Modifier = Modifier, detailMaxLines: Int = Int.MAX_VALUE, busy: Boolean = false) {
     BoxWithConstraints(modifier.fillMaxWidth()) {
         val textMeasurer = rememberTextMeasurer()
         val density = LocalDensity.current
@@ -119,7 +139,7 @@ fun KargaSettingsRow(icon: Int, label: String, end: KargaSettingEnd, onClick: ((
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            Image(painterResource(icon), null, Modifier.size(22.dp).kargaTurning(busy), colorFilter = ColorFilter.tint(KargaTokenColors.iconPrimary))
+            if (icon != null) Image(painterResource(icon), null, Modifier.size(22.dp).kargaTurning(busy), colorFilter = ColorFilter.tint(KargaTokenColors.iconPrimary))
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 BasicText(
                     label,
@@ -214,7 +234,7 @@ internal object KargaSettingsCopy {
     /** DG6 §30: names the server, the old and new mode, and the effect on future approvals. Copy pending Figma. */
     fun approvalChangeTitle(server: String): String = "Change approval mode on $server?"
     fun approvalChangeBody(server: String, from: String, to: String): String =
-        "Approval mode on $server goes from $from to $to. It applies to future approvals on $server, not to actions already run."
+        "It goes from $from to $to for every command from now on. What has already run stays as it is."
     const val CHAT = "Chat"
     const val APPROVALS = "Approvals"
     const val WHILE_WORKING = "While Hermes is working"
@@ -228,12 +248,12 @@ internal object KargaSettingsCopy {
     const val THEME = "Theme"
     const val NOTIFICATIONS = "Notifications"
     /** DG6 §30: a state the server has not reported. Read-only and never shown as off. */
-    const val NOT_REPORTED = "Not reported"
+    const val NOT_REPORTED = "Unknown"
     const val ABOUT = "About Karga"
     const val VERSION = "1.0.0"
     const val APPROVAL_MODE = "Approval mode"
     /** Names the connected server. The frames' "studio" was a fixture; the app passes the server it is on. */
-    fun approvalModeDetail(host: String): String = if (host.isBlank()) "For dangerous commands" else "For dangerous commands on $host"
+    fun approvalModeDetail(host: String): String = if (host.isBlank()) "When a command looks dangerous" else "When a command looks dangerous on $host"
     fun serverStatus(version: String): String = "karga · Online · Hermes $version"
 }
 
@@ -303,11 +323,11 @@ fun KargaMemoryItem(text: String, source: String, pending: Boolean, onDiscard: (
 fun KargaApprovalModeSheet(selected: Int, onRequestSelect: (Int) -> Unit, onClose: () -> Unit, modifier: Modifier = Modifier, host: String = "") {
     KargaSheetFrame(modifier) {
         KargaSheetHeader(title = KargaSettingsCopy.APPROVAL_MODE, subtitle = KargaSettingsCopy.approvalModeDetail(host), onClose = onClose)
-        Column(Modifier.fillMaxWidth().padding(start = 16.dp, top = 4.dp, end = 16.dp)) {
+        Column(Modifier.fillMaxWidth().padding(top = 4.dp)) {
             listOf(
-                "Manual" to "Ask before actions that require approval",
-                "Smart" to "Automatically assess actions and ask when needed",
-                "Off" to "Run without approval prompts",
+                "Manual" to "Asks before anything risky",
+                "Smart" to "Judges each command, and asks when in doubt",
+                "Off" to "Never asks, just runs",
             ).forEachIndexed { index, (name, rule) ->
                 ChoiceRow(title = name, detail = rule, selected = index == selected, onClick = { if (index != selected) onRequestSelect(index) })
             }
@@ -323,11 +343,11 @@ internal object KargaApprovalModeCopy {
     const val CONFIRM_TITLE = "Change the approval mode?"
     /** DG6 §30: the host confirms it by naming the server and the old and new mode. */
     fun confirmBody(host: String, old: String?, new: String): String =
-        "On $host, from ${old ?: "an unknown mode"} to $new. " + if (new == "Off") "Hermes will run without approval prompts, for every chat on that server." else "This applies to every chat on that server."
+        "On $host, from ${old ?: "an unknown mode"} to $new. " + if (new == "Off") "Hermes will run commands without asking, in every chat on that server." else "It counts for every chat on that server."
     const val CHANGE = "Change"
     fun changed(host: String, old: String?, new: String): String = "$host: approval mode ${old ?: "unknown"} → $new"
-    const val REFUSED = "Hermes refused the new approval mode. Try again."
-    const val NO_REPLY = "No reply from Hermes. Check the mode before changing it again."
+    const val REFUSED = "Hermes didn’t accept that mode. Try again."
+    const val NO_REPLY = "No word back from Hermes. Check the mode before changing it again."
 }
 
 /** The theme sheet (Figma F24.04): System, Light and Dark, the chosen one ringed. */
@@ -335,7 +355,7 @@ internal object KargaApprovalModeCopy {
 fun KargaThemeSheet(selected: Int, onSelect: (Int) -> Unit, onClose: () -> Unit, modifier: Modifier = Modifier) {
     KargaSheetFrame(modifier) {
         KargaSheetHeader(title = KargaSettingsCopy.THEME, subtitle = null, onClose = onClose)
-        Column(Modifier.fillMaxWidth().padding(start = 16.dp, top = 4.dp, end = 16.dp)) {
+        Column(Modifier.fillMaxWidth().padding(top = 4.dp)) {
             KargaThemeMode.entries.forEachIndexed { index, mode ->
                 ChoiceRow(title = mode.label, detail = null, selected = index == selected, onClick = { onSelect(index) })
             }
@@ -348,8 +368,9 @@ internal fun ChoiceRow(title: String, detail: String?, selected: Boolean, onClic
     Row(
         Modifier
             .fillMaxWidth()
-            .height(if (detail == null) 56.dp else 70.dp)
-            .clickable(role = Role.RadioButton, onClick = onClick),
+            .heightIn(min = if (detail == null) 56.dp else 70.dp)
+            .clickable(role = Role.RadioButton, onClick = onClick)
+            .padding(horizontal = 20.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(14.dp),
     ) {
@@ -363,7 +384,7 @@ internal fun ChoiceRow(title: String, detail: String?, selected: Boolean, onClic
 
 /** A card of facts under a badge (Figma `Summary card`, F22.02 and F27.02): the badge, then key and value rows. */
 @Composable
-fun KargaFactsCard(badge: String, rows: List<Pair<String, String>>, modifier: Modifier = Modifier) {
+fun KargaFactsCard(badge: String?, rows: List<Pair<String, String>>, modifier: Modifier = Modifier) {
     Column(
         modifier
             .fillMaxWidth()
@@ -372,7 +393,7 @@ fun KargaFactsCard(badge: String, rows: List<Pair<String, String>>, modifier: Mo
             .padding(start = 16.dp, top = 14.dp, end = 16.dp, bottom = 10.dp),
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        if (badge != null) Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Spacer(Modifier.weight(1f))
             com.karga.android.ui.karga.kit.KargaBadge(badge)
         }

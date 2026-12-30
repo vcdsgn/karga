@@ -138,7 +138,7 @@ class LongReplyDraftTakeTest {
             voice = KargaVoiceState.Recording("0:34", List(32) { 0.5f }),
             notice = KargaTakeNotice.StillRecording,
         )
-        compose.onNodeWithText("Connection lost. Still recording on this phone.").assertIsDisplayed()
+        compose.onNodeWithText("You’re offline. Still recording on this phone.").assertIsDisplayed()
         save("F32.02-recording-offline")
     }
 

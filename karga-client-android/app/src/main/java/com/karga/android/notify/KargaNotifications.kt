@@ -25,7 +25,7 @@ object KargaNotifications {
     val REPLY = KargaNotice(title = "Reply ready", action = "Open", opens = KargaNotificationTarget.Chat)
 
     /** A scheduled job's result, waiting in the cron channel. */
-    val SCHEDULED_JOB = KargaNotice(title = "Scheduled job finished", action = "Open", opens = KargaNotificationTarget.CronChannel)
+    val SCHEDULED_JOB = KargaNotice(title = "Automation finished", action = "Open", opens = KargaNotificationTarget.CronChannel)
 
     /** The line under an approval's title: who waits for an answer ([bot] on a server with several), never what for. */
     fun approvalLine(bot: String?): String = "${bot ?: HERMES} is waiting for your answer."

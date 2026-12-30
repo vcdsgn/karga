@@ -71,7 +71,7 @@ internal object KargaChatCopy {
     const val EMPTY_HEADLINE = "What should Hermes do?"
     const val ASK = "Ask anything"
     /** karga-dev #24 (Flow 44, W1): under a message typed while a reply runs. It waits on the phone and goes as the next turn. */
-    const val QUEUED_LINE = "Queued · sends after this reply"
+    const val QUEUED_LINE = "Queued · goes after this reply"
     /** karga-dev #24 (Flow 44, W1): the Edit button under a waiting message moves it back to the composer. */
     const val EDIT_QUEUED = "Edit"
     /** TalkBack's name for that button. */
@@ -80,28 +80,28 @@ internal object KargaChatCopy {
      * BL-11 (F44, W8): under the message that waits for the connection, and under every waiting message behind it, in
      * place of [QUEUED_LINE].
      */
-    const val NOT_SENT_LINE = "Not sent yet · goes when you're connected"
+    const val NOT_SENT_LINE = "Not sent yet · goes when you’re connected"
     /** karga-dev #24 (Flow 44, W2): the busy composer's hint. Only a queued message can be typed during a reply. */
     const val QUEUE_A_MESSAGE = "Queue a message"
     /** karga-dev #21: above the composer, when a file is still going up as Send is pressed. */
-    const val STILL_UPLOADING = "A file is still uploading. It goes with this message: send again in a moment."
+    const val STILL_UPLOADING = "A file is still uploading. Give it a moment, then send again."
     /** karga-dev #21: a picture could not be attached as its message was about to go; the message is back in the composer. */
-    const val ATTACH_FAILED_NOTE = "A picture could not be attached. The message is back in the composer."
+    const val ATTACH_FAILED_NOTE = "Couldn’t attach a picture. Your message is back in the box."
     /** karga-dev #21: after the chip's cross, when all went well. */
-    const val ATTACH_REMOVED = "Removed here and on the server."
+    const val ATTACH_REMOVED = "Removed, here and on the server."
     /** karga-dev #24: on a picture that waited while the app was not showing the chat; its bytes are gone. */
-    const val ATTACH_AGAIN = "This picture was not sent. Attach it again, or remove it."
+    const val ATTACH_AGAIN = "This picture didn’t go. Attach it again, or remove it."
     /** karga-dev #21: after the chip's cross, when the server could not be told. */
-    const val ATTACH_STILL_ON_SERVER = "Removed here. The server still holds that picture, so it goes with the next message."
+    const val ATTACH_STILL_ON_SERVER = "Removed here, but the server still has it, so it goes with your next message."
     /** BL-07: above the composer, when a message went into a new chat because the one it was typed in is no longer on the server. */
-    const val CHAT_GONE_NEW_CHAT = "That chat is no longer on the server. This is a new one."
+    const val CHAT_GONE_NEW_CHAT = "That chat is gone from the server. Here’s a new one."
     /**
      * BL-21: on the tile of a picture a stored chat's rows gave, which this phone cannot send again. It was sent, so it is
      * not "not sent": it can be attached again, or removed.
      */
     const val ATTACH_AGAIN_OR_REMOVE = "Attach it again, or remove it."
     /** BL-21: above the composer after a Retry gave the message back for a picture of a stored chat's turn, which this phone cannot send again. */
-    const val PICTURE_NOT_ON_PHONE_NOTE = "The picture is no longer on this phone. The message is back in the composer."
+    const val PICTURE_NOT_ON_PHONE_NOTE = "That picture isn’t on this phone any more. Your message is back in the box."
     /** BL-21 (F10.06): the branch made its chat, but another was opened meanwhile: it is not opened over that one. */
     const val BRANCHED_ELSEWHERE = "New chat started from that reply"
     /** BL-10: the banner above the composer when a stored chat could not be opened; its action is [RETRY]. */

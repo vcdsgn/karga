@@ -38,7 +38,7 @@ class ConnectionNoteTest {
     fun `the notice above the composer names what is happening`() {
         assertEquals("Connecting to the server\u2026", connectionNoticeText(ConnectionNote.Connecting))
         assertEquals("Reconnecting to the server\u2026", connectionNoticeText(ConnectionNote.Reconnecting))
-        assertEquals("Can't reach the server. Your message is still here.", connectionNoticeText(ConnectionNote.Unreachable))
+        assertEquals("Can’t reach your server. Your message is still here.", connectionNoticeText(ConnectionNote.Unreachable))
     }
 
     @Test

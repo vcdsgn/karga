@@ -18,7 +18,7 @@ internal object KargaToolCopy {
     /** The last line of an output the server cut before it reached the phone. */
     const val CUT_BY_SERVER = "… cut by the server …"
     /** Under the input of a call a stored chat keeps no output of. */
-    const val OUTPUT_NOT_SHOWN = "The output is not shown in a reopened chat."
+    const val OUTPUT_NOT_SHOWN = "Output isn’t shown once a chat is reopened."
 }
 
 /** How many characters of a tool's input or output are shown at most: its first and its last [TOOL_TEXT_KEPT]. */

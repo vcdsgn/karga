@@ -1,5 +1,14 @@
 package com.karga.android.ui.karga.chat
 
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.foundation.layout.offset
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.LaunchedEffect
+import kotlin.math.roundToInt
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -48,19 +57,19 @@ enum class KargaBusyMode(val label: String, val detail: String, val icon: Int) {
 /** Copy for the busy-mode sheet and drafts (Figma F14.01–F14.06). Quoted strings are verbatim from the frames. */
 internal object KargaBusyCopy {
     const val SHEET_TITLE = "While Hermes is working"
-    const val SHEET_SUBTITLE = "How this message is sent"
+    const val SHEET_SUBTITLE = "What happens to your message"
     const val DEFAULT = "Default"
     fun queueDefault(host: String): String = "Use Queue by default on $host"
     const val STEER_NOW = "Steer now"
     const val REMOVE = "Remove"
     const val QUEUED = "Queued message"
     const val STOPPED = "Stopped"
-    const val YOU_STOPPED = "You stopped this turn."
+    const val YOU_STOPPED = "You stopped this reply."
     /** DG6 §21: the shared default names the server. Copy is pending the Figma confirmation states. */
-    fun defaultChangeTitle(host: String): String = "Change the default send mode on $host?"
+    fun defaultChangeTitle(host: String): String = "Change the default on $host?"
     fun defaultChangeBody(host: String, on: Boolean): String =
-        if (on) "New busy sends on $host will use Queue unless you choose a mode."
-        else "New busy sends on $host will use the built-in Queue fallback unless you choose a mode."
+        if (on) "Messages you send while Hermes works will wait in the queue, unless you pick another way."
+        else "Messages you send while Hermes works go back to the built-in setting, which is Queue, unless you pick another way."
     const val CONFIRM_CHANGE = "Change"
 }
 
@@ -194,13 +203,19 @@ private fun ModeRow(mode: KargaBusyMode, selected: Boolean, onClick: () -> Unit)
     }
 }
 
-/** A 48 × 28 toggle (Figma `Trailing` switch): a dark track with a light knob at the end when on. */
+/** A 48 × 28 toggle: the track fills and the knob slides across when on, with a tick where the phone gives one. */
 @Composable
 internal fun KargaSwitch(on: Boolean) {
-    Box(
-        Modifier.size(width = 48.dp, height = 28.dp).clip(KargaShapes.pill).background(KargaTokenColors.bgPressed, KargaShapes.pill).padding(3.dp),
-        contentAlignment = if (on) Alignment.CenterEnd else Alignment.CenterStart,
-    ) {
-        Box(Modifier.size(22.dp).clip(CircleShape).background(KargaTokenColors.textPrimary, CircleShape))
+    val at by androidx.compose.animation.core.animateFloatAsState(if (on) 1f else 0f, com.karga.android.ui.karga.kit.KargaMotion.arrive(), label = "karga-switch")
+    val haptics = androidx.compose.ui.platform.LocalHapticFeedback.current
+    var was by remember { mutableStateOf(on) }
+    LaunchedEffect(on) {
+        if (was != on) haptics.performHapticFeedback(if (on) HapticFeedbackType.ToggleOn else HapticFeedbackType.ToggleOff)
+        was = on
+    }
+    val track = androidx.compose.ui.graphics.lerp(KargaTokenColors.bgPressed, KargaTokenColors.iconPrimary, at.coerceIn(0f, 1f))
+    val knob = androidx.compose.ui.graphics.lerp(KargaTokenColors.iconSecondary, KargaTokenColors.canvas, at.coerceIn(0f, 1f))
+    Box(Modifier.size(width = 48.dp, height = 28.dp).clip(KargaShapes.pill).background(track, KargaShapes.pill).padding(3.dp)) {
+        Box(Modifier.offset { IntOffset((20.dp.toPx() * at).roundToInt(), 0) }.size(22.dp).clip(CircleShape).background(knob, CircleShape))
     }
 }

@@ -925,7 +925,7 @@ class EveryControlDoesSomethingTest {
     )
 
     companion object {
-        /** What a scene that waits on its own is given before its controls are read: past the 1.2 s a quiet stretch takes to say "Thinking" and the 6 s Settings takes to say "Not reported". */
+        /** What a scene that waits on its own is given before its controls are read: past the 1.2 s a quiet stretch takes to say "Thinking" and the 6 s Settings takes to say "Unknown". */
         private const val QUIET_MS = 7_000L
         /** What a tap is given to land: its reads and motion, short of the 4 s a toast stays. */
         private const val TAP_MS = 150L

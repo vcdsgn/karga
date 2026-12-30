@@ -100,7 +100,7 @@ private val WHITESPACE = Regex("\\s+")
 internal fun routeSlashCommand(name: String, arg: String, catalog: KargaSlashCatalog): KargaCommandRoute {
     val canonical = catalog.canonical(name)
     val shown = "/$canonical"
-    if (canonical in KARGA_NEVER_FORWARDED) return KargaCommandRoute.Refused(KargaSlashCopy.terminalOnly(shown))
+    if (canonical in KARGA_NEVER_FORWARDED) return KargaCommandRoute.Refused(KargaSlashCopy.neverForwarded(canonical, shown))
     if (canonical == KARGA_MODEL_COMMAND) return KargaCommandRoute.ModelSheet
     if (canonical in KARGA_NEW_CHAT_COMMANDS || name.lowercase() in KARGA_NEW_CHAT_COMMANDS) return KargaCommandRoute.NewChat
     if (canonical == KARGA_STOP_COMMAND) return KargaCommandRoute.Stop
@@ -275,14 +275,20 @@ internal object KargaSlashCopy {
         else -> null
     }
 
+    /** A command Karga never passes on: the restart has its own row in Settings (K86), an update belongs to the terminal. */
+    fun neverForwarded(canonical: String, command: String): String =
+        if (canonical.trimStart('/') == "restart") RESTART_IN_SETTINGS else terminalOnly(command)
+
+    const val RESTART_IN_SETTINGS: String = "You can restart Hermes in Settings, under Server."
+
     /** Hermes could not be asked; the command is back in the composer. */
-    const val NOT_ASKED: String = "Hermes could not be reached. The command is back in the composer."
+    const val NOT_ASKED: String = "Couldn’t reach Hermes. Your command is back in the box."
 
     /** A reply is running: the command waits in the composer instead of steering it. */
-    const val REPLY_RUNNING: String = "Hermes is replying. Send the command again once the reply has ended."
+    const val REPLY_RUNNING: String = "Hermes is still replying. Send the command once it’s done."
 
     /** An alias leads back to itself (Hermes' own depth limit, as the legacy screen counts it). */
-    fun aliasLoop(command: String): String = "$command leads back to itself; nothing was run."
+    fun aliasLoop(command: String): String = "$command points back to itself, so nothing ran."
 }
 
 /** A command alias is followed this many times, as Hermes Desktop and the legacy screen limit it. */

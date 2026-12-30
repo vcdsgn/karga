@@ -62,9 +62,9 @@ class FlowFiveScreensTest {
                 device = "Galaxy Z Fold", onStart = { started++ }, dictationReady = false,
             )
         }
-        compose.onNodeWithText("You're connected").assertIsDisplayed()
+        compose.onNodeWithText("You’re in").assertIsDisplayed()
         compose.onNodeWithText(
-            "This phone now talks to Hermes on studio. Dictation isn't set up there; add it any time with karga setup dictation.",
+            "This phone now talks to Hermes on studio. Want to dictate as well? Run karga setup dictation there, any time.",
         ).assertIsDisplayed()
         compose.onNodeWithText("Not set up").assertIsDisplayed()
         compose.onNodeWithText("Start chatting").performClick()

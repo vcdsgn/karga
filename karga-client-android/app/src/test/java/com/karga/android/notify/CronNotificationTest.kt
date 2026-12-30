@@ -38,7 +38,7 @@ class CronNotificationTest {
         val request = NotificationPolicy.cronDelivery(key = "cron:20261002_090000_tip:41")
         assertEquals(NotifChannel.CRON, request.channel)
         assertEquals("cron:20261002_090000_tip:41", request.key)
-        assertEquals("Scheduled job finished", request.title)
+        assertEquals("Automation finished", request.title)
         assertEquals("Open Karga to read the result.", request.preview)
         assertEquals("Open", request.action)
         assertEquals("the words are written once, with every notice's", KargaNotifications.SCHEDULED_JOB.title, request.title)

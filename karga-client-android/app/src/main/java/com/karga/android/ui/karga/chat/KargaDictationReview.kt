@@ -26,7 +26,7 @@ import com.karga.android.ui.karga.kit.KargaSheetHeader
 internal object KargaReviewCopy {
     const val TITLE = "Dictation"
     const val SUBTITLE = "Transcribed and refined on %s"
-    const val NOTE = "Cleanup fixes punctuation, grammar and filler words only. Names, numbers, commands and meaning stay as spoken."
+    const val NOTE = "Clean-up only touches punctuation, grammar and filler words. Names, numbers, commands and meaning stay as you said them."
     /** The review opened from the refined chip (F08.02): the other version is one tap away. */
     const val USE_ORIGINAL = "Use original"
     const val KEEP_REFINED = "Keep refined"

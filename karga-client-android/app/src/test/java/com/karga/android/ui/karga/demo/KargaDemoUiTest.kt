@@ -54,7 +54,7 @@ import org.robolectric.shadows.ShadowDialog
 import com.karga.android.debug.KargaChatRoutePreview
 
 /**
- * K58, on screen: "Try Demo" only where it is offered; the call-to-action sheet's copy and its two ways out; and the
+ * K58, on screen: "Try the demo" only where it is offered; the call-to-action sheet's copy and its two ways out; and the
  * chat over the ready-made conversation, which reads "Demo", opens the sheet on a send and from the menu's other
  * destinations, and ends from the drawer's last line. This runs in both builds.
  */
@@ -148,14 +148,14 @@ class KargaDemoUiTest {
     fun `the welcome screen offers nothing more when the caller passes no way into the demo`() {
         compose.setContent { KargaWelcomeScreen(onScanCode = {}, onPasteLink = {}) }
         compose.onNodeWithText("Scan pairing code").assertIsDisplayed()
-        compose.onNodeWithText("Try Demo").assertDoesNotExist()
+        compose.onNodeWithText("Try the demo").assertDoesNotExist()
     }
 
     @Test
     fun `try demo, where it is offered, sits at the right end of the top bar`() {
         var taps = 0
         compose.setContent { KargaWelcomeScreen(onScanCode = {}, onPasteLink = {}, onTryDemo = { taps++ }) }
-        val label = compose.onNodeWithText("Try Demo").assertIsDisplayed()
+        val label = compose.onNodeWithText("Try the demo").assertIsDisplayed()
         label.performClick()
         compose.runOnIdle { assertEquals(1, taps) }
 
@@ -306,7 +306,7 @@ class KargaDemoUiTest {
         // this conversation's own context: the first conversation's banners are not here
         compose.onNodeWithText("Context is 86% full.").assertDoesNotExist()
         compose.onNodeWithText("Goal · Get the nightly backup green again").assertDoesNotExist()
-        compose.onNodeWithText("Compressed context").assertDoesNotExist()
+        compose.onNodeWithText("Compressed").assertDoesNotExist()
         // the tool row above the card merges its own "Run" with the command; the card's is the last one
         compose.onAllNodesWithText("Run").onLast().performClick()
         compose.onNodeWithText("Start using Karga").assertIsDisplayed()

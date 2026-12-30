@@ -42,20 +42,20 @@ data class KargaRefusalNotice(val title: String, val body: String)
  */
 fun kargaRefusalNotice(reason: Refusal): KargaRefusalNotice? = when (reason) {
     Refusal.SignatureRejected -> KargaRefusalNotice(
-        "Phone key not verified",
-        "The server couldn\u2019t verify this phone\u2019s key. Start again with a fresh code.",
+        "The server didn’t recognise this phone",
+        "Its key couldn’t be verified. Start again with a fresh code.",
     )
     Refusal.NoSession -> KargaRefusalNotice(
-        "Code is no longer active",
-        "Run karga pair on your server, then scan the new code.",
+        "That code no longer works",
+        "Run karga pair on your server and scan the new one.",
     )
     Refusal.BadRequest -> KargaRefusalNotice(
-        "Pairing request refused",
-        "Get a new pairing code from the server for this phone.",
+        "The server said no",
+        "Run karga pair there for a new code, then try again.",
     )
     Refusal.RateLimited -> KargaRefusalNotice(
         "Too many attempts",
-        "Wait before trying to pair again.",
+        "Give it a minute, then pair again.",
     )
     Refusal.Expired, Refusal.AlreadyPaired -> null
 }

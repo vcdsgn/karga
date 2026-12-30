@@ -39,6 +39,29 @@ internal fun skillGroupsOf(categories: Map<String, List<String>>): List<SkillGro
 internal fun toolsetDescription(set: ToolsetSummary): String =
     if (set.description.trim().equals("Plugin toolset: ${set.name}", ignoreCase = true)) "Plugin" else set.description.trim()
 
+/** A toolset wears the glyph its tools have in the chat; one this app has never heard of has the plain tool's. */
+internal fun toolsetGlyph(name: String): Int = when (name.removePrefix("hermes-")) {
+    "terminal" -> R.drawable.karga_tool_terminal
+    "file", "files" -> R.drawable.karga_tool_folder
+    "web" -> R.drawable.karga_tool_web
+    "search", "x_search" -> R.drawable.karga_tool_search
+    "browser" -> R.drawable.karga_tool_browser
+    "code_execution" -> R.drawable.karga_tool_code
+    "vision" -> R.drawable.karga_tool_look
+    "image_gen" -> R.drawable.karga_tool_image
+    "video", "video_gen" -> R.drawable.karga_tool_video
+    "tts" -> R.drawable.karga_tool_voice
+    "skills" -> R.drawable.karga_tool_skill
+    "todo" -> R.drawable.karga_tool_todo
+    "memory" -> R.drawable.karga_tool_memory
+    "session_search" -> R.drawable.karga_tool_find
+    "clarify" -> R.drawable.karga_tool_ask
+    "delegation" -> R.drawable.karga_tool_delegate
+    "cronjob" -> R.drawable.karga_tool_schedule
+    "computer_use" -> R.drawable.karga_tool_pointer
+    else -> R.drawable.karga_tool_other
+}
+
 internal fun toolsetDetail(toolCount: Int): String = if (toolCount == 1) "1 tool" else "$toolCount tools"
 
 /** The state line for an MCP server, from its runtime state. Copy is a decision to confirm. */
@@ -69,6 +92,9 @@ internal fun KargaCapabilitiesScreen(
     loadingTabs: Set<Int> = emptySet(),
     /** A toolset's switch: on or off for new chats. Null: the switches only report. */
     onToolset: ((ToolsetSummary) -> Unit)? = null,
+    /** The tabs whose read got no answer: they say so, and [onRetry] reads again. A tab with nothing in it says that. */
+    failedTabs: Set<Int> = emptySet(),
+    onRetry: () -> Unit = {},
 ) {
     Column(modifier.fillMaxSize().background(KargaTokenColors.canvas)) {
         KargaTopBar(title = KargaChatsCopy.CAPABILITIES, onBack = onBack)
@@ -80,13 +106,15 @@ internal fun KargaCapabilitiesScreen(
                 KargaSettingsGroup(label = null) {
                     com.karga.android.ui.karga.kit.KargaSkeletonList(count = 6, rowHeight = 56.dp, subtitle = tab != 0, leading = true, modifier = Modifier.padding(horizontal = 12.dp))
                 }
+            } else if (tab in failedTabs) {
+                KargaBlank(KargaCapabilityCopy.failed(tab), onRetry = onRetry)
             } else when (tab) {
                 // Skills, MCP and memory are lists, not menus (F23): no page opens from a row, so a row takes no tap
-                0 -> groups.forEach { group ->
+                0 -> if (groups.isEmpty()) KargaBlank(KargaCapabilityCopy.NO_SKILLS, KargaCapabilityCopy.NO_SKILLS_BODY) else groups.forEach { group ->
                     KargaSettingsGroup(label = group.category) {
                         group.names.forEach { name ->
-                            // the row glyph is a decision to confirm (requests section 30): the generic bulb
-                            KargaSettingsRow(icon = R.drawable.karga_chat_bulb, label = name, end = KargaSettingEnd.None)
+                            // no glyph: the same one on every row would say nothing
+                            KargaSettingsRow(icon = null, label = name, end = KargaSettingEnd.None)
                         }
                     }
                 }
@@ -100,7 +128,7 @@ internal fun KargaCapabilitiesScreen(
                     KargaSettingsGroup(label = null) {
                     toolsets.forEach { set ->
                         KargaSettingsRow(
-                            icon = R.drawable.karga_chat_wand,
+                            icon = toolsetGlyph(set.name),
                             label = set.label,
                             detail = listOf(toolsetDescription(set), toolsetDetail(set.toolCount)).filter { it.isNotBlank() }.joinToString(" \u00b7 "),
                             detailMaxLines = 2,
@@ -111,10 +139,10 @@ internal fun KargaCapabilitiesScreen(
                     }
                     }
                 }
-                2 -> KargaSettingsGroup(label = null) {
+                2 -> if (mcpServers.isEmpty()) KargaBlank(KargaCapabilityCopy.NO_MCP, KargaCapabilityCopy.NO_MCP_BODY) else KargaSettingsGroup(label = null) {
                     mcpServers.forEach { server ->
                         KargaSettingsRow(
-                            icon = R.drawable.karga_chat_globe,
+                            icon = R.drawable.karga_tool_connect,
                             label = server.name,
                             detail = mcpStatusLine(server.connected, server.needsAuth, server.disabled),
                             end = KargaSettingEnd.Value(server.transport),
@@ -125,7 +153,7 @@ internal fun KargaCapabilitiesScreen(
                     val active = memory.providers.firstOrNull { it.name == memory.active }
                     KargaSettingsGroup(label = "Active") {
                         KargaSettingsRow(
-                            icon = R.drawable.karga_chat_bulb,
+                            icon = R.drawable.karga_tool_memory,
                             label = if (memory.active.isBlank()) "Built-in memory" else memoryProviderTitle(memory.active),
                             detail = active?.description?.ifBlank { null },
                             end = active?.let { KargaSettingEnd.Value(memoryStatusLabel(it.status)) } ?: KargaSettingEnd.None,
@@ -134,16 +162,16 @@ internal fun KargaCapabilitiesScreen(
                     KargaSettingsGroup(label = "Built-in memory") {
                         memory.builtinFiles.forEach { (key, bytes) ->
                             KargaSettingsRow(
-                                icon = R.drawable.karga_chat_bulb,
+                                icon = R.drawable.karga_tool_read,
                                 label = builtinFileLabel(key),
                                 end = KargaSettingEnd.Value(attachmentSizeLabel(bytes)),
                             )
                         }
                     }
-                    KargaSettingsGroup(label = "Providers") {
+                    if (memory.providers.isNotEmpty()) KargaSettingsGroup(label = "Providers") {
                         memory.providers.forEach { provider ->
                             KargaSettingsRow(
-                                icon = R.drawable.karga_chat_bulb,
+                                icon = null,
                                 label = memoryProviderTitle(provider.name),
                                 detail = provider.description.ifBlank { null },
                                 end = KargaSettingEnd.Value(memoryStatusLabel(provider.status)),

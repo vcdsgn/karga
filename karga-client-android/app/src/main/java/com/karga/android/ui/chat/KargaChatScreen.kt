@@ -96,10 +96,10 @@ import kotlinx.coroutines.delay
 
 /** Copy for states the Figma does not draw yet (see docs/design/karga-android-design-requests.md). */
 internal object KargaChatStateCopy {
-    const val INTERRUPTED = "Reply interrupted. Your message is still here."
+    const val INTERRUPTED = "That reply got cut off. Your message is still here."
 
     /** The plain account for a failed turn Hermes wrote no reason for (karga-dev #13). */
-    const val FAILED = "Reply failed. Your message is still here."
+    const val FAILED = "That reply didn’t make it. Your message is still here."
 
     /**
      * What a failed turn's banner says: Hermes' own account when it sent one (its `error` copy: a title, a

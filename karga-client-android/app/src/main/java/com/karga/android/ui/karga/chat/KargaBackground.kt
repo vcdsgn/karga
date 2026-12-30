@@ -36,7 +36,7 @@ import com.karga.android.ui.karga.kit.KargaTopBar
 
 /** Copy for background work (Figma F15.01–F15.05). Quoted strings are verbatim from the frames. */
 internal object KargaBackgroundCopy {
-    const val BANNER = "Running in the background. You can keep chatting."
+    const val BANNER = "Working in the background. Keep chatting."
     const val VIEW_TASK = "View task"
     const val TASKS = "Tasks"
     const val NEEDS_YOU = "Needs you"

@@ -8,7 +8,7 @@ internal object KargaConnectionCopy {
     /** V, 2026-11-26: nothing was connected before a run's first connection, so it does not say "re". */
     const val CONNECTING = "Connecting to the server\u2026"
     const val RECONNECTING = "Reconnecting to the server\u2026"
-    const val UNREACHABLE = "Can't reach the server. Your message is still here."
+    const val UNREACHABLE = "Can’t reach your server. Your message is still here."
 }
 
 /**

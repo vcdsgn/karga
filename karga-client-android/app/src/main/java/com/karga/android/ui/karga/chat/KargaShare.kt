@@ -22,11 +22,11 @@ import kotlinx.coroutines.flow.collectLatest
 /** BL-20: the composer's lines for a share from another app. */
 internal object KargaShareCopy {
     /** Whatever is kept waits for the connection. */
-    const val WHEN_CONNECTED = "What you shared is added when you're connected."
+    const val WHEN_CONNECTED = "What you shared gets added once you’re connected."
     /** A file waits behind a reply, or behind a message that waits. */
-    const val WHEN_REPLY_ENDED = "The shared file is added when the reply has ended."
+    const val WHEN_REPLY_ENDED = "The file you shared gets added when this reply ends."
     /** [count] is the most files one share reads. */
-    fun tooMany(count: Int): String = "Only the first $count shared files were added."
+    fun tooMany(count: Int): String = "Only the first $count files made it in."
 
     /**
      * How long what was shared must have waited for the connection before the line says so: an app back from the

@@ -55,13 +55,13 @@ internal object KargaPairingCopy {
     /** F01.08 starting and F01.09 no feed. */
     const val SCAN_STARTING = "Starting camera…"
     const val SCAN_STARTING_HINT = "Keep the code in view."
-    const val SCAN_NO_FEED = "No camera feed"
+    const val SCAN_NO_FEED = "The camera isn’t showing anything"
     const val SCAN_NO_FEED_HINT = "Paste the pairing code instead, or close the scanner."
     const val SCAN_PASTE_CODE = "Paste pairing code"
     const val CONFIRM_TITLE = "Pair this phone"
     const val CONFIRM_HEADLINE = "Connect to %s?"
     const val CONFIRM_HEADLINE_UNKNOWN = "Connect to this server?"
-    const val CONFIRM_BODY = "Check that this is your server before you pair."
+    const val CONFIRM_BODY = "Make sure this is your server before you pair."
     const val CONFIRM_NAME_LABEL = "Name this phone"
     const val CONFIRM_NAME_HELPER = "Shown on the server in karga devices."
     const val CONFIRM_PAIR = "Pair with %s"
@@ -69,13 +69,13 @@ internal object KargaPairingCopy {
     const val CANCEL = "Cancel"
     const val PAIRING_TITLE = "Pairing with %s…"
     const val PAIRING_TITLE_UNKNOWN = "Pairing…"
-    const val PAIRING_BODY = "Creating this phone's key and checking Hermes."
-    const val PAIRED_HEADLINE = "You're connected"
-    const val PAIRED_BODY = "This phone now talks to Hermes on %s. Dictation is ready; Karga asks for the microphone the first time you use it."
+    const val PAIRING_BODY = "Making a key for this phone and checking in with Hermes."
+    const val PAIRED_HEADLINE = "You’re in"
+    const val PAIRED_BODY = "This phone now talks to Hermes on %s. Dictation is ready too; Karga asks for the microphone the first time you use it."
     /** Dictation state not shared by the pairing contract yet: no readiness claim and no setup nag (handoff row 13). */
     const val PAIRED_BODY_UNKNOWN = "This phone now talks to Hermes on %s. Karga asks for the microphone the first time you use it."
     /** F05.02: the server has no dictation set up. Copy from the frame; the command is printed as shown. */
-    const val PAIRED_BODY_NO_DICTATION = "This phone now talks to Hermes on %s. Dictation isn't set up there; add it any time with karga setup dictation."
+    const val PAIRED_BODY_NO_DICTATION = "This phone now talks to Hermes on %s. Want to dictate as well? Run karga setup dictation there, any time."
     const val PAIRED_START = "Start chatting"
 }
 

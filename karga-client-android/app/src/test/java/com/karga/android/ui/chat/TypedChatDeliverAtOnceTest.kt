@@ -163,6 +163,6 @@ class TypedChatDeliverAtOnceTest {
 
     @Test
     fun `the line under a waiting message is the one Flow 44 draws`() {
-        assertEquals("Queued · sends after this reply", KargaChatCopy.QUEUED_LINE)
+        assertEquals("Queued · goes after this reply", KargaChatCopy.QUEUED_LINE)
     }
 }

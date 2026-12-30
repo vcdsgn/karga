@@ -122,10 +122,10 @@ class FailedTurnStateTest {
             "The model provider is rate-limiting requests (openai). Your message was not answered.\nDetails: 429 Too Many Requests",
             KargaChatStateCopy.failed(hermes),
         )
-        assertEquals("Reply failed. Your message is still here.", KargaChatStateCopy.failed(null))
-        assertEquals("Reply failed. Your message is still here.", KargaChatStateCopy.failed("  "))
+        assertEquals("That reply didn’t make it. Your message is still here.", KargaChatStateCopy.failed(null))
+        assertEquals("That reply didn’t make it. Your message is still here.", KargaChatStateCopy.failed("  "))
         // a reason that is only a terminal hint still gets the plain account, never an empty banner
-        assertEquals("Reply failed. Your message is still here.", KargaChatStateCopy.failed("Send /retry, or switch with /model."))
+        assertEquals("That reply didn’t make it. Your message is still here.", KargaChatStateCopy.failed("Send /retry, or switch with /model."))
     }
 }
 
@@ -155,7 +155,7 @@ class FailedTurnScreenTest {
         val reason = "The model provider is rate-limiting requests (openai). Your message was not answered.\nDetails: 429 Too Many Requests"
         show(TypedChatTurn("Check the backups", status = TypedChatTurn.Status.Failed, failure = reason)) { retried++ }
         compose.onNodeWithText(reason).assertIsDisplayed()
-        compose.onNodeWithText("Reply interrupted. Your message is still here.").assertDoesNotExist()
+        compose.onNodeWithText("That reply got cut off. Your message is still here.").assertDoesNotExist()
         compose.onNodeWithText("Retry").performClick()
         assertEquals(1, retried)
     }
@@ -163,7 +163,7 @@ class FailedTurnScreenTest {
     @Test
     fun `a failed turn without an account gets the plain one`() {
         show(TypedChatTurn("Check the backups", status = TypedChatTurn.Status.Failed))
-        compose.onNodeWithText("Reply failed. Your message is still here.").assertIsDisplayed()
+        compose.onNodeWithText("That reply didn’t make it. Your message is still here.").assertIsDisplayed()
     }
 
     @Test

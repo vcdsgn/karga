@@ -50,14 +50,22 @@ internal fun KargaCapabilitiesHost(
     var memory by remember { mutableStateOf<MemoryStatus?>(null) }
     // the four reads run side by side (they used to wait on each other), each tab on placeholders until its own answers
     var loadingTabs by remember { mutableStateOf(setOf(0, 1, 2, 3)) }
-    LaunchedEffect(open) {
+    var failedTabs by remember { mutableStateOf(setOf<Int>()) }
+    var attempt by remember { mutableStateOf(0) }
+    LaunchedEffect(open, attempt) {
         if (open) {
             loadingTabs = setOf(0, 1, 2, 3)
+            failedTabs = emptySet()
+            // an answer that did not come is said as that, never as an empty list
+            fun read(tab: Int, answered: Boolean) {
+                if (!answered) failedTabs = failedTabs + tab
+                loadingTabs = loadingTabs - tab
+            }
             kotlinx.coroutines.coroutineScope {
-                launch { skillGroups = chat.skills() ?: emptyList(); loadingTabs = loadingTabs - 0 }
-                launch { toolsets = chat.toolsets(profile) ?: emptyList(); loadingTabs = loadingTabs - 1 }
-                launch { mcpServers = chat.mcpServers() ?: emptyList(); loadingTabs = loadingTabs - 2 }
-                launch { memory = chat.memory(); loadingTabs = loadingTabs - 3 }
+                launch { val it = chat.skills(); skillGroups = it.orEmpty(); read(0, it != null) }
+                launch { val it = chat.toolsets(profile); toolsets = it.orEmpty(); read(1, it != null) }
+                launch { val it = chat.mcpServers(); mcpServers = it.orEmpty(); read(2, it != null) }
+                launch { memory = chat.memory(); read(3, memory != null) }
             }
         }
     }
@@ -74,6 +82,8 @@ internal fun KargaCapabilitiesHost(
             onBack = { onOpen(false) },
             modifier = Modifier.windowInsetsPadding(WindowInsets.systemBars),
             loadingTabs = loadingTabs,
+            failedTabs = failedTabs,
+            onRetry = { attempt++ },
             // on at once, back if Hermes refuses: the switch never claims a state the server does not have
             onToolset = { set ->
                 val want = !set.enabled
@@ -105,7 +115,12 @@ internal fun KargaCapabilitiesHost(
 
 internal object KargaCapabilityCopy {
     /** Over the Tools list: what its switches change (V, 2026-11-26: "hermes-telegram looks off but I use it"). */
-    const val TOOLS_SCOPE = "Tools for chats from this app and the terminal. Telegram and other platforms keep their own."
+    const val TOOLS_SCOPE = "For chats from this app and the terminal. Telegram and other channels keep their own."
+    const val NO_SKILLS = "No skills yet"
+    const val NO_SKILLS_BODY = "Skills are how-tos your bot writes or you install. They show up here."
+    const val NO_MCP = "No MCP servers"
+    const val NO_MCP_BODY = "Add one to Hermes on your server, and it shows up here."
+    fun failed(tab: Int): String = "Couldn’t load " + listOf("the skills", "the tools", "the MCP servers", "the memory")[tab]
     fun toolsetFailed(name: String, on: Boolean): String =
-        "Hermes did not turn $name ${if (on) "on" else "off"}. Try again."
+        "Hermes didn’t turn $name ${if (on) "on" else "off"}. Try again."
 }

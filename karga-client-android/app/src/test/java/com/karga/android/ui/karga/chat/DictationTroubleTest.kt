@@ -143,7 +143,7 @@ class DictationTroubleTest {
     fun `F09 04 speech outage shows the banner and an unmicked composer`() {
         val taps = Taps()
         screen(TypedChatState(), taps, speech = KargaSpeech.Unavailable)
-        compose.onNodeWithText("Dictation is unavailable: the speech endpoint on studio isn't responding.").assertIsDisplayed()
+        compose.onNodeWithText("Dictation is down: the speech service on studio isn’t answering.").assertIsDisplayed()
         compose.onNodeWithText(KargaTroubleCopy.RETRY).performClick()
         compose.waitForIdle()
         assertEquals(1, taps.retrySpeech)

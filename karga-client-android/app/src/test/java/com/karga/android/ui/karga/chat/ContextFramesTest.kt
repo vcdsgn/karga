@@ -57,7 +57,7 @@ class ContextFramesTest {
         compose.onNodeWithText("88% · 176k / 200k").assertIsDisplayed()
         CONTEXT_ROWS.forEach { compose.onNodeWithText(it.label).assertIsDisplayed() }
         compose.onNodeWithText("Compress conversation").assertIsDisplayed()
-        compose.onNodeWithText("Older turns are summarized; recent turns stay word for word.").assertIsDisplayed()
+        compose.onNodeWithText("Older messages become a summary. Recent ones stay word for word.").assertIsDisplayed()
         save("F21.02-context-sheet")
     }
 
@@ -77,7 +77,7 @@ class ContextFramesTest {
     @Test
     fun `F21 03 while compressing the row says so without a turn count, and the composer is busy`() {
         compose.setContent { ContextFlowScene(ContextFrame.Compressing) }
-        compose.onNodeWithText("Compressing context").assertIsDisplayed()
+        compose.onNodeWithText("Compressing…").assertIsDisplayed()
         // BL-65: Hermes says how many turns it summarized only when it answers, so nothing is counted while it runs
         compose.onAllNodesWithText("42 older turns").assertCountEquals(0)
         save("F21.03-compressing")
@@ -86,9 +86,9 @@ class ContextFramesTest {
     @Test
     fun `F21 04 after compression the saving and the new level are shown`() {
         compose.setContent { ContextFlowScene(ContextFrame.Compressed) }
-        compose.onNodeWithText("Compressed context").assertIsDisplayed()
+        compose.onNodeWithText("Compressed").assertIsDisplayed()
         compose.onNodeWithText("176k → 38k tokens · 42 turns summarized").assertIsDisplayed()
-        compose.onNodeWithText("Context at 19%. Recent turns kept word for word.").assertIsDisplayed()
+        compose.onNodeWithText("Context is at 19%. Recent messages are untouched.").assertIsDisplayed()
         save("F21.04-compressed")
     }
 }

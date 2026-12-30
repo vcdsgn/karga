@@ -38,7 +38,7 @@ internal const val BG_RESULT = "One policy for nas, pi and studio: • 7 daily, 
 internal const val BG_TASK = "Review backup retention"
 
 internal val BG_SECTIONS = listOf(
-    KargaTaskSection(KargaBackgroundCopy.NEEDS_YOU, listOf(KargaTaskItem("Rotate the Grafana API key", "Waiting for approval", KargaTaskState.Waiting))),
+    KargaTaskSection(KargaBackgroundCopy.NEEDS_YOU, listOf(KargaTaskItem("Rotate the Grafana API key", "Waiting for your OK", KargaTaskState.Waiting))),
     KargaTaskSection(
         KargaBackgroundCopy.RUNNING_SECTION,
         listOf(

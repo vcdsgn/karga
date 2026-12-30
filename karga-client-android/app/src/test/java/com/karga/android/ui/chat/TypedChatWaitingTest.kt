@@ -302,7 +302,7 @@ class TypedChatWaitingTest {
 
     @Test
     fun `the lines are the ones the issues ask for`() {
-        assertEquals("Queued · sends after this reply", KargaChatCopy.QUEUED_LINE)
+        assertEquals("Queued · goes after this reply", KargaChatCopy.QUEUED_LINE)
         assertEquals("Edit", KargaChatCopy.EDIT_QUEUED)
         assertEquals("Edit queued message", KargaChatCopy.EDIT_QUEUED_MESSAGE)
         assertEquals("Queue a message", KargaChatCopy.QUEUE_A_MESSAGE)

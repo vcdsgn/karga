@@ -92,7 +92,7 @@ class FlowTwoFourScreensTest {
         var pasted = 0
         compose.setContent { KargaExpiredScreen(serverName = "studio", onScanAgain = { again++ }, onPasteLink = { pasted++ }) }
         compose.onNodeWithText("This code has expired").assertIsDisplayed()
-        compose.onNodeWithText("Run karga pair on studio again, then scan the new code.").assertIsDisplayed()
+        compose.onNodeWithText("Run karga pair on studio again and scan the new code.").assertIsDisplayed()
         compose.onNodeWithText("Scan again").performClick()
         compose.onNodeWithText("Paste a link instead").performClick()
         assertEquals(1, again)

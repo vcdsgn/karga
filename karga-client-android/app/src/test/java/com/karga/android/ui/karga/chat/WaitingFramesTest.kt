@@ -175,13 +175,13 @@ class WaitingFramesTest {
     @Test
     fun `F44 07 the line about the composer is the plain notice, shown whole`() {
         val turn = TypedChatTurn(question, reply = "The backup disk is full.", status = TypedChatTurn.Status.Complete)
-        screen(TypedChatState(turns = listOf(turn), draft = "What's wrong with this rack?", composerNote = KargaChatCopy.ATTACH_FAILED_NOTE))
-        compose.onNodeWithText(KargaChatCopy.ATTACH_FAILED_NOTE).assertIsDisplayed().shownWhole(lines = 2)
+        screen(TypedChatState(turns = listOf(turn), draft = "What's wrong with this rack?", composerNote = KargaChatCopy.PICTURE_NOT_ON_PHONE_NOTE))
+        compose.onNodeWithText(KargaChatCopy.PICTURE_NOT_ON_PHONE_NOTE).assertIsDisplayed().shownWhole(lines = 2)
         // nothing to open: it is not Hermes' notice with a chevron, and not a warning
-        compose.onNodeWithText(KargaChatCopy.ATTACH_FAILED_NOTE).assertHasNoClickAction()
-        assertEquals(KargaTokenColors.textSecondary, layout(KargaChatCopy.ATTACH_FAILED_NOTE).layoutInput.style.color)
+        compose.onNodeWithText(KargaChatCopy.PICTURE_NOT_ON_PHONE_NOTE).assertHasNoClickAction()
+        assertEquals(KargaTokenColors.textSecondary, layout(KargaChatCopy.PICTURE_NOT_ON_PHONE_NOTE).layoutInput.style.color)
         // under the last turn, over the composer's draft
-        val notice = compose.onNodeWithText(KargaChatCopy.ATTACH_FAILED_NOTE).fetchSemanticsNode().boundsInRoot
+        val notice = compose.onNodeWithText(KargaChatCopy.PICTURE_NOT_ON_PHONE_NOTE).fetchSemanticsNode().boundsInRoot
         val reply = compose.onNodeWithText("The backup disk is full.").fetchSemanticsNode().boundsInRoot
         val draft = compose.onNodeWithText("What's wrong with this rack?").fetchSemanticsNode().boundsInRoot
         assertTrue(reply.bottom < notice.top && notice.bottom < draft.top)

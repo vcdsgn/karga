@@ -73,7 +73,7 @@ internal object KargaModelCopy {
     /** F35.02: under the row of a switch on its way. */
     const val SWITCHING_DETAIL = "Switching\u2026 loading this chat"
 
-    const val REASONING_FAILED = "Hermes did not change the reasoning display. Try again."
+    const val REASONING_FAILED = "Couldn’t change that. Try again."
     /** The sheet's title (F18.02): a pick here changes this chat; the footer can make it the default. */
     const val TITLE = "Model"
     const val MODELS = "Models"
@@ -81,13 +81,13 @@ internal object KargaModelCopy {
     const val EFFORT = "Reasoning"
     const val SHOW_REASONING = "Show reasoning in chat"
     /** Shown when the server refuses a model switch or an effort change. Decision to confirm: the words. */
-    const val SWITCH_FAILED = "Could not switch the model. Try again."
+    const val SWITCH_FAILED = "Couldn’t switch the model. Try again."
     /** The sheet's own line under the segments (K74): Hermes refused the pick, or never answered it. */
-    const val EFFORT_FAILED = "Could not change the reasoning effort. Try again."
+    const val EFFORT_FAILED = "Couldn’t change the reasoning effort. Try again."
     /** Shown in the menu while the list loads, when it cannot load, and when the server reports no models. Decision to confirm: the words. */
     const val MODELS_LOADING = "Loading models\u2026"
-    const val MODELS_FAILED = "Could not load the models. Close the menu and open it again."
-    const val MODELS_NONE = "The server reports no models. Sign in to a provider on the server."
+    const val MODELS_FAILED = "Couldn’t load the models. Close this and open it again."
+    const val MODELS_NONE = "No models yet. Sign in to a provider on your server."
     /** The provider level of the menu (F18.02): providers first, then the models of the one opened. Decision to confirm: the words. */
     const val PROVIDERS = "Providers"
     const val MORE_MODELS = "More models"
@@ -120,18 +120,18 @@ internal object KargaModelCopy {
         val named = model.trim().takeIf { it.isNotEmpty() }
         val fallback = if (forDefault) DEFAULT_FAILED else SWITCH_FAILED
         return when (code) {
-            "model_resolution_failed" -> if (named != null) "Hermes could not resolve $named." else fallback
-            "permission_denied" -> note ?: "Hermes refused this change."
-            "profile_mismatch" -> "This profile cannot be changed here."
-            "revision_conflict", "stale_revision", "stale_generation" -> "This chat changed while switching. Try again."
-            "not_found" -> "This chat is no longer on the server. Try again."
+            "model_resolution_failed" -> if (named != null) "Hermes couldn’t find $named." else fallback
+            "permission_denied" -> note ?: "Hermes said no to this change."
+            "profile_mismatch" -> "This bot can’t be changed here."
+            "revision_conflict", "stale_revision", "stale_generation" -> "The chat moved on while switching. Try again."
+            "not_found" -> "This chat is gone from the server."
             "invalid_params" -> note ?: fallback
             null -> note ?: fallback
             else -> {
                 val cause = note ?: code.replace('_', ' ')
                 when {
-                    forDefault && named != null -> "Could not save $named as default ($cause)."
-                    named != null -> "Could not switch to $named ($cause)."
+                    forDefault && named != null -> "Couldn’t save $named as default ($cause)."
+                    named != null -> "Couldn’t switch to $named ($cause)."
                     else -> cause
                 }
             }
@@ -142,12 +142,12 @@ internal object KargaModelCopy {
     const val DEFAULT_TITLE = "Make this your default?"
     const val CANCEL = "Cancel"
     const val SET_DEFAULT_SHORT = "Set default"
-    const val DEFAULT_SAVED_TOAST = "Default saved for new chats"
+    const val DEFAULT_SAVED_TOAST = "Saved. New chats start with this model."
     /** Decision to confirm: the words. Hermes holds a default set while a reply is running until the reply ends. */
-    const val DEFAULT_DEFERRED_TOAST = "Default saves when this reply ends."
-    const val DEFAULT_FAILED = "Hermes did not save the default. Try again."
+    const val DEFAULT_DEFERRED_TOAST = "It becomes the default when this reply ends."
+    const val DEFAULT_FAILED = "Couldn’t save the default. Try again."
     /** DG6 §24: efforts the model reports, and a current value the server has not reported. */
-    const val EFFORT_UNKNOWN = "Not reported"
+    const val EFFORT_UNKNOWN = "Unknown"
 }
 
 /** The sheet's line under the effort segments when a pick did not land (K74); tagged so a test can tell it from a toast. */

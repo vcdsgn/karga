@@ -130,7 +130,7 @@ class SetupFramesTest {
     fun `F27 03 unpairing names the server and says the key is revoked`() {
         compose.setContent { SetupFlowScene(SetupFrame.Unpair) }
         compose.onNodeWithText("Unpair from studio?").assertIsDisplayed()
-        compose.onNodeWithText("This phone's key is revoked on studio. Chats stay on the server. Notifications from this server stop.").assertIsDisplayed()
+        compose.onNodeWithText("studio drops this phone’s key, and its notifications stop. Your chats stay on the server.").assertIsDisplayed()
         compose.onNodeWithText("Cancel").assertIsDisplayed()
         compose.onNodeWithText("Unpair").assertIsDisplayed()
         save("F27.03-unpair")

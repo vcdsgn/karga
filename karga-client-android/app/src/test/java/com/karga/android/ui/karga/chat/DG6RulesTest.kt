@@ -112,7 +112,7 @@ class DG6ViewRulesTest {
                 onSelect = {}, onEffort = {}, onToggleReasoning = {}, onClose = {},
             )
         }
-        compose.onNodeWithText("Not reported").assertIsDisplayed()
+        compose.onNodeWithText("Unknown").assertIsDisplayed()
         compose.onAllNodesWithText("Medium").assertCountEquals(0)
     }
 
@@ -220,7 +220,7 @@ class DG6BatchDViewTest {
     @Test
     fun `switches the server has not reported read as not reported, never on`() {
         compose.setContent { CapabilityScene(CapabilityTab.Skills) }
-        compose.onAllNodesWithText("Not reported").assertCountEquals(5)
+        compose.onAllNodesWithText("Unknown").assertCountEquals(5)
     }
 
     @Test

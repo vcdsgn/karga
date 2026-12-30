@@ -119,16 +119,16 @@ internal object KargaBotsCopy {
     const val PINNED = "Pinned"
     const val TRY_AGAIN = "Try again"
     const val UNDO = "Undo"
-    const val NOTIFICATIONS_OFF_SUFFIX = " · Notifications off"
+    const val NOTIFICATIONS_OFF_LINE = "notifications off"
     fun profileLine(bot: String, server: String) = "Hermes profile $bot on $server"
     fun defaultLine(bot: String, server: String) = "$DEFAULT_BOT · ${profileLine(bot, server)}"
     fun hiddenLine(bot: String, server: String) = "${profileLine(bot, server)} · hidden"
-    fun hiddenToast(bot: String) = "$bot is hidden. It stays in Settings › Bots."
+    fun hiddenToast(bot: String) = "$bot is hidden. Find it in Settings › Bots."
     fun settingsIntro(server: String) =
-        "The Hermes profiles on $server. Pin, hide and mute them here, or with a long-press on the rail. These choices stay on this phone."
+        "The Hermes profiles on $server. Pin, hide or mute them here, or long-press one on the rail. It only changes this phone."
     fun notRunningTitle(bot: String) = "$bot isn’t running"
     fun notRunningBody(bot: String, server: String) =
-        "$server lists the Hermes profile $bot, but nothing answers for it. Karga never starts Hermes: start $bot on $server, then try again."
+        "$server knows the Hermes profile $bot, but nothing answers for it. Karga can’t start it for you: start $bot on $server, then try again."
     fun backTo(bot: String) = "Back to $bot"
     fun leftToast(bot: String, server: String, backTo: String) = "$bot is no longer on $server. You’re back in $backTo."
     fun newChatHeadline(bot: String) = "What should $bot do?"
@@ -145,10 +145,10 @@ internal object KargaBotsCopy {
             row.isDefault -> DEFAULT_BOT
             row.hidden -> HIDDEN + if (row.running) "" else " · ${notRunning(server)}"
             row.pinned -> PINNED
-            else -> ON_THE_RAIL
+            else -> null // the section already says it is on the rail
         }
-        val withRunning = if (!row.running && !row.hidden) "$base · ${notRunning(server)}" else base
-        return withRunning + if (row.muted) NOTIFICATIONS_OFF_SUFFIX else ""
+        return listOfNotNull(base, notRunning(server).takeIf { !row.running && !row.hidden }, NOTIFICATIONS_OFF_LINE.takeIf { row.muted })
+            .joinToString(" · ").replaceFirstChar { it.uppercase() }
     }
 }
 
@@ -354,7 +354,8 @@ private fun KargaBotSettingsRow(row: KargaBotRow, server: String, active: Boolea
         KargaBotAvatar(row.name, 32.dp, faded = !row.running && !row.hidden)
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             BasicText(row.name, style = KargaTokenType.body.copy(color = KargaTokenColors.textPrimary), maxLines = 1, overflow = TextOverflow.Ellipsis)
-            BasicText(KargaBotsCopy.rowLine(row, server), style = KargaTokenType.caption.copy(color = KargaTokenColors.textSecondary), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            val line = KargaBotsCopy.rowLine(row, server)
+            if (line.isNotEmpty()) BasicText(line, style = KargaTokenType.caption.copy(color = KargaTokenColors.textSecondary), maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         KargaRowMark(row.mark)
         if (active) {

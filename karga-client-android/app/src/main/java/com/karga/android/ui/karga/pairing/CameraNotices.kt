@@ -11,8 +11,8 @@ import com.karga.android.ui.karga.kit.KargaSheetHost
 
 /** Copy from Figma F01.10. */
 internal object KargaCameraBlockedCopy {
-    const val TITLE = "Camera access is off"
-    const val BODY = "Allow camera access in Android settings to scan, or paste the same pairing code."
+    const val TITLE = "The camera is off for Karga"
+    const val BODY = "Turn it on in Android settings to scan, or paste the pairing link instead."
     const val SCAN_AGAIN = "Scan again"
     const val PASTE = "Paste a link instead"
 }

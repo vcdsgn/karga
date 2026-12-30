@@ -48,9 +48,11 @@ class KargaBotsViewTest {
     fun `the lines of Settings › Bots`() {
         assertEquals("Default bot", KargaBotsCopy.rowLine(KargaBotRow("karga", isDefault = true), "studio"))
         assertEquals("Pinned", KargaBotsCopy.rowLine(KargaBotRow("dev", pinned = true), "studio"))
-        assertEquals("On the rail · Notifications off", KargaBotsCopy.rowLine(KargaBotRow("dev", muted = true), "studio"))
+        assertEquals("the section says it is on the rail", "", KargaBotsCopy.rowLine(KargaBotRow("dev"), "studio"))
+        assertEquals("Notifications off", KargaBotsCopy.rowLine(KargaBotRow("dev", muted = true), "studio"))
+        assertEquals("Pinned · not running on studio · notifications off", KargaBotsCopy.rowLine(KargaBotRow("dev", pinned = true, running = false, muted = true), "studio"))
         assertEquals("Hidden · not running on studio", KargaBotsCopy.rowLine(KargaBotRow("lab", hidden = true, running = false), "studio"))
-        assertEquals("lab is hidden. It stays in Settings › Bots.", KargaBotsCopy.hiddenToast("lab"))
+        assertEquals("lab is hidden. Find it in Settings › Bots.", KargaBotsCopy.hiddenToast("lab"))
         assertEquals("lab is no longer on studio. You’re back in karga.", KargaBotsCopy.leftToast("lab", "studio", "karga"))
     }
 }

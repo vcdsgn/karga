@@ -44,13 +44,13 @@ internal object KargaApprovalCopy {
     const val MORE = "More approval options"
     const val COPY = "Copy"
     const val BASH = "bash"
-    const val WAITING = "Waiting for approval"
+    const val WAITING = "Waiting for your OK"
     const val RUNNING = "Running command"
     const val RAN = "Ran command"
     const val ALLOW_SESSION = "Allow this session"
-    const val ALLOW_SESSION_DETAIL = "Don't ask again for this command until the chat ends."
+    const val ALLOW_SESSION_DETAIL = "Hermes won’t ask about this command again until the chat ends."
     const val ALWAYS = "Always allow…"
-    fun alwaysDetail(host: String): String = "Adds a permanent pattern to the allowlist on $host."
+    fun alwaysDetail(host: String): String = "Goes on the permanent allowlist on $host."
     const val ALWAYS_TITLE = "Always allow this command?"
     const val ALWAYS_CONFIRM = "Always allow"
     const val CANCEL = "Cancel"
@@ -59,8 +59,8 @@ internal object KargaApprovalCopy {
 
     /** F11.03 body. The command is quoted and the host named, exactly as drawn. */
     fun alwaysBody(command: String, host: String): String =
-        "This adds the “$command” pattern to your permanent allowlist on $host. " +
-            "Hermes won't ask again for commands like this — in this chat or any future one."
+        "“$command” goes on the permanent allowlist on $host. " +
+            "Hermes won’t ask about commands like it again, in any chat."
 
     fun alwaysSaved(host: String): String = "Always allowed · saved on $host"
 }

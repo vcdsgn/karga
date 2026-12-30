@@ -108,7 +108,7 @@ class ShareIntentTest {
         val item = read(send(uri)).single() as Shared.Refused
         assertEquals("big.jpg", item.name)
         assertEquals("12.0 MB", item.size)
-        assertEquals("Too large · 12.0 MB of 10.0 MB", item.reason)
+        assertEquals("Too big · 12.0 MB, the limit is 10.0 MB", item.reason)
         assertEquals(KargaAttachKind.Image, item.kind)
         assertEquals("never opened", 0, files.opened(uri))
     }
@@ -119,7 +119,7 @@ class ShareIntentTest {
         val item = read(send(uri, type = "*/*")).single() as Shared.Refused
         assertEquals("endless.bin", item.name)
         assertEquals("its size is not known", "", item.size)
-        assertEquals("Too large · more than 10.0 MB", item.reason)
+        assertEquals("Too big · over 10.0 MB", item.reason)
         assertEquals(KargaAttachCopy.moreThanLimit("10.0 MB"), item.reason)
         assertEquals("the limit and one byte more", ATTACH_LIMIT_BYTES + 1, files.read(uri))
         assertTrue("and the stream is closed there", files.streams.getValue(uri.toString()).single().closed)

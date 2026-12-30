@@ -55,7 +55,7 @@ class SecretFramesTest {
         compose.onNodeWithText("Hermes needs a secret").assertIsDisplayed()
         compose.onNodeWithText(SECRET_SUBTITLE).assertIsDisplayed()
         compose.onNodeWithText("Value").assertIsDisplayed()
-        compose.onNodeWithText("Saved by Hermes on studio. Not stored on this phone.").assertIsDisplayed()
+        compose.onNodeWithText("Hermes keeps it on studio. It isn’t stored on this phone.").assertIsDisplayed()
         compose.onNodeWithText("Waiting for a secret").assertIsDisplayed()
         compose.onNodeWithText("Save secret").assertIsDisplayed()
         compose.onNodeWithText("Skip").assertIsDisplayed()
@@ -78,9 +78,9 @@ class SecretFramesTest {
     fun `F13 03 the sudo password shows the command it will run, and no value is stored`() {
         compose.setContent { SecretFlowScene(SecretFrame.Sudo) }
         compose.onNodeWithText("Administrator password").assertIsDisplayed()
-        compose.onNodeWithText("Needed to run the command below").assertIsDisplayed()
+        compose.onNodeWithText("The command below needs it").assertIsDisplayed()
         compose.onNodeWithText("Password").assertIsDisplayed()
-        compose.onNodeWithText("Sent to Hermes on studio for this session only. Review the command first.").assertIsDisplayed()
+        compose.onNodeWithText("Goes to Hermes on studio for this session only. Read the command first.").assertIsDisplayed()
         compose.onNodeWithText("Send password").assertIsDisplayed()
         compose.onNodeWithText("Skip").assertIsDisplayed()
         compose.onNodeWithText("Waiting for a password").assertIsDisplayed()

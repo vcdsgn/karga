@@ -25,8 +25,8 @@ import com.karga.android.ui.karga.kit.KargaTopBar
 internal object KargaDictationSetupCopy {
     const val TITLE = "Dictation"
     const val HEADLINE = "Talk instead of typing"
-    fun body(server: String): String = "Karga records on the phone and transcribes on $server, with the speech model you choose. " +
-        "Nothing goes to a cloud service unless you configure one."
+    fun body(server: String): String = "Karga records on this phone and $server writes it down, with the speech model you choose. " +
+        "Nothing goes to a cloud service unless you set one up."
     fun runOn(server: String): String = "On $server, run"
     const val COMMAND = "karga setup dictation"
     /** F25.01: the Settings row while the server has no dictation. */
@@ -35,8 +35,8 @@ internal object KargaDictationSetupCopy {
     /** F25.03: the row once the server has it, and the toast after Check again finds it. */
     const val READY = "Ready"
     fun readyToast(server: String): String = "Dictation is ready on $server"
-    const val CHECK = "It checks your hardware, suggests a local model and tests it. Until then, your keyboard's own voice " +
-        "typing still works in the composer."
+    const val CHECK = "It checks your hardware, suggests a local model and tests it. Until then, your keyboard’s own voice " +
+        "typing works here too."
     const val CHECK_AGAIN = "Check again"
 }
 

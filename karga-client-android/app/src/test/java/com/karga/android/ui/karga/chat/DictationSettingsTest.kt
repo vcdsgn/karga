@@ -30,7 +30,7 @@ class DictationSettingsTest {
         assertEquals("Your speech API · api.openai.com", facts["Speech"])
         assertNull(facts["Speed"])
         assertEquals("Auto", facts["Language"])
-        assertEquals("Not reported", KargaDictationCopy.facts(null, SttSettings(), "").toMap()["Model"])
+        assertEquals("Unknown", KargaDictationCopy.facts(null, SttSettings(), "").toMap()["Model"])
         assertNull(DictationInfoHttp.parse("nope"))
     }
 

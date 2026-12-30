@@ -134,12 +134,12 @@ class OkHttpPairingTransport(private val client: OkHttpClient) : PairingTranspor
 fun PairingResult.userMessage(): String = when (this) {
     is PairingResult.Paired -> "Paired"
     is PairingResult.Refused -> when (reason) {
-        Refusal.BadRequest -> "This pairing request was refused. Create a new code and try again."
-        Refusal.SignatureRejected -> "This device could not prove its key. Try again."
-        Refusal.NoSession -> "This code was already used or is not active. Create a new code."
-        Refusal.Expired -> "This code expired. Create a new code."
+        Refusal.BadRequest -> "The server said no. Make a new code and try again."
+        Refusal.SignatureRejected -> "The server couldn’t verify this phone’s key. Try again."
+        Refusal.NoSession -> "That code no longer works. Make a new one."
+        Refusal.Expired -> "That code has expired. Make a new one."
         Refusal.RateLimited -> "Too many attempts. Wait a moment and try again."
         Refusal.AlreadyPaired -> "This phone is already paired with this server."
     }
-    PairingResult.Failed -> "Could not reach the server. Check the tailnet connection and try again."
+    PairingResult.Failed -> "Couldn’t reach the server. Check that Tailscale is connected, then try again."
 }

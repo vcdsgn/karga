@@ -16,7 +16,7 @@ class DictationLaterTest {
     @Test
     fun `the how-to and the ready toast name the paired server, not the frames' fixture`() {
         assertEquals("On 100.64.0.25, run", KargaDictationSetupCopy.runOn("100.64.0.25"))
-        assertTrue(KargaDictationSetupCopy.body("nas").contains("transcribes on nas,"))
+        assertTrue(KargaDictationSetupCopy.body("nas").contains("nas writes it down,"))
         assertEquals("Dictation is ready on nas", KargaDictationSetupCopy.readyToast("nas"))
     }
 }

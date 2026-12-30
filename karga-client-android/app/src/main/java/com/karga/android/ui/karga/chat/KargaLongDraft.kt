@@ -227,7 +227,7 @@ private fun KargaEditorSend(enabled: Boolean, onClick: () -> Unit) {
 /** F32.02 / F32.03: what the banner above the composer says about a take recorded through a lost connection. */
 internal enum class KargaTakeNotice(val text: String, val glyph: Int) {
     /** F32.02: the stream to the server is gone; the mic keeps recording into the phone's copy. */
-    StillRecording("Connection lost. Still recording on this phone.", R.drawable.karga_banner_wifi_off),
+    StillRecording("You’re offline. Still recording on this phone.", R.drawable.karga_banner_wifi_off),
     /** F32.03: the take is being transcribed from the whole recording kept on the phone. */
     UsingSavedTake("Using the full recording from this phone.", R.drawable.karga_chat_background),
 }

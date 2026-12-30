@@ -291,7 +291,7 @@ class KargaShareRouteTest {
         val uris = (1..11).map { files.add("p$it.jpg", byteArrayOf(1), name = "p$it.jpg") }
         share(intent(*uris.toTypedArray()))
         assertEquals((1..10).map { "p$it.jpg" }, state().staged.map { it.attachment.name })
-        assertEquals("Only the first 10 shared files were added.", state().composerNote)
+        assertEquals("Only the first 10 files made it in.", state().composerNote)
     }
 
     @Test
@@ -303,7 +303,7 @@ class KargaShareRouteTest {
         share(intent(big, gone))
         val staged = state().staged
         assertEquals(listOf("big.jpg", "gone.jpg"), staged.map { it.attachment.name })
-        assertEquals(listOf("Too large · 10.0 MB of 10.0 MB", ATTACH_FAILED_REASON), staged.map { (it.attachment.state as KargaAttachState.Failed).reason })
+        assertEquals(listOf("Too big · 10.0 MB, the limit is 10.0 MB", ATTACH_FAILED_REASON), staged.map { (it.attachment.state as KargaAttachState.Failed).reason })
         assertTrue("nothing is put up", port.attached.isEmpty())
     }
 
@@ -343,7 +343,7 @@ class KargaShareRouteTest {
         val uri = files.add("notes.txt", byteArrayOf(1), name = "notes.txt", mime = "text/plain")
         share(intent(uri, type = "text/plain"))
         assertTrue("kept back", state().staged.isEmpty())
-        assertEquals("The shared file is added when the reply has ended.", state().composerNote)
+        assertEquals("The file you shared gets added when this reply ends.", state().composerNote)
         endReply()
         assertEquals(listOf("notes.txt"), port.attached)
         ready()

@@ -958,7 +958,7 @@ def offline_list(phone, args):
     chats = [text for text in chats if "·" not in text and text not in ("Settings", "Previous 7 days", "Older")][:3]
     if not chats:
         raise Failed("the drawer lists no chats")
-    line = "These chats may be out of date."
+    line = "This list may be out of date."
     phone.offline(True)
     try:
         phone.wait(line, 60)

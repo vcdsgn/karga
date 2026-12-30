@@ -68,32 +68,32 @@ import kotlinx.coroutines.launch
 internal object KargaNotificationsCopy {
     const val INSTANT_TITLE = "Notifications · Instant"
     const val INSTANT_BODY =
-        "Hermes replies can reach this phone even when Karga is closed. Google only carries a wake-up signal; messages come from your server."
+        "Replies reach this phone even when Karga is closed. Google only sends the wake-up; the message itself comes from your server."
     /** F30.08 replaces the body with these two lines. */
-    const val DETAILS = "Google tells Karga to wake up.\nKarga connects directly to your server to fetch replies."
+    const val DETAILS = "Google tells Karga to wake up.\nKarga then gets the reply straight from your server."
     const val SEND_A_TEST = "Send a test notification"
     const val HOW_IT_WORKS = "How this works"
     const val HIDE_DETAILS = "Hide details"
     const val DONE = "Done"
     const val NOT_NOW = "Not now"
     fun timeBasedBody(intervalMinutes: Int, server: String): String =
-        "Karga checks for replies about every $intervalMinutes minutes. Android may delay checks. Replies also sync when you open Karga." +
+        "Karga looks for replies about every $intervalMinutes minutes, though Android may stretch that. Opening Karga always catches you up." +
             "\n\nTo change the interval, run karga setup on $server and choose Manage notifications."
     fun offBody(server: String): String =
-        "Notifications are off on $server. Karga doesn’t check for notifications in the background. Replies still sync when you open Karga."
+        "Notifications are off on $server, so Karga doesn’t look for replies in the background. Opening it still catches you up."
     const val HOW_TO_TURN_ON = "How to turn on"
     const val TURN_ON_TITLE = "Turn on notifications"
     fun turnOnBody(server: String): String =
         "On the computer running $server, run karga setup and choose Manage notifications." +
             "\n\nInstant uses your own Firebase project. Time-based checks for replies at the interval you choose, without Firebase."
     const val FIREBASE_GUIDE = "Firebase guide"
-    const val ATTENTION_TITLE = "Notifications need attention"
+    const val ATTENTION_TITLE = "Notifications need a hand"
     fun attentionKeyBody(server: String): String =
-        "Google did not accept the key. On $server, run karga setup, choose Manage notifications, then Replace the key."
+        "Google turned down the key. On $server, run karga setup, choose Manage notifications, then Replace the key."
     fun attentionMessagingBody(server: String): String =
         "Messaging is not switched on. On $server, run karga setup and choose Manage notifications for the Cloud Messaging link."
     const val ATTENTION_PHONE_BODY =
-        "This phone is no longer registered with your server for notifications. Register it again; there’s no need to pair again."
+        "Your server has lost track of this phone. Register it again; no need to pair again."
     const val REGISTER_THIS_PHONE_AGAIN = "Register this phone again"
     /** A finding with no frame of its own yet: the designed instruction (F30.22), with no new words. Open for V (task 44). */
     fun attentionSetupBody(server: String): String =
@@ -101,18 +101,18 @@ internal object KargaNotificationsCopy {
     /** This phone could not start Firebase. Interim: F30.22's second paragraph, which names the dependency. Open for V (task 44). */
     const val ATTENTION_CANNOT_RECEIVE_BODY =
         "Instant uses your own Firebase project. Time-based checks for replies at the interval you choose, without Firebase."
-    const val BLOCKED_TITLE = "Notifications blocked by Android"
+    const val BLOCKED_TITLE = "Android is blocking notifications"
     fun blockedBody(server: String, mode: ServerNotificationMode): String {
         val words = if (mode == ServerNotificationMode.INSTANT) "instant" else "time-based"
-        return "$server is set up for $words notifications, but Android isn’t allowing Karga to show them. " +
-            "You can allow notifications in Android settings."
+        return "$server is set up for $words notifications, but Android won’t let Karga show them. " +
+            "You can allow them in Android settings."
     }
     const val OPEN_ANDROID_SETTINGS = "Open Android settings"
-    const val TEST_SENT_BODY = "Check for a test notification on this phone. Sending it doesn’t confirm it arrived."
-    const val TEST_SENT_TOAST = "Test notification sent"
-    const val TEST_TIMEOUT_TITLE = "No test notification yet"
+    const val TEST_SENT_BODY = "Sent, which doesn’t mean it arrived. Look out for it on this phone."
+    const val TEST_SENT_TOAST = "Test sent"
+    const val TEST_TIMEOUT_TITLE = "The test hasn’t shown up"
     const val TEST_TIMEOUT_BODY =
-        "The test didn’t reach this phone within 1 minute. Check Android permission and your server’s notification status."
+        "It didn’t get here within a minute. Check Android’s permission and your server’s notification status."
     const val CHECK_NOTIFICATION_STATUS = "Check notification status"
     /** The frame's own title. The handoff's table says "Set up notifications"; the frame is what V reviewed (task 44). */
     const val GUIDE_TITLE = "Set up instant notifications"

@@ -42,7 +42,7 @@ internal object KargaServerCopy {
     /** Switching lives here since the drawer card opens Settings (V, 2026-11-25). */
     fun switchTo(server: String): String = "Switch to $server"
     /** F27.03, with the frame's fixture "studio" replaced by the server's name. */
-    fun unpairBody(server: String): String = "This phone's key is revoked on $server. Chats stay on the server. Notifications from this server stop."
+    fun unpairBody(server: String): String = "$server drops this phone’s key, and its notifications stop. Your chats stay on the server."
     const val CANCEL = "Cancel"
     const val UNPAIR = "Unpair"
     fun status(current: Boolean, state: String): String = if (current) "$state · current" else state

@@ -37,10 +37,10 @@ internal object KargaNotificationsPageCopy {
     const val REGISTERED = "Registered"
     const val NOT_REGISTERED = "Not registered"
     fun changeOn(server: String): String = "The mode is set on the server. To change it, on $server run"
-    const val CHANGE_BODY = "Choose Instant, Time-based or Off there. This phone picks up the new mode the next time it connects."
-    const val INSTANT_LINE = "Instant: a content-free wake from Google when a reply is ready; Karga then fetches it from your server. Needs your own Firebase project."
-    const val TIME_LINE = "Time-based: this phone checks your server for replies every 15, 30 or 60 minutes. No Firebase needed."
-    const val OFF_LINE = "Off: no background checks. Replies arrive when you open Karga."
+    const val CHANGE_BODY = "Choose Instant, Time-based or Off there. This phone follows the next time it connects."
+    const val INSTANT_LINE = "Instant: Google wakes this phone when a reply is ready, and Karga fetches it from your server. Google never sees what it says. Needs your own Firebase project."
+    const val TIME_LINE = "Time-based: this phone looks for replies every 15, 30 or 60 minutes. No Firebase needed."
+    const val OFF_LINE = "Off: nothing in the background. Replies are there when you open Karga."
 
     fun modeName(mode: ServerNotificationMode): String = when (mode) {
         ServerNotificationMode.INSTANT -> "Instant"
@@ -49,7 +49,7 @@ internal object KargaNotificationsPageCopy {
     }
 
     fun delivery(n: ServerNotifications): String = when (n.mode) {
-        ServerNotificationMode.INSTANT -> "A wake from Google when a reply is ready"
+        ServerNotificationMode.INSTANT -> "As soon as a reply is ready"
         ServerNotificationMode.TIME -> "Checks every ${n.intervalMinutes} minutes"
         ServerNotificationMode.OFF -> "When you open Karga"
     }
@@ -81,7 +81,7 @@ internal fun KargaNotificationsDetail(
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             KargaFactsCard(
-                badge = KargaNotificationsPageCopy.modeName(notifications.mode),
+                badge = null, // the Mode row says it
                 rows = KargaNotificationsPageCopy.facts(notifications, notificationsAllowed) +
                     listOfNotNull(testLine?.let { "Test" to it }),
             )

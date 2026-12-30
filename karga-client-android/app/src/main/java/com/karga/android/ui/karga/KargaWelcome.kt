@@ -33,12 +33,12 @@ import com.karga.android.ui.karga.kit.KargaPill
 /** Copy from Figma F01.01 / welcome. Changing it is a design change, not a code change. */
 internal object KargaWelcomeCopy {
     const val HEADLINE = "Your Hermes, in your pocket"
-    const val SUPPORT = "Karga connects to the Hermes agent you already run. Your chats, audio and keys stay on your server."
+    const val SUPPORT = "Karga talks to the Hermes you already run. Your chats, audio and keys stay on your server."
     const val SCAN = "Scan pairing code"
     const val PASTE = "Paste a pairing link"
-    const val HINT = "On your server, run karga pair to show a code."
+    const val HINT = "Run karga pair on your server to get a code."
     /** From Figma `Demo` (248:15752): the top bar's one label. */
-    const val TRY_DEMO = "Try Demo"
+    const val TRY_DEMO = "Try the demo"
 }
 
 /**

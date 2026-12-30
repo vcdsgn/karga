@@ -257,7 +257,7 @@ class NoticePrivacyTest {
         val wire = Wire(app, this, bots = null, cronStoredId = "bot-chat")
         wire.coordinator.postCronDelivery(CronDeliveryNotice(key = "cron:bot-chat:41"))
         val notice = assertPrivate("cron:bot-chat:41")
-        assertEquals("Scheduled job finished", text(notice, Notification.EXTRA_TITLE))
+        assertEquals("Automation finished", text(notice, Notification.EXTRA_TITLE))
         assertEquals("Open Karga to read the result.", text(notice, Notification.EXTRA_TEXT))
         assertEquals(NotificationChannels.CRON, notice.channelId)
         assertEquals(listOf("Open"), notice.actions?.map { it.title })

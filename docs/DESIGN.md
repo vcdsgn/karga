@@ -137,10 +137,15 @@ Built as the frames show, and on these points the file does not settle, as writt
 | Reasoning row open/close, tool row done | size change on a spring; the tool's spinner crossfades to its check |
 | Sheets and scrim | the sheet rises from its own height on a spring (damping 0.85, stiffness 400); the scrim fades in over 220 ms |
 | Toasts | rise 12 dp and fade in, 220 ms |
+| Switches | the knob slides and the track fills on the arrive spring, with the phone's own toggle tick; on and off differ in more than the knob's place |
+| Segments, rings | the pill slides to the chosen segment; the ring fills |
+| Rows | a 7 % wash of the text's colour under the finger, at once, gone in 220 ms (`KargaPressWash`) |
 
-Copy reuses Hermes Desktop strings where they exist ("Approval needed", "Run", "Reject", "Allow this session", "Always allow…", "Skip", "Confirm and continue").
+Copy reuses Hermes Desktop strings where they exist ("Approval needed", "Run", "Reject", "Allow this session", "Always allow…", "Skip", "Confirm and continue"), a refused slash command among them.
 
-**Automations (V 2026-12-07):** a job created in the app reports into the app: `cron.manage add` names Hermes' `deliver: bot-chat`, the server's own Bot Chat, which is the cron channel (without it Hermes defaults the job to `local`, saved and delivered nowhere). F22.09's server-settings line therefore reads "Uses Hermes defaults for repeat count and context. Results are delivered here." in place of the frame's "…repeat count, context and delivery.", and F22.02's "Delivers to: This app" is shown for a job whose every target is bare `bot-chat`; any other target is shown as Hermes stores it.
+**Voice (V, 2026-12-30):** everything else is Karga's own and sounds like a person who knows the machine: what happened, then what to do, in a short sentence with contractions ("Couldn’t reach studio, so nothing changed. Try again."). It never says "not confirmed", "unsupported" or "endpoint" to someone who only wants to know whether it worked. A place that could not be read never looks like an empty one, and an empty one says what would fill it. What bears on safety is said in full whatever the tone: the permanent allowlist, what Google sees, where a recording goes, what cannot be undone.
+
+**Automations (V 2026-12-07):** a job created in the app reports into the app: `cron.manage add` names Hermes' `deliver: bot-chat`, the server's own Bot Chat, which is the cron channel (without it Hermes defaults the job to `local`, saved and delivered nowhere). F22.09's server-settings line therefore reads "Repeats and context follow Hermes’ defaults. Reports come to this app." in place of the frame's "…repeat count, context and delivery.". Where any job reports can be read and changed: see "Automations (Flow 22)" above.
 
 **Brand (K46, K47):** the crow. Launcher and Play Store icons are always the Light app icon. Everything else follows the theme; the mark uses `text/primary` and `bg/canvas`. Sources are the Figma exports in `karga-client-android/brand/`; `tools/gen_karga_brand.py` generates every asset. Never redraw by hand.
 

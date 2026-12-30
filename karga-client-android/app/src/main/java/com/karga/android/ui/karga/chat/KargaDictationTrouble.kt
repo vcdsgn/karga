@@ -66,16 +66,16 @@ internal fun KargaSpeech.finishCheck(confirmedReady: Boolean): KargaSpeech = whe
 
 /** Copy from Figma F09.02 to F09.06; the transcription sheet's from F32.04, which supersedes F09.02's. */
 internal object KargaTroubleCopy {
-    const val TRANSCRIPTION_TITLE = "Couldn't transcribe"
-    const val TRANSCRIPTION_BODY = "The full recording is still on this phone. Retry without recording again."
-    const val RETRY_TRANSCRIPTION = "Retry transcription"
+    const val TRANSCRIPTION_TITLE = "Couldn’t write that down"
+    const val TRANSCRIPTION_BODY = "Your recording is safe on this phone. Try again; you don’t have to repeat yourself."
+    const val RETRY_TRANSCRIPTION = "Try again"
     const val RETRY = "Retry"
     const val DISCARD = "Discard recording"
-    const val MIC_TITLE = "Microphone is off for Karga"
-    const val MIC_BODY = "Allow the microphone in Android settings to dictate. Typing works as usual."
+    const val MIC_TITLE = "Karga can’t hear you"
+    const val MIC_BODY = "The microphone is off for Karga. Turn it on in Android settings to dictate."
     const val OPEN_SETTINGS = "Open settings"
     const val NOT_NOW = "Not now"
-    const val BANNER = "Dictation is unavailable: the speech endpoint on %s isn't responding."
+    const val BANNER = "Dictation is down: the speech service on %s isn’t answering."
     const val CHECKING = "Checking dictation…"
 }
 

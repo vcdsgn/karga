@@ -45,7 +45,7 @@ class BackgroundFramesTest {
     fun `F15 01 the started task leaves a banner that says the chat keeps going`() {
         compose.setContent { BackgroundFlowScene(BackgroundFrame.Start) }
         compose.onNodeWithText(BG_PROMPT).assertIsDisplayed()
-        compose.onNodeWithText("Running in the background. You can keep chatting.").assertIsDisplayed()
+        compose.onNodeWithText("Working in the background. Keep chatting.").assertIsDisplayed()
         compose.onNodeWithText("View task").assertIsDisplayed()
         save("F15.01-started")
     }
@@ -64,7 +64,7 @@ class BackgroundFramesTest {
         compose.onNodeWithText("Tasks").assertIsDisplayed()
         compose.onNodeWithText("Needs you").assertIsDisplayed()
         compose.onNodeWithText("Rotate the Grafana API key").assertIsDisplayed()
-        compose.onNodeWithText("Waiting for approval").assertIsDisplayed()
+        compose.onNodeWithText("Waiting for your OK").assertIsDisplayed()
         compose.onNodeWithText("Running").assertIsDisplayed()
         compose.onNodeWithText(BG_TASK).assertIsDisplayed()
         compose.onNodeWithText("Background · 2m 14s").assertIsDisplayed()

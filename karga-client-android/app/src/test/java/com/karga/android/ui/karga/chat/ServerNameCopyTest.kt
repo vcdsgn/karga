@@ -10,10 +10,10 @@ class ServerNameCopyTest {
 
     @Test
     fun `a sentence about the server names that server`() {
-        assertEquals("“Plans” and its history are removed from attic. This can't be undone.", KargaChatsCopy.deleteBody("Plans", "attic"))
-        assertEquals("Adds a permanent pattern to the allowlist on attic.", KargaApprovalCopy.alwaysDetail("attic"))
-        assertEquals("Saved by Hermes on attic. Not stored on this phone.", KargaSecretCopy.secretHelper("attic"))
-        assertEquals("Sent to Hermes on attic for this session only. Review the command first.", KargaSecretCopy.passwordHelper("attic"))
+        assertEquals("“Plans” will be deleted from attic for good. There’s no undo.", KargaChatsCopy.deleteBody("Plans", "attic"))
+        assertEquals("Goes on the permanent allowlist on attic.", KargaApprovalCopy.alwaysDetail("attic"))
+        assertEquals("Hermes keeps it on attic. It isn’t stored on this phone.", KargaSecretCopy.secretHelper("attic"))
+        assertEquals("Goes to Hermes on attic for this session only. Read the command first.", KargaSecretCopy.passwordHelper("attic"))
         assertEquals("Saved on attic. Not stored on this phone.", KargaSecretCopy.savedToast("attic"))
     }
 

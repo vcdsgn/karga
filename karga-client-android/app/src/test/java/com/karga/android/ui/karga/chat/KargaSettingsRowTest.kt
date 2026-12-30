@@ -98,11 +98,11 @@ class KargaSettingsRowTest {
 
     @Test
     fun `a value gives way to the label above a detail as well`() {
-        row("Approval mode", "halogen-qwen3.8-flash-next · High", detail = "For dangerous commands on studio")
+        row("Approval mode", "halogen-qwen3.8-flash-next · High", detail = "When a command looks dangerous on studio")
         assertWholeOnOneLine("Approval mode")
         assertCutWithAnEllipsis("halogen-qwen3.8-flash-next · High")
         // the detail wraps under the label, within what the value left
-        assertTrue(layout("For dangerous commands on studio").lineCount >= 1)
+        assertTrue(layout("When a command looks dangerous on studio").lineCount >= 1)
         assertEndsAtTheRow("halogen-qwen3.8-flash-next · High")
     }
 }

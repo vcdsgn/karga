@@ -51,7 +51,7 @@ internal fun WideLayoutScene(frame: WideFrame) {
                         "Yes, prune them.", status = SENDING,
                         tools = listOf(
                             ToolCall(
-                                kind = ToolCall.Kind.Terminal, title = "Waiting for approval", target = WIDE_PRUNE_COMMAND, running = true,
+                                kind = ToolCall.Kind.Terminal, title = "Waiting for your OK", target = WIDE_PRUNE_COMMAND, running = true,
                                 detail = ToolDetail(heading = "Run command", subtitle = "terminal", inputLanguage = "bash", input = WIDE_PRUNE_COMMAND),
                             ),
                         ),

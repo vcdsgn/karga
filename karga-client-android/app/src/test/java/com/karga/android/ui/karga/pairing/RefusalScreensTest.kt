@@ -46,7 +46,7 @@ class RefusalScreensTest {
     fun `F04 06 key refused shows its notice and try again fires`() {
         var tried = 0
         compose.setContent { KargaRefusalScreen(reason = Refusal.SignatureRejected, onTryAgain = { tried++ }) }
-        compose.onNodeWithText("Phone key not verified").assertIsDisplayed()
+        compose.onNodeWithText("The server didn’t recognise this phone").assertIsDisplayed()
         compose.onNodeWithText(KargaRefusalCopy.BACKDROP_TITLE).assertIsDisplayed()
         compose.onNodeWithText(KargaRefusalCopy.TRY_AGAIN).performClick()
         assertEquals(1, tried)
@@ -56,14 +56,14 @@ class RefusalScreensTest {
     @Test
     fun `F04 07 code no longer active renders`() {
         compose.setContent { KargaRefusalScreen(reason = Refusal.NoSession, onTryAgain = {}) }
-        compose.onNodeWithText("Code is no longer active").assertIsDisplayed()
+        compose.onNodeWithText("That code no longer works").assertIsDisplayed()
         capture("F04.07-code-inactive")
     }
 
     @Test
     fun `F04 08 request refused renders`() {
         compose.setContent { KargaRefusalScreen(reason = Refusal.BadRequest, onTryAgain = {}) }
-        compose.onNodeWithText("Pairing request refused").assertIsDisplayed()
+        compose.onNodeWithText("The server said no").assertIsDisplayed()
         capture("F04.08-join-refused")
     }
 
@@ -86,7 +86,7 @@ class RefusalScreensTest {
     @Test
     fun `F01 09 no camera feed shows its copy`() {
         compose.setContent { KargaScanScreen(onClose = {}, onPasteLink = {}, feed = CameraFeed.NO_FEED) }
-        compose.onNodeWithText("No camera feed").assertIsDisplayed()
+        compose.onNodeWithText("The camera isn’t showing anything").assertIsDisplayed()
         compose.onNodeWithText("Paste the pairing code instead, or close the scanner.").assertIsDisplayed()
         capture("F01.09-camera-unavailable")
     }

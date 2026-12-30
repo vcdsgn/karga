@@ -97,9 +97,9 @@ class CapabilityFramesTest {
     fun `F24 03 approval mode lists Manual, Smart and Off with their rules`() {
         compose.setContent { SettingsFlowScene(SettingsFrame.Approvals) }
         compose.onNodeWithText("Approval mode").assertIsDisplayed()
-        compose.onNodeWithText("Ask before actions that require approval").assertIsDisplayed()
-        compose.onNodeWithText("Automatically assess actions and ask when needed").assertIsDisplayed()
-        compose.onNodeWithText("Run without approval prompts").assertIsDisplayed()
+        compose.onNodeWithText("Asks before anything risky").assertIsDisplayed()
+        compose.onNodeWithText("Judges each command, and asks when in doubt").assertIsDisplayed()
+        compose.onNodeWithText("Never asks, just runs").assertIsDisplayed()
         save("F24.03-approval-mode")
     }
 

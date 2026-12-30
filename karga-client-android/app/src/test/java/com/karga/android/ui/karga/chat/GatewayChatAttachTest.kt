@@ -44,7 +44,7 @@ private fun ScriptedTransport.refuseLatest(method: String, code: Int, message: S
  * The cross on a picture's chip, across the wire (karga-dev #21): it is believed only when the server says the picture
  * is off. Hermes answers `image.detach` with `ok` in every case, `detached` true or false, and `4001 session not found`
  * for a chat it no longer knows, a new one that has not spoken yet among them. Seen on a phone on 2026-12-16: the
- * cross said "Removed here and on the server." after such a 4001, and the picture went with the next message.
+ * cross said "Removed, here and on the server." after such a 4001, and the picture went with the next message.
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)

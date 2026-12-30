@@ -39,7 +39,7 @@ class ServersFlowTest {
         val now = 1_795_600_000_000L
         assertEquals("This phone · active now", KargaSwitchCopy.deviceLine(PairedDevice("a", "", true, null, null), now))
         assertEquals("Last seen 3 weeks ago", KargaSwitchCopy.deviceLine(PairedDevice("b", "", false, null, now / 1000 - 21 * 86_400), now))
-        assertEquals("No activity recorded yet", KargaSwitchCopy.deviceLine(PairedDevice("c", "", false, null, null), now))
+        assertEquals("Not seen yet", KargaSwitchCopy.deviceLine(PairedDevice("c", "", false, null, null), now))
         assertEquals("1 hour ago", KargaSwitchCopy.ago(3_600))
         assertTrue(KargaSwitchCopy.day(1_778_544_000).matches(Regex("\\d{1,2} [A-Z][a-z]{2}")))
     }

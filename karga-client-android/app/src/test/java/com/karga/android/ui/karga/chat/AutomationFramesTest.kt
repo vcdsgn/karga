@@ -155,7 +155,7 @@ class AutomationFramesTest {
         compose.onNodeWithText("17:00").assertIsDisplayed()
         // the preview reads what the picker means; Hermes confirms it on the review
         compose.onNodeWithText("Every Friday at 17:00").assertIsDisplayed()
-        compose.onNodeWithText("Uses the time zone configured in Hermes.").assertIsDisplayed()
+        compose.onNodeWithText("In the time zone Hermes is set to.").assertIsDisplayed()
         compose.onNodeWithText("Review schedule").assertIsDisplayed()
         save("F22.04-schedule-weekly")
     }
@@ -191,8 +191,8 @@ class AutomationFramesTest {
     @Test
     fun `F22 05 the time wheel shows the selection between its neighbours`() {
         compose.setContent { AutomationFlowScene(AutomationFrame.TimePicker) }
-        compose.onNodeWithText("Choose time").assertIsDisplayed()
-        compose.onNodeWithText("24-hour time · Hermes time zone").assertIsDisplayed()
+        compose.onNodeWithText("Pick a time").assertIsDisplayed()
+        compose.onNodeWithText("24-hour, in Hermes’ time zone").assertIsDisplayed()
         compose.onNodeWithText("Hour").assertIsDisplayed()
         compose.onNodeWithText("Minute").assertIsDisplayed()
         compose.onNodeWithText("16").assertIsDisplayed()
@@ -209,7 +209,7 @@ class AutomationFramesTest {
     @Test
     fun `F22 08 the date picker shows a month grid`() {
         compose.setContent { AutomationFlowScene(AutomationFrame.DatePicker) }
-        compose.onNodeWithText("Choose date").assertIsDisplayed()
+        compose.onNodeWithText("Pick a date").assertIsDisplayed()
         compose.onNodeWithText("December 2026").assertIsDisplayed()
         listOf("Mo", "Tu", "We", "Th", "Fr", "Sa", "Su").forEach { compose.onNodeWithText(it).assertIsDisplayed() }
         compose.onNodeWithText("15").assertIsDisplayed()
@@ -222,7 +222,7 @@ class AutomationFramesTest {
     fun `F22 09 the review shows Hermes's schedule and enables Save once parsed`() {
         compose.setContent { AutomationFlowScene(AutomationFrame.Review) }
         compose.onNodeWithText("3 of 3 · Review").assertIsDisplayed()
-        compose.onNodeWithText("Review automation").assertIsDisplayed()
+        compose.onNodeWithText("Does this look right?").assertIsDisplayed()
         compose.onNodeWithText("Every Friday at 17:00").assertIsDisplayed()
         // Hermes's own schedule string, verbatim — never Karga's rendering of it
         compose.onNodeWithText("Hermes schedule").assertIsDisplayed()
@@ -233,7 +233,7 @@ class AutomationFramesTest {
         compose.onNodeWithText("Disk check").assertIsDisplayed()
         compose.onNodeWithText("Server settings").assertIsDisplayed()
         // V, 2026-12-07: delivery is named by the app, not left to a Hermes default
-        compose.onNodeWithText("Uses Hermes defaults for repeat count and context. Results are delivered here.").assertIsDisplayed()
+        compose.onNodeWithText("Repeats and context follow Hermes’ defaults. Reports come to this app.").assertIsDisplayed()
         compose.onNodeWithText("Save automation").assertIsEnabled()
         save("F22.09-review")
     }
@@ -252,7 +252,7 @@ class AutomationFramesTest {
                 onBack = {}, onEditSchedule = { edited++ }, onSave = { saved++ },
             )
         }
-        compose.onNodeWithText("Hermes couldn’t verify this schedule. Edit it before saving.").assertIsDisplayed()
+        compose.onNodeWithText("Hermes can’t make sense of this schedule. Edit it, then save.").assertIsDisplayed()
         compose.onNodeWithText("Edit schedule").assertIsDisplayed().performClick()
         compose.onNodeWithText("Save automation").assertIsNotEnabled()
         assertEquals(0, saved)
@@ -275,7 +275,7 @@ class AutomationFramesTest {
                 onBack = { left++ }, onEditSchedule = {}, onSave = { saved++ },
             )
         }
-        compose.onNodeWithText("Save not confirmed. Hermes may have saved this automation. Check the list before creating it again.").assertIsDisplayed()
+        compose.onNodeWithText("No word back from Hermes, so it may already be saved. Check the list before making it again.").assertIsDisplayed()
         compose.onNodeWithText("Save automation").assertDoesNotExist()
         compose.onNodeWithText("Back to automations").assertIsDisplayed().performClick()
         assertEquals(0, saved)

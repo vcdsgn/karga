@@ -48,21 +48,21 @@ internal object KargaDictationCopy {
     fun yourApi(host: String?): String = if (host.isNullOrBlank()) "Your speech API" else "Your speech API · $host"
     fun onServer(server: String): String = "On $server"
     fun changeOn(server: String): String = "To change it, on $server run"
-    const val CHANGE_BODY = "Switch between this computer and your own speech API, or turn dictation off. Recordings go only where you choose."
+    const val CHANGE_BODY = "Switch between this computer and your own speech API, or turn dictation off. Recordings only go where you choose."
     const val TEST = "Test speech"
     const val CHECKING = "Checking…"
     const val CHECK_READY = "Ready · just now"
-    const val CHECK_FAILED = "Not responding"
+    const val CHECK_FAILED = "Not answering"
     const val NOT_CHECKED = "Not checked yet"
     const val ON = "On"
     const val OFF = "Off"
-    const val UNKNOWN = "Not reported"
+    const val UNKNOWN = "Unknown"
     fun cleanUpDetail(server: String): String = "Fix punctuation and filler words on $server"
-    const val LANGUAGE_SUBTITLE = "The language you speak. Auto works it out each time."
+    const val LANGUAGE_SUBTITLE = "What you speak. Auto works it out each time."
     const val AUTO = "Auto"
-    const val AUTO_DETAIL = "Detect the language of each recording"
+    const val AUTO_DETAIL = "Works out the language of each recording"
     fun ready(server: String): String = "Speech is ready on $server"
-    fun notReady(server: String): String = "Speech on $server isn't responding"
+    fun notReady(server: String): String = "Speech on $server isn’t answering"
 
     /** F25.06's choices: code to name. */
     val LANGUAGES = listOf(
@@ -144,7 +144,7 @@ fun KargaLanguageSheet(visible: Boolean, selected: String, onSelect: (String) ->
     KargaSheetHost(visible = visible, onDismiss = onClose) {
         KargaSheetFrame {
             KargaSheetHeader(title = KargaDictationCopy.LANGUAGE, subtitle = KargaDictationCopy.LANGUAGE_SUBTITLE, onClose = onClose)
-            Column(Modifier.fillMaxWidth().padding(start = 16.dp, top = 4.dp, end = 16.dp)) {
+            Column(Modifier.fillMaxWidth().padding(top = 4.dp)) {
                 KargaDictationCopy.LANGUAGES.forEach { (code, name) ->
                     ChoiceRow(
                         title = name,

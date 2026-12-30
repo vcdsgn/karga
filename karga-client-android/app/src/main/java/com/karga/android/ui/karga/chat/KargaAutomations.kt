@@ -208,20 +208,21 @@ fun KargaAutomationsList(
 /** No automations yet, or none that could be read. */
 @Composable
 private fun AutomationsEmpty(failed: Boolean, onRetry: () -> Unit) {
+    if (failed) KargaBlank(KargaAutomationCopy.READ_FAILED, onRetry = onRetry)
+    else KargaBlank(KargaAutomationCopy.EMPTY_TITLE, KargaAutomationCopy.EMPTY_BODY)
+}
+
+/** A page with nothing on it says why: a line, what would fill it, and Retry when it could not be read. */
+@Composable
+internal fun KargaBlank(title: String, body: String? = null, onRetry: (() -> Unit)? = null) {
     Column(
         Modifier.fillMaxWidth().padding(start = 24.dp, end = 24.dp, top = 96.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        BasicText(
-            if (failed) KargaAutomationCopy.READ_FAILED else KargaAutomationCopy.EMPTY_TITLE,
-            style = KargaTokenType.headline.copy(color = KargaTokenColors.textPrimary, textAlign = androidx.compose.ui.text.style.TextAlign.Center),
-        )
-        if (failed) KargaTextAction(KargaChatsCopy.RETRY, onRetry)
-        else BasicText(
-            KargaAutomationCopy.EMPTY_BODY,
-            style = KargaTokenType.callout.copy(color = KargaTokenColors.textSecondary, textAlign = androidx.compose.ui.text.style.TextAlign.Center),
-        )
+        BasicText(title, style = KargaTokenType.headline.copy(color = KargaTokenColors.textPrimary, textAlign = androidx.compose.ui.text.style.TextAlign.Center))
+        if (body != null) BasicText(body, style = KargaTokenType.callout.copy(color = KargaTokenColors.textSecondary, textAlign = androidx.compose.ui.text.style.TextAlign.Center))
+        if (onRetry != null) KargaTextAction(KargaChatsCopy.RETRY, onRetry)
     }
 }
 

@@ -111,7 +111,7 @@ class SlashRouteTest {
     @Test
     fun `a gateway restart and a Hermes update are never asked for, even before the catalog has arrived`() {
         assertEquals(
-            KargaCommandRoute.Refused("/restart is only available in the terminal interface."),
+            KargaCommandRoute.Refused("You can restart Hermes in Settings, under Server."),
             routeSlashCommand("restart", "", KargaSlashCatalog.NONE),
         )
         assertEquals(KargaCommandRoute.Refused("/update is only available in the terminal interface."), routeSlashCommand("update", "", KargaSlashCatalog.NONE))
@@ -442,7 +442,7 @@ class CommandRunnerTest {
         advanceUntilIdle()
 
         assertEquals(1 + KARGA_MAX_ALIAS_DEPTH, port.runs.size)
-        assertEquals(listOf<String?>("/loop leads back to itself; nothing was run."), rig.notices)
+        assertEquals(listOf<String?>("/loop points back to itself, so nothing ran."), rig.notices)
     }
 
     @Test
@@ -491,7 +491,7 @@ class CommandRunnerTest {
 
         assertEquals(emptyList<String>(), rig.port.runs)
         assertTrue(rig.port.sent.isEmpty())
-        assertEquals(listOf<String?>("/restart is only available in the terminal interface."), rig.notices)
+        assertEquals(listOf<String?>("You can restart Hermes in Settings, under Server."), rig.notices)
         assertEquals("", rig.chat.state.value.draft)
 
         rig.runner.send("/model")
@@ -518,7 +518,7 @@ class CommandRunnerTest {
         assertEquals(emptyList<String>(), port.runs)
         assertTrue(port.sent.isEmpty())
         assertEquals(
-            listOf("/restart", "/update", "/restart", "/update", "/restart").map { "$it is only available in the terminal interface." },
+            List(5) { if (it % 2 == 0) "You can restart Hermes in Settings, under Server." else "/update is only available in the terminal interface." },
             rig.notices,
         )
         assertEquals("judged before the catalog arrived", emptyList<KargaSlashCatalog>(), rig.learned)

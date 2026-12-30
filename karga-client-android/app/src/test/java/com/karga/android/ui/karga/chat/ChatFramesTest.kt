@@ -137,7 +137,7 @@ class ChatFramesTest {
         }
         compose.onNodeWithText("Why did the nightly backup fail?").assertIsDisplayed()
         compose.onNodeWithText(partial).assertIsDisplayed()
-        compose.onNodeWithText("Reply interrupted. Your message is still here.").assertIsDisplayed()
+        compose.onNodeWithText("That reply got cut off. Your message is still here.").assertIsDisplayed()
         // a partial reply has no actions: they appear once the reply is complete
         compose.onNodeWithContentDescription("Copy").assertDoesNotExist()
         compose.onNodeWithText("Retry").performClick()

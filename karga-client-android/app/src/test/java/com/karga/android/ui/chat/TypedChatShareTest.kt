@@ -66,11 +66,11 @@ class TypedChatShareTest {
     @Test
     fun `a line raised for a share goes by itself, and the next edit or shared text takes it sooner`() = runTest {
         val controller = TypedChatController(Port(), this)
-        controller.note("What you shared is added when you're connected.")
-        assertEquals("What you shared is added when you're connected.", controller.state.value.composerNote)
+        controller.note("What you shared gets added once you’re connected.")
+        assertEquals("What you shared gets added once you’re connected.", controller.state.value.composerNote)
         controller.share("some text")
         assertNull("a shared text clears the line, as an edit does", controller.state.value.composerNote)
-        controller.note("Only the first 10 shared files were added.")
+        controller.note("Only the first 10 files made it in.")
         advanceTimeBy(TRANSIENT_LINE_MS)
         runCurrent()
         assertNull("and it goes by itself", controller.state.value.composerNote)

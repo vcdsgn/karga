@@ -65,7 +65,7 @@ class BusyFramesTest {
     fun `F14 02 the mode sheet lists the four ways to send and the queue default`() {
         compose.setContent { BusyFlowScene(BusyFrame.ModeSheet) }
         compose.onNodeWithText("While Hermes is working").assertIsDisplayed()
-        compose.onNodeWithText("How this message is sent").assertIsDisplayed()
+        compose.onNodeWithText("What happens to your message").assertIsDisplayed()
         compose.onNodeWithText("Add it after the next tool call, without stopping.").assertIsDisplayed()
         compose.onNodeWithText("Send it when this turn finishes.").assertIsDisplayed()
         compose.onNodeWithText("Stop this turn and send it now.").assertIsDisplayed()

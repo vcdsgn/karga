@@ -59,7 +59,7 @@ internal object KargaCreateCopy {
     const val TASK_TITLE = "What should Hermes do?"
     const val NAME = "Name"
     const val PROMPT = "Instructions"
-    const val PROMPT_HINT = "What Hermes should do each time"
+    const val PROMPT_HINT = "Tell Hermes what to do each time"
     // F22.04–F22.07 · the schedule step
     const val STEP_SCHEDULE = "2 of 3 · Schedule"
     const val SCHEDULE_TITLE = "When should it run?"
@@ -72,44 +72,44 @@ internal object KargaCreateCopy {
     const val TIME = "Time"
     const val DATE = "Date"
     const val PREVIEW = "Schedule preview"
-    const val PREVIEW_NOTE = "Uses the time zone configured in Hermes."
+    const val PREVIEW_NOTE = "In the time zone Hermes is set to."
     const val CONTINUE = "Continue"
     /** The schedule step's action. (The review's row of the same name is [REVIEW_SCHEDULE_ROW].) */
     const val REVIEW_SCHEDULE = "Review schedule"
     // the pickers
-    const val CHOOSE_TIME = "Choose time"
-    const val CHOOSE_TIME_NOTE = "24-hour time · Hermes time zone"
-    const val CHOOSE_DATE = "Choose date"
-    const val CHOOSE_DATE_NOTE = "Pick the day it should run"
+    const val CHOOSE_TIME = "Pick a time"
+    const val CHOOSE_TIME_NOTE = "24-hour, in Hermes’ time zone"
+    const val CHOOSE_DATE = "Pick a date"
+    const val CHOOSE_DATE_NOTE = "The day it should run"
     const val HOUR = "Hour"
     const val MINUTE = "Minute"
     const val SET_TIME = "Set time"
     const val SET_DATE = "Set date"
     // F22.09 · review
     const val STEP_REVIEW = "3 of 3 · Review"
-    const val REVIEW_TITLE = "Review automation"
+    const val REVIEW_TITLE = "Does this look right?"
     const val REVIEW_SCHEDULE_ROW = "Hermes schedule"
     const val REVIEW_TIME_ZONE = "Time zone"
     const val REVIEW_TIME_ZONE_VALUE = "Configured in Hermes"
     const val TASK = "Task"
     const val SERVER_SETTINGS = "Server settings"
-    const val SERVER_SETTINGS_STORE = "Automation store: server default."
+    const val SERVER_SETTINGS_STORE = "Saved on your server."
     /**
      * V, 2026-12-07, in place of the frame's "…repeat count, context and delivery.": delivery is no longer a Hermes
      * default here. The app names the target (`GatewayChatPort.createAutomation`, the server's own Bot Chat, which
      * is the app's cron channel); without it Hermes would default the job to `local`, saved and delivered nowhere.
      */
-    const val SERVER_SETTINGS_DEFAULTS = "Uses Hermes defaults for repeat count and context. Results are delivered here."
+    const val SERVER_SETTINGS_DEFAULTS = "Repeats and context follow Hermes’ defaults. Reports come to this app."
     const val SAVE = "Save automation"
     // F22.10 · the schedule Hermes refused
-    const val REVIEW_UNPARSABLE = "Hermes couldn’t verify this schedule. Edit it before saving."
+    const val REVIEW_UNPARSABLE = "Hermes can’t make sense of this schedule. Edit it, then save."
     const val EDIT_SCHEDULE = "Edit schedule"
     // F22.11 · a save Hermes may or may not have applied (K35: `add` has no idempotent receipt)
-    const val REVIEW_UNAVAILABLE = "Can’t reach Hermes to confirm the schedule. Try again."
-    const val UNCONFIRMED = "Save not confirmed. Hermes may have saved this automation. Check the list before creating it again."
+    const val REVIEW_UNAVAILABLE = "Can’t reach Hermes to check the schedule. Try again."
+    const val UNCONFIRMED = "No word back from Hermes, so it may already be saved. Check the list before making it again."
     const val BACK_TO = "Back to automations"
     // F22.12 · saved
-    const val REFUSED = "Hermes refused this automation. Check the name isn’t already in use."
+    const val REFUSED = "Hermes didn’t take it. The name may already be in use."
     const val SAVING = "Saving…"
     const val CHECKING = "Asking Hermes…"
     const val CLOSE = "Close"

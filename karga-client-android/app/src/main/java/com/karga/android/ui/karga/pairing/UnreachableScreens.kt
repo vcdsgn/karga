@@ -11,13 +11,13 @@ import com.karga.android.ui.karga.kit.KargaSheetHost
 
 /** Copy from Figma F04.03 and F03.02. The server name falls back to "this server", as elsewhere. */
 internal object KargaNoticeCopy {
-    const val UNREACHABLE_BODY = "This phone and %s need to be on the same tailnet. Open Tailscale on this phone, check it's connected, then try again."
+    const val UNREACHABLE_BODY = "This phone and %s need to be on the same tailnet. Open Tailscale, check it’s connected, then try again."
     const val UNREACHABLE_ADDRESS_BODY = "Check that this phone and the server are connected to your tailnet, then try again."
     const val UNREACHABLE_TITLE = "Can't reach %s"
     const val UNREACHABLE_TRY = "Try again"
     const val UNREACHABLE_OPEN = "Open Tailscale"
     const val EXPIRED_TITLE = "This code has expired"
-    const val EXPIRED_BODY = "Run karga pair on %s again, then scan the new code."
+    const val EXPIRED_BODY = "Run karga pair on %s again and scan the new code."
     const val EXPIRED_SCAN_AGAIN = "Scan again"
     const val EXPIRED_PASTE = "Paste a link instead"
 }

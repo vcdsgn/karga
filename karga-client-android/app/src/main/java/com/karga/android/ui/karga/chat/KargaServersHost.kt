@@ -125,17 +125,17 @@ internal object KargaSwitchCopy {
     const val NOT_CONNECTED = "Not connected"
     const val THIS_PHONE_ACTIVE = "This phone · active now"
     /** A phone that has not connected since the server started keeping dates. */
-    const val NOT_SEEN = "No activity recorded yet"
+    const val NOT_SEEN = "Not seen yet"
     const val ADDRESS = "Address"
     const val HERMES = "Hermes"
     const val DICTATION = "Dictation"
     const val PAIRED = "Paired"
     const val NOTIFICATIONS = "Notifications"
     const val CHECKING = "Checking…"
-    const val UNREACHABLE = "Not reachable"
+    const val UNREACHABLE = "Can’t reach it"
     fun profile(profile: String): String = "profile $profile"
     fun unpaired(server: String): String = "Unpaired from $server"
-    fun unpairFailed(server: String): String = "Couldn't reach $server. Nothing changed; try again."
+    fun unpairFailed(server: String): String = "Couldn’t reach $server, so nothing changed. Try again."
     fun switched(server: String): String = "Switched to $server"
 
     /** "Last seen 3 weeks ago" (F27.02), from unix seconds. */

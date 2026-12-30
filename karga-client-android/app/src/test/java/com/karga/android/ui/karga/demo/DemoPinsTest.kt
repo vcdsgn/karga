@@ -11,7 +11,7 @@ import java.io.File
  * [com.karga.android.ui.onboarding.OnboardingRoutePinsTest].
  *
  * - The demo is in the shared code, so both builds have it, with nothing that differs between them.
- * - "Try Demo" is offered only by the first-run welcome: never on "Pair another server", where a server exists.
+ * - "Try the demo" is offered only by the first-run welcome: never on "Pair another server", where a server exists.
  * - The demo never opens a connection: its only HTTP client refuses every call, and its files name no network class.
  */
 class DemoPinsTest {

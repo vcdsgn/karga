@@ -1,5 +1,6 @@
 package com.karga.android.ui.karga.chat
 
+import androidx.compose.runtime.getValue
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -39,7 +40,7 @@ internal object KargaClarifyCopy {
     const val ASKED = "Hermes has a question"
     const val ANSWERED = "Answered"
     const val PICK_ONE = "Pick one"
-    const val OTHER = "Other (type your answer)"
+    const val OTHER = "Something else"
     const val SKIP = "Skip"
     const val CONFIRM = "Confirm and continue"
     fun progress(index: Int, total: Int): String = "$index of $total"
@@ -165,11 +166,9 @@ private fun OptionRow(title: String, selected: Boolean, onClick: () -> Unit) {
 /** The 22 dp selection ring: 1.5 dp grey when open, a 7 dp white ring when chosen (Figma `ring`). */
 @Composable
 internal fun KargaRing(selected: Boolean) {
-    if (selected) {
-        Box(Modifier.size(22.dp).border(7.dp, KargaTokenColors.iconPrimary, CircleShape))
-    } else {
-        Box(Modifier.size(22.dp).border(1.5.dp, KargaTokenColors.borderStrong, CircleShape))
-    }
+    val at by androidx.compose.animation.core.animateFloatAsState(if (selected) 1f else 0f, com.karga.android.ui.karga.kit.KargaMotion.arrive(), label = "karga-ring")
+    val color = androidx.compose.ui.graphics.lerp(KargaTokenColors.borderStrong, KargaTokenColors.iconPrimary, at.coerceIn(0f, 1f))
+    Box(Modifier.size(22.dp).border((1.5f + 5.5f * at).dp, color, CircleShape))
 }
 
 /** Test tag for the own-answer text field. */

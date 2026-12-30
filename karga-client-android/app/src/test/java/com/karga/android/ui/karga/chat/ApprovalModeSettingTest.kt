@@ -73,9 +73,9 @@ class ApprovalModeSettingTest {
 
     private fun askForOff() {
         compose.onNodeWithText("Approvals").performClick()
-        compose.onNodeWithText("For dangerous commands on studio").assertIsDisplayed()
+        compose.onNodeWithText("When a command looks dangerous on studio").assertIsDisplayed()
         // "Off" is also the Dictation row's value beneath the sheet: the choice is addressed by its own rule
-        compose.onNode(hasText("Off") and hasText("Run without approval prompts")).performClick()
+        compose.onNode(hasText("Off") and hasText("Never asks, just runs")).performClick()
     }
 
     @Test
@@ -84,8 +84,8 @@ class ApprovalModeSettingTest {
         compose.onNodeWithText("Manual").assertIsDisplayed()
         compose.onNodeWithText("Approvals").performClick()
         compose.onNodeWithText("Approval mode").assertIsDisplayed()
-        compose.onNodeWithText("For dangerous commands on studio").assertIsDisplayed()
-        assertEquals("For dangerous commands", KargaSettingsCopy.approvalModeDetail(""))
+        compose.onNodeWithText("When a command looks dangerous on studio").assertIsDisplayed()
+        assertEquals("When a command looks dangerous", KargaSettingsCopy.approvalModeDetail(""))
     }
 
     @Test
@@ -94,7 +94,7 @@ class ApprovalModeSettingTest {
         openSettings(port)
         askForOff()
         compose.onNodeWithText("Change the approval mode?").assertIsDisplayed()
-        compose.onNodeWithText("On studio, from Manual to Off. Hermes will run without approval prompts, for every chat on that server.").assertIsDisplayed()
+        compose.onNodeWithText("On studio, from Manual to Off. Hermes will run commands without asking, in every chat on that server.").assertIsDisplayed()
         assertEquals("nothing is written before the confirmation", emptyList<String>(), port.writes)
 
         compose.onNodeWithText("Change").performClick()
@@ -122,11 +122,11 @@ class ApprovalModeSettingTest {
         openSettings(port)
         compose.onNodeWithText("Smart").assertIsDisplayed()
         compose.onNodeWithText("Approvals").performClick()
-        compose.onNodeWithText("For dangerous commands on studio").assertIsDisplayed()
-        compose.onNode(hasText("Off") and hasText("Run without approval prompts")).performClick()
+        compose.onNodeWithText("When a command looks dangerous on studio").assertIsDisplayed()
+        compose.onNode(hasText("Off") and hasText("Never asks, just runs")).performClick()
         compose.onNodeWithText("Change").performClick()
         compose.waitUntil(5_000) { port.writes.isNotEmpty() }
-        compose.onNodeWithText("Hermes refused the new approval mode. Try again.").assertIsDisplayed()
+        compose.onNodeWithText("Hermes didn’t accept that mode. Try again.").assertIsDisplayed()
         compose.onNodeWithText("Smart").assertIsDisplayed()
         // No "Off" anywhere: nothing claims the approval mode changed (the Dictation row reads "Dictation off", F25.01)
         assertEquals(0, compose.onAllNodesWithText("Off").fetchSemanticsNodes().size)

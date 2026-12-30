@@ -189,8 +189,8 @@ def job(phone, args):
                 phone.home()
                 time.sleep(5)
             cron("run", number.group(1))
-            awaited(phone, "Scheduled job finished", 300)
-            tap_notice(phone, "Scheduled job finished")
+            awaited(phone, "Automation finished", 300)
+            tap_notice(phone, "Automation finished")
             phone.wait(re.compile("JOB-42"), 90)
             say(f"the app {where}: the tap opened the result")
     finally:

@@ -355,7 +355,7 @@ def microphone_refused(phone, rig):
     rig.offer_dictation(phone)
     phone.stop()  # the next start reads it as it connects
     new_chat(phone)
-    question, off = "Allow Karga to record audio?", "Microphone is off for Karga"
+    question, off = "Allow Karga to record audio?", "Karga can’t hear you"
     phone.tap("Dictate")
     phone.wait(question)
     phone.tap("Don't allow")
@@ -508,9 +508,9 @@ def compress(phone, rig):
     phone.shot("banner")
     phone.tap("Details")
     phone.tap("Compress conversation")
-    phone.wait("Compressing context", 10)
+    phone.wait("Compressing…", 10)
     phone.shot("running")
-    phone.wait("Compressed context", 60)
+    phone.wait("Compressed", 60)
     phone.wait_gone("Context is 90% full.", 20)
     phone.shot("compressed")
     if len(asked := [p for _, p in rig.gateway.calls("session.mutate") if p.get("operation") == "compress"]) != 1:

@@ -148,7 +148,7 @@ class NoticeTapTest {
         val reply = opensTheApp(postedTitled("Reply ready").contentIntent, "the reply's tap")
         assertEquals("the chat the reply ended in", "s-plain", reply.getStringExtra(EXTRA_OPEN_STORED_ID))
         assertNull("a server with one bot names none", reply.getStringExtra(EXTRA_OPEN_BOT))
-        val job = opensTheApp(postedTitled("Scheduled job finished").contentIntent, "the job's tap")
+        val job = opensTheApp(postedTitled("Automation finished").contentIntent, "the job's tap")
         assertEquals("the Bot Chat's own id", "bot-chat", job.getStringExtra(EXTRA_OPEN_STORED_ID))
         assertNull("the Bot Chat is the default bot's: no bot is named", job.getStringExtra(EXTRA_OPEN_BOT))
 

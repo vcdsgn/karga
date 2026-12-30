@@ -214,7 +214,7 @@ class SlashFlowTest {
         show(port)
         type("/restart")
         send()
-        await("/restart is only available in the terminal interface.")
+        await(KargaSlashCopy.RESTART_IN_SETTINGS)
         assertTrue(port.runs.isEmpty())
         assertTrue(port.sent.isEmpty())
     }

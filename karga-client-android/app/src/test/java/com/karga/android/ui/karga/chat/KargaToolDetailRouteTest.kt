@@ -191,7 +191,7 @@ class KargaToolDetailRouteTest {
         compose.waitForIdle()
         compose.onNodeWithText("path: /var/log/backup.log\nlimit: 50").assertIsDisplayed()
         compose.onNodeWithText("read_file").assertIsDisplayed()
-        compose.onNodeWithText("The output is not shown in a reopened chat.").assertIsDisplayed()
+        compose.onNodeWithText("Output isn’t shown once a chat is reopened.").assertIsDisplayed()
         assertTrue("no output block", compose.onAllNodesWithText(KargaAgentCopy.OUTPUT).fetchSemanticsNodes().isEmpty())
     }
 
@@ -253,7 +253,7 @@ class KargaToolDetailRouteTest {
         // the input block, beside the row it was opened from
         compose.onAllNodesWithText("du -sh /var/backups").assertCountEquals(2)
         assertTrue("nothing came back: no output block and no line about a reopened chat", compose.onAllNodesWithText(KargaAgentCopy.OUTPUT).fetchSemanticsNodes().isEmpty())
-        assertFalse(shown("The output is not shown in a reopened chat."))
+        assertFalse(shown("Output isn’t shown once a chat is reopened."))
         back()
         compose.waitForIdle()
         assertFalse(sheetShown())

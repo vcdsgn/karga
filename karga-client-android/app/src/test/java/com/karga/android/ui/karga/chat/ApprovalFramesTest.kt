@@ -50,8 +50,8 @@ class ApprovalFramesTest {
     @Test
     fun `the approval copy and the resolved line match the frames`() {
         assertEquals(
-            "This adds the “$COMMAND” pattern to your permanent allowlist on studio. " +
-                "Hermes won't ask again for commands like this — in this chat or any future one.",
+            "“$COMMAND” goes on the permanent allowlist on studio. " +
+                "Hermes won’t ask about commands like it again, in any chat.",
             KargaApprovalCopy.alwaysBody(COMMAND, "studio"),
         )
         assertEquals("Always allowed · saved on studio", KargaApprovalState.Allowed(KargaApprovalScope.Always, "studio").resolvedLine())
@@ -71,7 +71,7 @@ class ApprovalFramesTest {
         }
         compose.onNodeWithText("Approval needed").assertIsDisplayed()
         compose.onNodeWithText(REASON).assertIsDisplayed()
-        compose.onNodeWithText("Waiting for approval").assertIsDisplayed()
+        compose.onNodeWithText("Waiting for your OK").assertIsDisplayed()
         compose.onNodeWithText("Run").performClick()
         compose.onNodeWithText("Reject").performClick()
         compose.onNodeWithText("More approval options").performClick()
@@ -101,8 +101,8 @@ class ApprovalFramesTest {
                 onAllowSession = { session++ }, onAlwaysAllow = { always++ },
             )
         }
-        compose.onNodeWithText("Don't ask again for this command until the chat ends.").assertIsDisplayed()
-        compose.onNodeWithText("Adds a permanent pattern to the allowlist on studio.").assertIsDisplayed()
+        compose.onNodeWithText("Hermes won’t ask about this command again until the chat ends.").assertIsDisplayed()
+        compose.onNodeWithText("Goes on the permanent allowlist on studio.").assertIsDisplayed()
         // DG6 §18: no supported reason route, so the option is hidden and ordinary Reject stays on the card
         compose.onAllNodesWithText("Reject with a reason").assertCountEquals(0)
         compose.onNodeWithText("Allow this session").performClick()

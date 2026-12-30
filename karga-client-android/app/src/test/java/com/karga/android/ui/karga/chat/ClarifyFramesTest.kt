@@ -57,7 +57,7 @@ class ClarifyFramesTest {
         compose.onNodeWithText(CLARIFY_QUESTION).assertIsDisplayed()
         compose.onNodeWithText("Pick one").assertIsDisplayed()
         CLARIFY_OPTIONS.forEach { compose.onNodeWithText(it).assertIsDisplayed() }
-        compose.onNodeWithText("Other (type your answer)").assertIsDisplayed()
+        compose.onNodeWithText("Something else").assertIsDisplayed()
         compose.onNodeWithText("Skip").assertIsDisplayed()
         compose.onNodeWithText("Confirm and continue").assertIsDisplayed()
         save("F12.01-clarify-question")
@@ -134,7 +134,7 @@ class ClarifyFramesTest {
                 onConfirm = { confirmed++ },
             )
         }
-        compose.onNodeWithText("Other (type your answer)").performClick()
+        compose.onNodeWithText("Something else").performClick()
         assertEquals(KargaClarifySelection.Other, selection.value)
         compose.onNodeWithText("Confirm and continue").performClick()
         assertEquals(0, confirmed)
