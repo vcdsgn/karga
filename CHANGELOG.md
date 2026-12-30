@@ -3,6 +3,39 @@
 What changed in each release of the Android app and the server, newest first. The version is the app's
 `versionName`, with its Play `versionCode`. Decisions are numbered as in [docs/BRIEF.md](docs/BRIEF.md).
 
+## 0.1.19 (versionCode 21), 2026-12-30
+
+### Added
+
+- **Restart Hermes from Settings.** It asks first, then says how it ended (K86). *
+- **An automation reports where you want.** "Reports to" sends its results to this app, to the channel it uses now, to
+  another one your server has set up, or nowhere. Before, one made in Telegram reported there for good. *
+- **Skills and MCP servers have switches**, and a skill says what it is for. *
+- **Choose several chats or automations at once**, to pin or delete, pause or send elsewhere.
+- **Chat options**, at the top right of a chat: context, rename, pin, branch, export and delete. New chat was there; it
+  is in the menu, and first in the options.
+
+### Changed
+
+- **The app speaks plainly.** Most of its text is new: what happened, then what to do.
+- **Each kind of tool has its own icon**, in the chat and in Capabilities.
+- **Switches, tabs and choices move, and rows answer a tap.** A switch that is on no longer looks like one that is off.
+- **Schedules and times are said in words**, on the phone's clock, and an automation that failed says why.
+
+### Fixed
+
+- **Sheets stay clear of the keyboard.**
+- **A page that could not be read says so**, with Retry. It looked empty.
+- **A reply that lost pieces on the way is whole when it ends.**
+
+### Server
+
+- A paired phone can restart Hermes' gateway, change where an automation reports to, and switch a bot's skills and MCP
+  servers. karga-core offers these and nothing more of Hermes' dashboard.
+
+What is marked * needs the server of this version as well: run `karga update` there. This version was played on a phone
+against a stand-in for Hermes 1.1.0, not against a real one.
+
 ## 0.1.18 (versionCode 20), 2026-12-29
 
 ### Fixed
