@@ -3,6 +3,7 @@
 mod api;
 mod auth;
 mod automations;
+mod capabilities;
 mod bots;
 mod branch_retries;
 mod chat_pins;

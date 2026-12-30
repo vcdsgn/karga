@@ -44,7 +44,7 @@ struct SetDeliver {
 
 /// The Hermes profile a request acts on: the bot it names, or the default bot; `None` when it is no bot of this
 /// server. The name goes into a URL, so one that would need escaping is refused rather than escaped.
-fn profile_of(bot: &str, bots: &crate::bots::Bots) -> Option<String> {
+pub(crate) fn profile_of(bot: &str, bots: &crate::bots::Bots) -> Option<String> {
     let name = if bot.is_empty() { bots.default_bot() } else { bot };
     (plain(name) && bots.offers(name)).then(|| name.to_owned())
 }

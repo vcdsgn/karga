@@ -18,6 +18,8 @@ mod auth;
 #[allow(dead_code)]
 #[path = "../src/automations.rs"]
 mod automations;
+#[path = "../src/capabilities.rs"]
+mod capabilities;
 #[allow(dead_code)]
 #[path = "../src/bots.rs"]
 mod bots;

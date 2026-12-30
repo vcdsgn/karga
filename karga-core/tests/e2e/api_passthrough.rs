@@ -56,6 +56,14 @@ async fn mock_dashboard() -> (u16, Seen) {
                     "[]"
                 } else if line.starts_with("PUT /api/cron/jobs/") {
                     r#"{"id":"aaaaaaaaaaaa","name":"report","deliver":"bot-chat"}"#
+                } else if line.starts_with("GET /api/skills?profile=ops ") {
+                    r#"[{"name":"notes","category":"work","description":"Keeps notes.","enabled":true,"path":"/home/user/skills/notes"}]"#
+                } else if line.starts_with("GET /api/skills?") {
+                    "[]"
+                } else if line.starts_with("GET /api/mcp/servers?") {
+                    r#"{"servers":[{"name":"git hub","env":{"TOKEN":"SECRET"}}]}"#
+                } else if line.starts_with("PUT /api/skills/toggle") || line.starts_with("PUT /api/mcp/servers/") {
+                    r#"{"ok":true,"name":"x","enabled":false}"#
                 } else if line.contains("/api/cron/delivery-targets") {
                     r#"{"targets":[{"id":"telegram","name":"Telegram","home_target_set":true,"home_env_var":"SECRET_NAME"}]}"#
                 } else {
@@ -345,4 +353,62 @@ async fn the_places_a_job_may_report_to_come_without_what_the_server_keeps() {
     assert_eq!(signed(sc.addr, &sk, "GET", "/v1/automations/targets?bot=lab").await.0, 404);
     assert_eq!(call(sc.addr, "GET", "/v1/automations/targets?bot=ops", "").await.0, 401);
     assert_eq!(lines(&seen), vec!["GET /api/cron/delivery-targets?profile=ops HTTP/1.0".to_string()]);
+}
+
+const SKILLS: &str = "/v1/capabilities/skills";
+const MCP: &str = "/v1/capabilities/mcp";
+
+#[tokio::test]
+async fn a_bots_skill_and_mcp_server_are_switched_as_that_bots() {
+    let (port, seen) = mock_dashboard().await;
+    let sk = test_key(1);
+    let sc = spawn_sidecar_with_bots(port, 30, &[&sk], "default", &["default", "ops"]).await;
+
+    let (st, body) = signed(sc.addr, &sk, "GET", "/v1/capabilities/skills?bot=ops").await;
+    assert_eq!(st, 200);
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&body).unwrap(),
+        serde_json::json!({"skills": [{"name": "notes", "category": "work", "description": "Keeps notes.", "enabled": true}]}),
+        "and not where the server keeps it"
+    );
+    let off = r#"{"bot":"ops","name":"notes","enabled":false,"content":"x"}"#;
+    assert_eq!(signed_with(sc.addr, &sk, "PUT", SKILLS, off).await, (200, r#"{"enabled":false}"#.to_string()));
+    let off = r#"{"bot":"ops","name":"git hub","enabled":false}"#;
+    assert_eq!(signed_with(sc.addr, &sk, "PUT", MCP, off).await, (200, r#"{"enabled":false}"#.to_string()));
+    assert_eq!(
+        lines(&seen),
+        [
+            "GET /api/skills?profile=ops HTTP/1.0",
+            "GET /api/skills?profile=ops HTTP/1.0",
+            "PUT /api/skills/toggle?profile=ops HTTP/1.0",
+            "GET /api/mcp/servers?profile=ops HTTP/1.0",
+            "PUT /api/mcp/servers/git%20hub/enabled?profile=ops HTTP/1.0",
+        ]
+    );
+    let put = seen.lock().unwrap()[2].1.clone();
+    assert!(!put.contains("content"), "the name and the switch, and nothing else: {put}");
+}
+
+#[tokio::test]
+async fn a_switch_that_is_not_this_bots_writes_nothing() {
+    let (port, seen) = mock_dashboard().await;
+    let sk = test_key(1);
+    let sc = spawn_sidecar_with_bots(port, 30, &[&sk], "default", &["default", "ops"]).await;
+
+    for (path, ask, status, why) in [
+        (SKILLS, r#"{"bot":"lab","name":"notes","enabled":false}"#, 404, "no bot of this server"),
+        (SKILLS, r#"{"name":"notes","enabled":false}"#, 404, "another bot's skill"),
+        (SKILLS, r#"{"bot":"ops","name":"made-up","enabled":true}"#, 404, "a name Hermes would write all the same"),
+        (MCP, r#"{"bot":"ops","name":"made-up","enabled":true}"#, 404, "no such server"),
+        (MCP, r#"{"bot":"ops","name":"../../config","enabled":true}"#, 400, "a path"),
+        (MCP, r#"{"bot":"ops","name":"git hub"}"#, 400, "on or off is not said"),
+        (SKILLS, "not json", 400, "no request"),
+    ] {
+        assert_eq!(signed_with(sc.addr, &sk, "PUT", path, ask).await.0, status, "{why}");
+    }
+    let good = r#"{"bot":"ops","name":"notes","enabled":false}"#;
+    assert_eq!(call_with(sc.addr, "PUT", SKILLS, "", good).await.0, 401, "unsigned");
+    assert_eq!(call(sc.addr, "GET", "/v1/capabilities/skills?bot=ops", "").await.0, 401, "unsigned");
+    assert_eq!(signed_with(sc.addr, &sk, "POST", MCP, good).await.0, 405, "one method");
+    assert!(lines(&seen).iter().all(|l| l.starts_with("GET ")), "no write went out: {:?}", lines(&seen));
 }

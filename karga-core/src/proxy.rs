@@ -1109,6 +1109,9 @@ pub fn router_with_push(
         // Where a scheduled job of one of this server's bots reports to: `automations.rs`.
         .route("/v1/automations/targets", get(crate::automations::targets))
         .route("/v1/automations/deliver", axum::routing::put(crate::automations::set_deliver))
+        // The skills and MCP servers of one of this server's bots, on or off: `capabilities.rs`.
+        .route("/v1/capabilities/skills", get(crate::capabilities::skills).put(crate::capabilities::switch_skill))
+        .route("/v1/capabilities/mcp", axum::routing::put(crate::capabilities::switch_mcp))
         // Dictation (K50): signed devices get the speech base URL and their token here,
         // then send audio to karga-core, which forwards it to the configured provider.
         .route("/v1/stt/config", get(crate::api::stt_config))
