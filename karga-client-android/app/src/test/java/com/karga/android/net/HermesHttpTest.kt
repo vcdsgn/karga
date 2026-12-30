@@ -74,6 +74,23 @@ class HermesHttpTest {
     }
 
     @Test
+    fun `a skill and an MCP server are switched by name, for one bot`() = runBlocking {
+        repeat(2) {
+            server.enqueue(MockResponse().setBody("""{"nonce":"$nonce"}"""))
+            server.enqueue(MockResponse().setBody("""{"enabled":false}"""))
+        }
+        http.switchSkill("ops", "notes", false)
+        assertEquals(200, http.switchMcpServer("ops", "git hub", false).code)
+
+        val sent = List(4) { server.takeRequest() }.filter { it.method == "PUT" }
+        assertEquals(listOf("/v1/capabilities/skills", "/v1/capabilities/mcp"), sent.map { it.path })
+        assertEquals(
+            listOf("""{"bot":"ops","name":"notes","enabled":false}""", """{"bot":"ops","name":"git hub","enabled":false}"""),
+            sent.map { it.body.readUtf8() },
+        )
+    }
+
+    @Test
     fun `a restart is one signed POST, and a refusal is an answer, not a failure`() = runBlocking {
         server.enqueue(MockResponse().setBody("""{"nonce":"$nonce"}"""))
         server.enqueue(MockResponse().setResponseCode(404))

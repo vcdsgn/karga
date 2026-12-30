@@ -1,11 +1,14 @@
 package com.karga.android.ui.karga.chat
 
+import androidx.compose.ui.test.assertHasNoClickAction
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import com.karga.android.R
 import com.karga.android.debug.FrameHostActivity
+import com.karga.android.ui.chat.SkillGroup
+import com.karga.android.ui.chat.SkillState
 import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
@@ -45,6 +48,24 @@ class CapabilityBlanksTest {
     fun `no MCP servers is said`() {
         screen(2)
         compose.onNodeWithText("No MCP servers").assertIsDisplayed()
+    }
+
+    @Test
+    fun `karga-core's list gives each skill its reason and its switch, and an older one only names`() {
+        val groups = knownSkillGroups("""{"skills":[{"name":"zeta","category":"work","description":"Last.","enabled":false},{"name":"alpha","category":"work","description":"","enabled":true},{"name":"loose","category":""}]}""")!!
+        assertEquals(listOf("Other" to listOf("loose"), "work" to listOf("alpha", "zeta")), groups.map { it.category to it.names })
+        assertEquals(SkillState("Last.", enabled = false), groups[1].known["zeta"])
+        assertEquals(true, groups.switched("zeta", true)[1].known.getValue("zeta").enabled)
+        assertEquals("another skill stays", true, groups.switched("zeta", true)[1].known.getValue("alpha").enabled)
+
+        val asked = mutableListOf<Pair<String, Boolean>>()
+        compose.setContent {
+            KargaCapabilitiesScreen(groups + SkillGroup("zz", listOf("old")), emptyList(), emptyList(), null, 0, onTab = {}, onBack = {}, onSkill = { name, on -> asked += name to on })
+        }
+        compose.onNodeWithText("Last.").assertIsDisplayed()
+        compose.onNodeWithText("zeta").performClick()
+        compose.onNodeWithText("old").assertHasNoClickAction()
+        assertEquals(listOf("zeta" to true), asked)
     }
 
     @Test

@@ -217,6 +217,10 @@ internal class DemoChatPort(private val ask: () -> Unit) : TypedChatPort {
 
     override suspend fun setToolsetEnabled(name: String, enabled: Boolean): Boolean? = refused(null)
 
+    override suspend fun setSkillEnabled(name: String, enabled: Boolean): Boolean? = refused(null)
+
+    override suspend fun setMcpServerEnabled(name: String, enabled: Boolean): Boolean? = refused(null)
+
     override suspend fun forgetSession() = ask()
 
     /** The sheet, then [nothing]. */
@@ -291,6 +295,10 @@ internal class DemoChatController(
     override suspend fun createAutomation(name: String, schedule: String, prompt: String): Boolean? = refused(null)
 
     override suspend fun setToolsetEnabled(name: String, enabled: Boolean): Boolean? = refused(null)
+
+    override suspend fun setSkillEnabled(name: String, enabled: Boolean): Boolean? = refused(null)
+
+    override suspend fun setMcpServerEnabled(name: String, enabled: Boolean): Boolean? = refused(null)
 
     /** The sheet, then [nothing]. */
     private inline fun <T> refused(nothing: T): T {

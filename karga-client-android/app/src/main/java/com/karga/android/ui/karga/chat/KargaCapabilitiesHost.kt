@@ -84,6 +84,28 @@ internal fun KargaCapabilitiesHost(
             loadingTabs = loadingTabs,
             failedTabs = failedTabs,
             onRetry = { attempt++ },
+            onSkill = { name, on ->
+                skillGroups = skillGroups.switched(name, on)
+                scope.launch {
+                    val done = chat.setSkillEnabled(name, on)
+                    if (done != true) {
+                        skillGroups = skillGroups.switched(name, !on)
+                        toast = KargaCapabilityCopy.switchFailed(name, on, done)
+                    }
+                }
+            },
+            // the routes came to karga-core together: one that tells a skill's state switches an MCP server too
+            onMcpServer = if (skillGroups.none { it.known.isNotEmpty() }) null else ({ name, on ->
+                fun List<McpServerRow>.set(on: Boolean) = map { if (it.name == name) it.copy(disabled = !on) else it }
+                mcpServers = mcpServers.set(on)
+                scope.launch {
+                    val done = chat.setMcpServerEnabled(name, on)
+                    if (done != true) {
+                        mcpServers = mcpServers.set(!on)
+                        toast = KargaCapabilityCopy.switchFailed(name, on, done)
+                    }
+                }
+            }),
             // on at once, back if Hermes refuses: the switch never claims a state the server does not have
             onToolset = { set ->
                 val want = !set.enabled
@@ -113,9 +135,16 @@ internal fun KargaCapabilitiesHost(
     }
 }
 
+/** The groups with one skill's switch turned. */
+internal fun List<SkillGroup>.switched(name: String, on: Boolean): List<SkillGroup> =
+    map { group -> group.known[name]?.let { group.copy(known = group.known + (name to it.copy(enabled = on))) } ?: group }
+
 internal object KargaCapabilityCopy {
     /** Over the Tools list: what its switches change (V, 2026-11-26: "hermes-telegram looks off but I use it"). */
     const val TOOLS_SCOPE = "For chats from this app and the terminal. Telegram and other channels keep their own."
+    const val NEW_CHATS = "Changes count for new chats."
+    fun switchFailed(name: String, on: Boolean, answered: Boolean?): String =
+        if (answered == null) "No word back from Hermes. Open this page again to see how $name stands." else toolsetFailed(name, on)
     const val NO_SKILLS = "No skills yet"
     const val NO_SKILLS_BODY = "Skills are how-tos your bot writes or you install. They show up here."
     const val NO_MCP = "No MCP servers"

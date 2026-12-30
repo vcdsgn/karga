@@ -574,6 +574,19 @@ def t_jobs_and_restart(g, tmp):
 
 
 @drained
+def t_skill_and_mcp_switches(g, tmp):
+    auth = {"X-Hermes-Session-Token": g.token}
+    g.seed_skill("ops", "notes", "work", "Keeps notes.")
+    g.seed_mcp("ops", "git hub")
+    eq(json.loads(http_get(g.port, "/api/skills?profile=karga", auth)[1]), [], "another bot's skill is not this one's")
+    eq(http_send(g.port, "PUT", "/api/skills/toggle?profile=ops", g.token, {"name": "notes", "enabled": False})[1]["enabled"], False, "off")
+    eq(json.loads(http_get(g.port, "/api/skills?profile=ops", auth)[1])[0]["enabled"], False, "and listed so")
+    eq(http_send(g.port, "PUT", "/api/mcp/servers/git%20hub/enabled?profile=ops", g.token, {"enabled": False})[0], 200, "a name with a space")
+    eq(json.loads(http_get(g.port, "/api/mcp/servers?profile=ops", auth)[1])["servers"][0]["enabled"], False, "off too")
+    eq(http_send(g.port, "PUT", "/api/skills/toggle?profile=karga", g.token, {"name": "notes", "enabled": True})[0], 404, "not its skill")
+
+
+@drained
 def t_list_title_history_active(g, tmp):
     c = client(g)
     sid = chat(g, c)

@@ -207,6 +207,8 @@ class EveryControlDoesSomethingTest {
         override val goalLines: Flow<String> get() = goalLine
         override suspend fun automations(): List<com.karga.android.ui.chat.AutomationJob>? { calls += "automations"; return automations }
         override suspend fun setAutomationPaused(jobId: String, paused: Boolean): Boolean { calls += "pause $jobId $paused"; return true }
+        override suspend fun setSkillEnabled(name: String, enabled: Boolean): Boolean? { calls += "skill $name $enabled"; return true }
+        override suspend fun setMcpServerEnabled(name: String, enabled: Boolean): Boolean? { calls += "mcp $name $enabled"; return true }
         override suspend fun deleteAutomation(jobId: String): Boolean? { calls += "delete $jobId"; return true }
         override suspend fun deliveryTargets(): List<com.karga.android.ui.chat.DeliveryTarget>? { calls += "deliveryTargets"; return listOf(com.karga.android.ui.chat.DeliveryTarget("telegram", "Telegram", ready = true)) }
         override suspend fun setAutomationDelivery(jobId: String, deliver: String): com.karga.android.ui.chat.DeliveryChange { calls += "deliver $jobId $deliver"; return com.karga.android.ui.chat.DeliveryChange.Saved(deliver) }

@@ -1,5 +1,13 @@
 package com.karga.android.ui.karga.chat
 
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import com.karga.android.ui.chat.SkillState
 import com.karga.android.theme.KargaTokenType
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.layout.height
@@ -33,6 +41,16 @@ internal fun skillGroupsOf(categories: Map<String, List<String>>): List<SkillGro
         .filter { it.value.isNotEmpty() }
         .sortedBy { it.key.lowercase() }
         .map { entry -> SkillGroup(category = entry.key, names = entry.value.sortedBy { it.lowercase() }) }
+
+/** The groups from karga-core's list (`GET /v1/capabilities/skills`); a skill with no category goes under "Other". */
+internal fun knownSkillGroups(body: String): List<SkillGroup>? {
+    val rows = Json.parseToJsonElement(body).jsonObject["skills"]?.jsonArray ?: return null
+    fun text(row: JsonObject, key: String) = row[key]?.jsonPrimitive?.contentOrNull.orEmpty().trim()
+    val byCategory = rows.map { it.jsonObject }.filter { text(it, "name").isNotEmpty() }.groupBy { text(it, "category").ifEmpty { "Other" } }
+    return skillGroupsOf(byCategory.mapValues { (_, skills) -> skills.map { text(it, "name") } }).map { group ->
+        group.copy(known = byCategory.getValue(group.category).associate { text(it, "name") to SkillState(text(it, "description"), it["enabled"]?.jsonPrimitive?.booleanOrNull != false) })
+    }
+}
 
 /** The detail line for a toolset: how many tools it has. */
 /** Hermes' description, without its "Plugin toolset: <name>" echo of the row's own name. */
@@ -73,9 +91,8 @@ internal fun mcpStatusLine(connected: Boolean, needsAuth: Boolean, disabled: Boo
 }
 
 /**
- * Capabilities (Figma F23): Skills, Tools, MCP and Memory, all read only. The server gives skill names only, and no
- * enable or disable call for skills, so there are no switches; toolset and MCP switches would write configuration, which
- * needs a decision first. Memory shows whichever provider Hermes has active (the built-in memory when none is set),
+ * Capabilities (Figma F23): Skills, Tools, MCP and Memory. Skills, toolsets and MCP servers have switches, which count
+ * for new chats; with a karga-core older than those of skills and MCP servers, these two only report. Memory shows whichever provider Hermes has active (the built-in memory when none is set),
  * and every provider the server lists.
  */
 @Composable
@@ -92,6 +109,10 @@ internal fun KargaCapabilitiesScreen(
     loadingTabs: Set<Int> = emptySet(),
     /** A toolset's switch: on or off for new chats. Null: the switches only report. */
     onToolset: ((ToolsetSummary) -> Unit)? = null,
+    /** Turns a skill on or off. A skill whose state the server does not tell has no switch. */
+    onSkill: ((name: String, on: Boolean) -> Unit)? = null,
+    /** Turns an MCP server on or off. Null: the rows only report. */
+    onMcpServer: ((name: String, on: Boolean) -> Unit)? = null,
     /** The tabs whose read got no answer: they say so, and [onRetry] reads again. A tab with nothing in it says that. */
     failedTabs: Set<Int> = emptySet(),
     onRetry: () -> Unit = {},
@@ -109,22 +130,27 @@ internal fun KargaCapabilitiesScreen(
             } else if (tab in failedTabs) {
                 KargaBlank(KargaCapabilityCopy.failed(tab), onRetry = onRetry)
             } else when (tab) {
-                // Skills, MCP and memory are lists, not menus (F23): no page opens from a row, so a row takes no tap
-                0 -> if (groups.isEmpty()) KargaBlank(KargaCapabilityCopy.NO_SKILLS, KargaCapabilityCopy.NO_SKILLS_BODY) else groups.forEach { group ->
+                // lists, not menus (F23): no page opens from a row; a tap turns its switch, where it has one
+                0 -> if (groups.isEmpty()) KargaBlank(KargaCapabilityCopy.NO_SKILLS, KargaCapabilityCopy.NO_SKILLS_BODY) else groups.forEachIndexed { index, group ->
+                    if (index == 0 && group.known.isNotEmpty()) ScopeNote(KargaCapabilityCopy.NEW_CHATS)
                     KargaSettingsGroup(label = group.category) {
                         group.names.forEach { name ->
                             // no glyph: the same one on every row would say nothing
-                            KargaSettingsRow(icon = null, label = name, end = KargaSettingEnd.None)
+                            val state = group.known[name]
+                            KargaSettingsRow(
+                                icon = null,
+                                label = name,
+                                detail = state?.description?.ifBlank { null },
+                                detailMaxLines = 2,
+                                end = if (state != null) KargaSettingEnd.Toggle(state.enabled) else KargaSettingEnd.None,
+                                onClick = if (state != null && onSkill != null) ({ onSkill(name, !state.enabled) }) else null,
+                            )
                         }
                     }
                 }
                 1 -> {
                     // what the switches change, said once: Telegram and the other platforms keep their own lists
-                    BasicText(
-                        KargaCapabilityCopy.TOOLS_SCOPE,
-                        style = KargaTokenType.caption.copy(color = KargaTokenColors.textSecondary),
-                        modifier = Modifier.padding(start = 4.dp, end = 4.dp, bottom = 12.dp),
-                    )
+                    ScopeNote(KargaCapabilityCopy.TOOLS_SCOPE)
                     KargaSettingsGroup(label = null) {
                     toolsets.forEach { set ->
                         KargaSettingsRow(
@@ -139,14 +165,18 @@ internal fun KargaCapabilitiesScreen(
                     }
                     }
                 }
-                2 -> if (mcpServers.isEmpty()) KargaBlank(KargaCapabilityCopy.NO_MCP, KargaCapabilityCopy.NO_MCP_BODY) else KargaSettingsGroup(label = null) {
+                2 -> if (mcpServers.isEmpty()) KargaBlank(KargaCapabilityCopy.NO_MCP, KargaCapabilityCopy.NO_MCP_BODY) else {
+                    if (onMcpServer != null) ScopeNote(KargaCapabilityCopy.NEW_CHATS)
+                    KargaSettingsGroup(label = null) {
                     mcpServers.forEach { server ->
                         KargaSettingsRow(
                             icon = R.drawable.karga_tool_connect,
                             label = server.name,
                             detail = mcpStatusLine(server.connected, server.needsAuth, server.disabled),
-                            end = KargaSettingEnd.Value(server.transport),
+                            end = if (onMcpServer != null) KargaSettingEnd.Toggle(!server.disabled) else KargaSettingEnd.Value(server.transport),
+                            onClick = onMcpServer?.let { switch -> { switch(server.name, server.disabled) } },
                         )
+                    }
                     }
                 }
                 else -> if (memory != null) {
@@ -183,3 +213,11 @@ internal fun KargaCapabilitiesScreen(
         }
     }
 }
+
+/** Over a list: what its switches change, said once. */
+@Composable
+private fun ScopeNote(text: String) = BasicText(
+    text,
+    style = KargaTokenType.caption.copy(color = KargaTokenColors.textSecondary),
+    modifier = Modifier.padding(start = 4.dp, end = 4.dp, bottom = 12.dp),
+)

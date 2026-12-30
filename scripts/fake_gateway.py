@@ -83,6 +83,7 @@ KEYS = {
     "config.set": {"session_id", "key", "value", "confirm_expensive_model", "scope"},
     "profiles.list": {"include_sessions"},
     "profiles.describe": {"name"},
+    "mcp.servers.status": {"profile"},
     "cron.manage": {"action", "continuity", "deliver", "include_disabled", "name", "profile", "prompt", "repeat", "schedule"},
     "session.create": {"request_id", "source", "cwd", "row_cwd", "project_id", "model", "provider", "base_url", "api_key", "toolsets",
                        "reasoning", "max_turns", "ignore_rules", "yolo", "safe_mode", "ignore_user_config", "skills", "checkpoints",
@@ -797,6 +798,8 @@ class Bot:
         self.path = str(gateway.hermes.path(name))
         self.sessions, self.served = {}, True
         self.jobs = {}  # by id, as `cron.manage` lists them
+        self.skills, self.mcp = {}, {}  # by name, as the dashboard lists them
+        self.toolsets = []
         self.config = {"model": MODEL, "reasoning": "medium", "approvals.mode": "manual", "approval_mode": "manual",
                        "fast": False, "yolo": False, "busy": False, "verbose": False, "show_reasoning": True,
                        "service_tier": None, "daybreak": False, "skin": "default", "theme": "auto"}
@@ -880,7 +883,11 @@ class Bot:
         if bot is None:
             raise Refusal("not_found")
         return {"name": bot.name, "model": {"default": bot.config["model"], "provider": PROVIDER}, "description": "",
-                "soul": "", "skills": [], "toolsets": [], "toolsets_pinned": False, "mcp_servers": []}
+                "soul": "", "skills": [], "toolsets": list(bot.toolsets), "toolsets_pinned": False, "mcp_servers": []}
+
+    def m_mcp_servers_status(self, sock, p):
+        return {"checked_at": now(), "servers": [{"name": s["name"], "transport": s["transport"], "tools": 3, "connected": s["connected"] and s["enabled"],
+                             "disabled": not s["enabled"], "needs_auth": False} for s in self.mcp.values()]}
 
     def m_cron_manage(self, sock, p):
         """Hermes' `cronjob` tool behind the RPC: a refusal is an answer with `success` false, not an error."""
@@ -1452,6 +1459,12 @@ class FakeGateway:
                 self.deliver(sock, "sessions.changed", frame)
 
     # ── what a run asks of it ──
+    def seed_skill(self, bot, name, category, description, enabled=True):
+        self.bots[bot].skills[name] = {"name": name, "category": category, "description": description, "enabled": enabled}
+
+    def seed_mcp(self, bot, name, enabled=True, connected=True):
+        self.bots[bot].mcp[name] = {"name": name, "transport": "stdio", "enabled": enabled, "connected": connected}
+
     def seed_job(self, bot, name, schedule, prompt="Say how it went.", deliver="bot-chat", **fields):
         """A scheduled job of `bot`, as `cron.manage` lists it: its id. It never runs."""
         with self.lock:
@@ -1647,6 +1660,11 @@ class Handler(BaseHTTPRequestHandler):
                 {"id": "local", "name": "Local (save only)", "home_target_set": True, "home_env_var": None},
                 {"id": "telegram", "name": "Telegram", "home_target_set": True, "home_env_var": "TELEGRAM_HOME_CHANNEL"},
                 {"id": "discord", "name": "Discord", "home_target_set": False, "home_env_var": "DISCORD_HOME_CHANNEL"}]})
+        if url.path in ("/api/skills", "/api/mcp/servers"):
+            bot = g.bots.get(query.get("profile", [""])[0])
+            if bot is None:
+                return self.plain(404, {"detail": "no profile"})
+            return self.plain(200, list(bot.skills.values()) if url.path == "/api/skills" else {"servers": list(bot.mcp.values())})
         if url.path == "/api/cron/jobs":
             bot = g.bots.get(query.get("profile", [""])[0])
             return self.plain(200, [dict(j, id=j["job_id"]) for j in bot.jobs.values()]) if bot else self.plain(404, {"detail": "no profile"})
@@ -1678,6 +1696,14 @@ class Handler(BaseHTTPRequestHandler):
         if not self.authorized(query):
             return self.plain(403, {"error": "token required"})
         bot = g.bots.get(query.get("profile", [""])[0])
+        parts = [unquote(p) for p in url.path.split("/")]
+        if bot and (url.path == "/api/skills/toggle" or parts[1:4] == ["api", "mcp", "servers"]):  # one switch of the bot's
+            skill = url.path == "/api/skills/toggle"
+            row = (bot.skills if skill else bot.mcp).get(body.get("name") if skill else parts[4])
+            if row is None:
+                return self.plain(404, {"detail": "not found"})
+            row["enabled"] = bool(body["enabled"])
+            return self.plain(200, {"ok": True, "name": row["name"], "enabled": row["enabled"]})
         job = bot.jobs.get(url.path.rpartition("/")[2]) if bot and url.path.startswith("/api/cron/jobs/") else None
         if job is None:
             return self.plain(404, {"detail": "Job not found"})

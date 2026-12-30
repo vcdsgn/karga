@@ -4021,6 +4021,8 @@ internal class GatewayChatPort(
     /** The skills by category (F23, skills.manage list, read only). Null when they cannot be read. */
     override suspend fun skills(): List<SkillGroup>? {
         val client = awaitOnline() ?: return null
+        // karga-core's own list says what each skill is for and whether it is on; an older one has none
+        asked("skills") { http -> http.skills(profile()).takeIf { it.code == 200 }?.let { knownSkillGroups(it.body) } }?.let { return it }
         return try {
             val result = client.request("skills.manage", buildJsonObject { put("action", "list") })
                 .frame.result?.jsonObject ?: return null
@@ -4102,6 +4104,19 @@ internal class GatewayChatPort(
             else -> DeliveryChange.Unconfirmed
         }
     } ?: DeliveryChange.Unconfirmed
+
+    override suspend fun setSkillEnabled(name: String, enabled: Boolean): Boolean? =
+        asked("setSkillEnabled") { http -> switched(http.switchSkill(profile(), name, enabled), enabled) }
+
+    override suspend fun setMcpServerEnabled(name: String, enabled: Boolean): Boolean? =
+        asked("setMcpServerEnabled") { http -> switched(http.switchMcpServer(profile(), name, enabled), enabled) }
+
+    /** Whether Hermes now has the switch where it was asked to be; null when that is not known. */
+    private fun switched(answer: com.karga.android.net.HermesHttp.Answer, enabled: Boolean): Boolean? = when (answer.code) {
+        200 -> kotlinx.serialization.json.Json.parseToJsonElement(answer.body).jsonObject["enabled"]?.jsonPrimitive?.booleanOrNull == enabled
+        in 400..499 -> false
+        else -> null
+    }
 
     override suspend fun restartHermes(): HermesRestart = asked("restartHermes") { http ->
         when (http.restartGateway().code) {

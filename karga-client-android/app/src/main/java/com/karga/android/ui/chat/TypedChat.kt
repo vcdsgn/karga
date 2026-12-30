@@ -436,8 +436,13 @@ internal data class ToolsetSummary(val name: String, val description: String, va
 /** One MCP server the server reports (F23, MCP tab): its runtime state, read only. */
 internal data class McpServerRow(val name: String, val transport: String, val tools: Int, val connected: Boolean, val needsAuth: Boolean, val disabled: Boolean)
 
-/** The skills the server lists, grouped by category (F23, Skills tab). Names only: the list gives no descriptions. */
-internal data class SkillGroup(val category: String, val names: List<String>)
+/**
+ * The skills the server lists, grouped by category (F23, Skills tab). [known] has what a karga-core with the switches
+ * says of each: what it is for, and whether it is on. Empty from an older one, whose list gives names only.
+ */
+internal data class SkillGroup(val category: String, val names: List<String>, val known: Map<String, SkillState> = emptyMap())
+
+internal data class SkillState(val description: String, val enabled: Boolean)
 
 /**
  * One stored chat in the drawer (F17): its id, the title shown, when it started (unix seconds), and when it was last
@@ -731,6 +736,12 @@ internal fun interface TypedChatPort {
 
     /** Turns a toolset on or off for new chats (Hermes' `tools.configure`, as `/tools` and Desktop do). Null when not answered. */
     suspend fun setToolsetEnabled(name: String, enabled: Boolean): Boolean? = null
+
+    /** Turns a skill of the bot on screen on or off for new chats. False when refused, null when not answered. */
+    suspend fun setSkillEnabled(name: String, enabled: Boolean): Boolean? = null
+
+    /** The same for one of its MCP servers. */
+    suspend fun setMcpServerEnabled(name: String, enabled: Boolean): Boolean? = null
 
     /** Hermes memory status (F23, Memory tab), read only. Null when it cannot be read. */
     suspend fun memory(): MemoryStatus? = null
@@ -3199,6 +3210,12 @@ internal open class TypedChatController(
     suspend fun toolsets(profile: String? = null): List<ToolsetSummary>? = port.toolsets(profile)
 
     open suspend fun setToolsetEnabled(name: String, enabled: Boolean): Boolean? = port.setToolsetEnabled(name, enabled)
+
+    /** Turns a skill on or off for new chats. */
+    open suspend fun setSkillEnabled(name: String, enabled: Boolean): Boolean? = port.setSkillEnabled(name, enabled)
+
+    /** Turns an MCP server on or off for new chats. */
+    open suspend fun setMcpServerEnabled(name: String, enabled: Boolean): Boolean? = port.setMcpServerEnabled(name, enabled)
 
     /** Hermes memory status (F23, Memory tab). */
     suspend fun memory(): MemoryStatus? = port.memory()

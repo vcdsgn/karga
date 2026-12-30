@@ -18,7 +18,8 @@ import kotlin.coroutines.resumeWithException
 
 /**
  * What Hermes answers over REST and not over the chat's socket, through karga-core's signed routes (K84, K86): its
- * memory status, the restart of its gateway and how that goes, and where an automation reports to. Every call fetches
+ * memory status, the restart of its gateway and how that goes, where an automation reports to, and the switches of
+ * skills and MCP servers. Every call fetches
  * a fresh single-use challenge and signs it exactly like the `/ws` handshake; the dashboard's token never reaches the
  * phone. A server whose karga-core is older than a route answers 404. No answer at all is an [IOException].
  */
@@ -51,6 +52,18 @@ class HermesHttp(
         "PUT", "/v1/automations/deliver",
         body = buildJsonObject { put("bot", bot); put("job", job); put("deliver", deliver) }.toString(),
     )
+
+    /** [bot]'s skills with what each is for and whether it is on. */
+    suspend fun skills(bot: String): Answer = call("GET", "/v1/capabilities/skills", query = "bot" to bot)
+
+    /** Switches one of [bot]'s skills. */
+    suspend fun switchSkill(bot: String, name: String, enabled: Boolean): Answer = switch("/v1/capabilities/skills", bot, name, enabled)
+
+    /** Switches one of [bot]'s MCP servers. */
+    suspend fun switchMcpServer(bot: String, name: String, enabled: Boolean): Answer = switch("/v1/capabilities/mcp", bot, name, enabled)
+
+    private suspend fun switch(path: String, bot: String, name: String, enabled: Boolean): Answer =
+        call("PUT", path, body = buildJsonObject { put("bot", bot); put("name", name); put("enabled", enabled) }.toString())
 
     private suspend fun nonce(url: String): String = suspendCancellableCoroutine { cont ->
         fetchChallenge.fetch(url) { r ->
