@@ -1162,6 +1162,8 @@ internal data class ToolCall(
     val stopped: Boolean = false,
     /** BL-66: how a stored chat's row makes its detail, from the row's own pieces; made by [detail], once. Null for a live call. */
     val stored: StoredToolDetail? = null,
+    /** The tool's own name on the wire, which decides the row's glyph and words. Empty for a call that names none. */
+    val name: String = "",
 ) {
     enum class Kind { File, Terminal }
 

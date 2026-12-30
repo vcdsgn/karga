@@ -1,8 +1,5 @@
 package com.karga.android.ui.karga.kit
 
-import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.runtime.remember
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -14,6 +11,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -30,26 +28,34 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.unit.dp
 import com.karga.android.R
 import com.karga.android.theme.KargaShapes
 import com.karga.android.theme.KargaTokenColors
@@ -177,7 +183,7 @@ fun KargaSummaryCard(
 
 /** Single-line input with a caption label above (Figma `Text field`, 28:246). */
 @Composable
-fun KargaTextField(label: String, value: String, onValueChange: (String) -> Unit, helper: String? = null, readOnly: Boolean = false, modifier: Modifier = Modifier) {
+fun KargaTextField(label: String, value: String, onValueChange: (String) -> Unit, helper: String? = null, readOnly: Boolean = false, modifier: Modifier = Modifier, autoFocus: Boolean = false) {
     Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         BasicText(label, style = KargaTokenType.captionStrong.copy(color = KargaTokenColors.textSecondary))
         Box(
@@ -190,14 +196,24 @@ fun KargaTextField(label: String, value: String, onValueChange: (String) -> Unit
                 .padding(start = 16.dp, end = 12.dp),
             contentAlignment = Alignment.CenterStart,
         ) {
+            // the field holds its own selection, so one that takes the focus as it opens starts with its text selected:
+            // typing replaces it, a tap edits it
+            var field by remember { mutableStateOf(TextFieldValue(value, if (autoFocus) TextRange(0, value.length) else TextRange(value.length))) }
+            if (field.text != value) field = TextFieldValue(value, TextRange(value.length))
+            val focus = remember { FocusRequester() }
+            if (autoFocus) LaunchedEffect(Unit) { focus.requestFocus() }
             BasicTextField(
-                value = value,
-                onValueChange = onValueChange,
+                value = field,
+                onValueChange = {
+                    val typed = it.text != field.text
+                    field = it
+                    if (typed) onValueChange(it.text)
+                },
                 singleLine = true,
                 readOnly = readOnly,
                 textStyle = KargaTokenType.body.copy(color = KargaTokenColors.textPrimary),
                 cursorBrush = SolidColor(KargaTokenColors.textPrimary),
-                modifier = Modifier.fillMaxWidth().semantics { contentDescription = label },
+                modifier = Modifier.fillMaxWidth().focusRequester(focus).semantics { contentDescription = label },
             )
         }
         if (helper != null) BasicText(helper, style = KargaTokenType.caption.copy(color = KargaTokenColors.textSecondary))

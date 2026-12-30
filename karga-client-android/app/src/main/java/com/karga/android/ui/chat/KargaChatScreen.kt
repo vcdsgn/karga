@@ -1,98 +1,98 @@
 package com.karga.android.ui.chat
 
-import com.karga.android.ui.karga.chat.KargaAttachState
-import com.karga.android.ui.karga.chat.shownReady
-import com.karga.android.ui.karga.kit.kargaPopIn
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.togetherWith
-import androidx.compose.runtime.key
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.text.BasicText
-import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.systemBars
-import androidx.activity.compose.BackHandler
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import kotlinx.coroutines.delay
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import com.karga.android.R
 import com.karga.android.theme.KargaTokenColors
 import com.karga.android.theme.KargaTokenType
 import com.karga.android.ui.karga.chat.KargaAlwaysAllowDialog
-import com.karga.android.ui.karga.chat.KargaAttachSheet
-import com.karga.android.ui.karga.chat.KargaCompressedRow
-import com.karga.android.ui.karga.chat.KargaCompressingRow
-import com.karga.android.ui.karga.chat.KargaConnectionCopy
-import com.karga.android.ui.karga.chat.connectionNoticeText
-import com.karga.android.ui.karga.chat.KargaGoal
-import com.karga.android.ui.karga.chat.KargaGoalCopy
-import com.karga.android.ui.karga.chat.KargaNoticeBanner
-import com.karga.android.ui.karga.chat.KargaNoticeTone
-import com.karga.android.ui.karga.chat.KargaCommand
-import com.karga.android.ui.karga.chat.KargaCommandPalette
-import com.karga.android.ui.karga.chat.KargaContextCopy
-import com.karga.android.ui.karga.chat.KargaAttachmentStrip
-import com.karga.android.ui.karga.chat.KargaSentAttachment
 import com.karga.android.ui.karga.chat.KargaApprovalCard
 import com.karga.android.ui.karga.chat.KargaApprovalOptionsSheet
-import com.karga.android.ui.karga.chat.KargaSecretCopy
-import com.karga.android.ui.karga.chat.KargaSecretSheet
-import com.karga.android.ui.karga.chat.KargaClarifyAnswered
-import com.karga.android.ui.karga.chat.KargaClarifyCard
-import com.karga.android.ui.karga.chat.KargaClarifySelection
 import com.karga.android.ui.karga.chat.KargaApprovalScope
 import com.karga.android.ui.karga.chat.KargaApprovalState
 import com.karga.android.ui.karga.chat.KargaAssistantMessage
+import com.karga.android.ui.karga.chat.KargaAttachSheet
+import com.karga.android.ui.karga.chat.KargaAttachState
+import com.karga.android.ui.karga.chat.KargaAttachmentStrip
 import com.karga.android.ui.karga.chat.KargaChatCopy
-import com.karga.android.ui.karga.chat.KargaMessageAction
-import com.karga.android.ui.karga.chat.KargaMessageSheet
-import com.karga.android.ui.karga.chat.KargaToast
-import com.karga.android.ui.karga.chat.KargaWarningBanner
-import com.karga.android.ui.karga.chat.KargaToolDetailSheet
-import com.karga.android.ui.karga.chat.KargaDictationChip
 import com.karga.android.ui.karga.chat.KargaChatEmpty
 import com.karga.android.ui.karga.chat.KargaChatTopBar
-import com.karga.android.ui.karga.chat.KargaComposer
-import com.karga.android.ui.karga.chat.KargaVoiceComposer
-import com.karga.android.ui.karga.chat.KargaVoiceState
-import com.karga.android.ui.karga.kit.KargaCanvas
-import com.karga.android.ui.karga.kit.KargaPermissionOverlay
-import com.karga.android.ui.karga.kit.KargaScrim
-import com.karga.android.ui.karga.kit.rememberKargaMetrics
-import com.karga.android.ui.karga.chat.KargaDictationReview
 import com.karga.android.ui.karga.chat.KargaChipTone
+import com.karga.android.ui.karga.chat.KargaClarifyAnswered
+import com.karga.android.ui.karga.chat.KargaClarifyCard
+import com.karga.android.ui.karga.chat.KargaClarifyCopy
+import com.karga.android.ui.karga.chat.KargaClarifySelection
+import com.karga.android.ui.karga.chat.KargaCommand
+import com.karga.android.ui.karga.chat.KargaCommandPalette
+import com.karga.android.ui.karga.chat.KargaComposer
+import com.karga.android.ui.karga.chat.KargaCompressedRow
+import com.karga.android.ui.karga.chat.KargaCompressingRow
+import com.karga.android.ui.karga.chat.KargaContextCopy
+import com.karga.android.ui.karga.chat.KargaDictationChip
+import com.karga.android.ui.karga.chat.KargaDictationReview
 import com.karga.android.ui.karga.chat.KargaDictationSheet
 import com.karga.android.ui.karga.chat.KargaDictationTroubleSheet
-import com.karga.android.ui.karga.chat.KargaSpeechBanner
-import com.karga.android.ui.karga.chat.KargaSpeech
+import com.karga.android.ui.karga.chat.KargaGoal
+import com.karga.android.ui.karga.chat.KargaGoalCopy
+import com.karga.android.ui.karga.chat.KargaMessageAction
+import com.karga.android.ui.karga.chat.KargaMessageSheet
+import com.karga.android.ui.karga.chat.KargaNoticeBanner
+import com.karga.android.ui.karga.chat.KargaNoticeTone
 import com.karga.android.ui.karga.chat.KargaReasoningRow
 import com.karga.android.ui.karga.chat.KargaReviewNotice
+import com.karga.android.ui.karga.chat.KargaSecretCopy
+import com.karga.android.ui.karga.chat.KargaSecretSheet
+import com.karga.android.ui.karga.chat.KargaSentAttachment
+import com.karga.android.ui.karga.chat.KargaSpeech
+import com.karga.android.ui.karga.chat.KargaSpeechBanner
+import com.karga.android.ui.karga.chat.KargaToast
+import com.karga.android.ui.karga.chat.toolLookOf
+import com.karga.android.ui.karga.chat.KargaToolDetailSheet
 import com.karga.android.ui.karga.chat.KargaToolRow
 import com.karga.android.ui.karga.chat.KargaToolStatus
 import com.karga.android.ui.karga.chat.KargaUserMessage
-import com.karga.android.ui.karga.chat.KargaClarifyCopy
+import com.karga.android.ui.karga.chat.KargaVoiceComposer
+import com.karga.android.ui.karga.chat.KargaVoiceState
+import com.karga.android.ui.karga.chat.KargaWarningBanner
+import com.karga.android.ui.karga.chat.connectionNoticeText
+import com.karga.android.ui.karga.chat.shownReady
+import com.karga.android.ui.karga.kit.KargaCanvas
+import com.karga.android.ui.karga.kit.KargaDialogHost
+import com.karga.android.ui.karga.kit.KargaPermissionOverlay
+import com.karga.android.ui.karga.kit.KargaSheetHost
+import com.karga.android.ui.karga.kit.kargaPopIn
+import com.karga.android.ui.karga.kit.rememberKargaMetrics
+import kotlinx.coroutines.delay
 
 /** Copy for states the Figma does not draw yet (see docs/design/karga-android-design-requests.md). */
 internal object KargaChatStateCopy {
@@ -133,7 +133,8 @@ internal fun KargaChatScreen(
     dictationOn: Boolean,
     onDraftChange: (String) -> Unit,
     onSend: () -> Unit,
-    onNewChat: () -> Unit,
+    /** The actions of the chat on screen; null while there is none to act on, and the bar's right side is empty. */
+    onChatOptions: (() -> Unit)?,
     onMenu: () -> Unit,
     onModel: (() -> Unit)?,
     onDictate: () -> Unit,
@@ -285,7 +286,7 @@ internal fun KargaChatScreen(
             // edge-to-edge with adjustResize: the composer must lift above the keyboard (todo #38)
             .imePadding(),
     ) {
-        KargaChatTopBar(model = model, subtitle = subtitle, connection = connection, statusDot = statusDot, menuBadge = menuBadge, onMenu = onMenu, onModel = onModel, onNewChat = onNewChat)
+        KargaChatTopBar(model = model, subtitle = subtitle, connection = connection, statusDot = statusDot, menuBadge = menuBadge, onMenu = onMenu, onModel = onModel, onOptions = onChatOptions)
         // K72: under the full-width top bar, everything reads in one column: the window's width on a phone, the
         // reading width, centred, on a wider window
         KargaReadingColumn {
@@ -371,9 +372,15 @@ internal fun KargaChatScreen(
                                 )
                             }
                             val toolRow: @Composable (ToolCall) -> Unit = { tool ->
+                                val look = toolLookOf(tool)
                                 KargaToolRow(
-                                    icon = if (tool.kind == ToolCall.Kind.File) R.drawable.karga_chat_tool else R.drawable.karga_chat_terminal,
-                                    title = tool.title,
+                                    icon = look.icon,
+                                    title = when {
+                                        tool.stopped -> "${look.running} · stopped"
+                                        tool.running -> look.running
+                                        else -> look.done
+                                    },
+                                    mono = look.mono,
                                     target = tool.target,
                                     status = when {
                                         tool.stopped -> KargaToolStatus.Stopped
@@ -603,8 +610,6 @@ internal fun KargaChatScreen(
                         onSend = onSend,
                         onDictate = onDictate,
                         onAttach = {
-                            // the keyboard would cover the sheet, so focus leaves the field first
-                            focus.clearFocus()
                             attachSheet = true
                         },
                         // BL-11: nothing runs that Stop could stop while the message waits for the connection
@@ -620,141 +625,105 @@ internal fun KargaChatScreen(
         }
         // F08.02 / F08.05: the review sheet over the scrim. Only a dictated part with a refined text has two versions.
         val review = state.draftSource as? PromptSource.Dictated
-        if (dictationReview && review != null && review.refinedText != null) {
+        KargaSheetHost(target = review?.takeIf { dictationReview && it.refinedText != null }, onDismiss = onReviewClose) { review ->
+            val refinedText = review.refinedText.orEmpty()
             val fromRefined = review.cleanup != DictationCleanup.Original
-            BackHandler(onBack = onReviewClose)
-            KargaScrim(onDismiss = onReviewClose)
-            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
-                KargaDictationReview(
-                    refined = review.refinedText,
-                    original = review.original,
-                    fromRefined = fromRefined,
-                    serverName = serverName,
-                    onSwitch = if (fromRefined) onUseOriginal else onUseRefined,
-                    onKeep = onKeepRefined,
-                    onClose = onReviewClose,
-                )
-            }
+            KargaDictationReview(
+                refined = refinedText,
+                original = review.original,
+                fromRefined = fromRefined,
+                serverName = serverName,
+                onSwitch = if (fromRefined) onUseOriginal else onUseRefined,
+                onKeep = onKeepRefined,
+                onClose = onReviewClose,
+            )
         }
-        // F09.02 / F09.03: the notice sheet over the scrim
-        if (dictationSheet != null) {
-            // the transcription notice keeps the composer inactive until Retry or Discard, so Back and the scrim do nothing;
-            // the mic-off notice closes with Not now
-            if (dictationSheet == KargaDictationSheet.MicDenied) BackHandler(onBack = onNotNow)
-            KargaScrim()
-            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
-                KargaDictationTroubleSheet(
-                    sheet = dictationSheet,
-                    serverName = serverName,
-                    onRetry = onDictationRetry,
-                    onDiscard = onDictationDiscard,
-                    onOpenSettings = onOpenSettings,
-                    onNotNow = onNotNow,
-                )
-            }
+        // F09.02 / F09.03: the notice sheet over the scrim. The transcription notice keeps the composer inactive until Retry
+        // or Discard, so Back and the scrim do nothing; the mic-off notice closes with Not now or Back
+        KargaSheetHost(target = dictationSheet, onDismiss = null, onBack = onNotNow.takeIf { dictationSheet == KargaDictationSheet.MicDenied }) { sheet ->
+            KargaDictationTroubleSheet(
+                sheet = sheet,
+                serverName = serverName,
+                onRetry = onDictationRetry,
+                onDiscard = onDictationDiscard,
+                onOpenSettings = onOpenSettings,
+                onNotNow = onNotNow,
+            )
         }
         // F10.03: the tool detail sheet over the scrim
-        if (toolDetail != null) {
-            BackHandler(onBack = onToolDetailClose)
-            KargaScrim(onDismiss = onToolDetailClose)
-            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
-                KargaToolDetailSheet(detail = toolDetail, onCopy = onCopyToolText, onClose = onToolDetailClose)
-            }
+        KargaSheetHost(target = toolDetail, onDismiss = onToolDetailClose) { detail ->
+            KargaToolDetailSheet(detail = detail, onCopy = onCopyToolText, onClose = onToolDetailClose)
         }
         // F10.04: the message actions sheet over the scrim
-        val sheetFor = messageSheetFor
-        if (sheetFor != null) {
-            BackHandler(onBack = onMessageSheetClose)
-            KargaScrim(onDismiss = onMessageSheetClose)
-            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
-                KargaMessageSheet(turn = sheetFor, canBranch = offersBranch(sheetFor), onAction = onMessageAction, onClose = onMessageSheetClose)
-            }
+        KargaSheetHost(target = messageSheetFor, onDismiss = onMessageSheetClose) { turn ->
+            KargaMessageSheet(turn = turn, canBranch = offersBranch(turn), onAction = onMessageAction, onClose = onMessageSheetClose)
         }
         // F11.02-F11.03: the More sheet offers Allow for this session and Always allow; Always asks first. Reject with
         // a reason is not offered (DG6 section 18: no supported route).
         val pendingCommand = state.turns.lastOrNull()?.approval?.takeIf { it.answered == null }?.command
-        if (approvalSheet && pendingCommand != null) {
-            BackHandler(onBack = { approvalSheet = false })
-            KargaScrim(onDismiss = { approvalSheet = false })
-            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
-                KargaApprovalOptionsSheet(
-                    host = serverName ?: "this server",
-                    onAllowSession = {
-                        approvalSheet = false
-                        onApproval(TurnApprovalAnswer.Session)
-                    },
-                    onAlwaysAllow = {
-                        approvalSheet = false
-                        alwaysAsk = true
-                    },
-                    onClose = { approvalSheet = false },
-                )
-            }
+        KargaSheetHost(visible = approvalSheet && pendingCommand != null, onDismiss = { approvalSheet = false }) {
+            KargaApprovalOptionsSheet(
+                host = serverName ?: "this server",
+                onAllowSession = {
+                    approvalSheet = false
+                    onApproval(TurnApprovalAnswer.Session)
+                },
+                onAlwaysAllow = {
+                    approvalSheet = false
+                    alwaysAsk = true
+                },
+                onClose = { approvalSheet = false },
+            )
         }
-        if (alwaysAsk && pendingCommand != null) {
-            BackHandler(onBack = { alwaysAsk = false })
-            KargaScrim(onDismiss = { alwaysAsk = false })
-            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                KargaAlwaysAllowDialog(
-                    command = pendingCommand,
-                    host = serverName ?: "this server",
-                    onConfirm = {
-                        alwaysAsk = false
-                        onApproval(TurnApprovalAnswer.Always)
-                    },
-                    onCancel = { alwaysAsk = false },
-                )
-            }
+        KargaDialogHost(target = pendingCommand.takeIf { alwaysAsk }, onDismiss = { alwaysAsk = false }) { command ->
+            KargaAlwaysAllowDialog(
+                command = command,
+                host = serverName ?: "this server",
+                onConfirm = {
+                    alwaysAsk = false
+                    onApproval(TurnApprovalAnswer.Always)
+                },
+                onCancel = { alwaysAsk = false },
+            )
         }
         // F19.01: the attach sheet over the chat
-        if (attachSheet) {
-            BackHandler(onBack = { attachSheet = false })
-            KargaScrim(onDismiss = { attachSheet = false })
-            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
-                KargaAttachSheet(
-                    onCamera = {
-                        attachSheet = false
-                        onAttachCamera()
-                    },
-                    onPhotos = {
-                        attachSheet = false
-                        onAttachPhotos()
-                    },
-                    onFiles = {
-                        attachSheet = false
-                        onAttachFiles()
-                    },
-                    onClose = { attachSheet = false },
-                )
-            }
+        KargaSheetHost(visible = attachSheet, onDismiss = { attachSheet = false }) {
+            KargaAttachSheet(
+                onCamera = {
+                    attachSheet = false
+                    onAttachCamera()
+                },
+                onPhotos = {
+                    attachSheet = false
+                    onAttachPhotos()
+                },
+                onFiles = {
+                    attachSheet = false
+                    onAttachFiles()
+                },
+                onClose = { attachSheet = false },
+            )
         }
         // F13: a secret or password Hermes asked for. It stays until Save or Send, or Skip (its Close too, DG6 §20: close cancels as skip does); Back and a tap outside do nothing.
-        val pendingSecret = state.turns.lastOrNull()?.secret
-        if (pendingSecret != null) {
+        KargaSheetHost(target = state.turns.lastOrNull()?.secret, onDismiss = null, onBack = {}) { pendingSecret ->
             val isPassword = pendingSecret.kind == TurnSecretKind.Sudo
             val typed = secretText[pendingSecret.requestId].orEmpty()
-            BackHandler(onBack = {})
-            KargaScrim()
-            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
-                KargaSecretSheet(
-                    // K72: the sheet is as wide as the reading column on a wide window, as the card it answers is
-                    modifier = Modifier.widthIn(max = KargaCanvas.READING),
-                    title = if (isPassword) KargaSecretCopy.PASSWORD_TITLE else KargaSecretCopy.SECRET_TITLE,
-                    subtitle = if (isPassword) pendingSecret.detail.ifBlank { KargaSecretCopy.PASSWORD_SUBTITLE } else pendingSecret.detail,
-                    label = if (isPassword) KargaSecretCopy.PASSWORD else KargaSecretCopy.VALUE,
-                    value = typed,
-                    revealed = secretRevealed,
-                    helper = (serverName ?: "this server").let { if (isPassword) KargaSecretCopy.passwordHelper(it) else KargaSecretCopy.secretHelper(it) },
-                    primaryLabel = if (isPassword) KargaSecretCopy.SEND else KargaSecretCopy.SAVE,
-                    onValueChange = { secretText[pendingSecret.requestId] = it },
-                    onToggleReveal = { secretRevealed = !secretRevealed },
-                    onPrimary = { onSecretAnswer(typed, isPassword) },
-                    onSkip = { onSecretAnswer("", isPassword) },
-                    onClose = { onSecretAnswer("", isPassword) },
-                    // DG6 §20: the value is masked again whenever the app leaves the screen
-                    onRemask = { secretRevealed = false },
-                )
-            }
+            KargaSecretSheet(
+                title = if (isPassword) KargaSecretCopy.PASSWORD_TITLE else KargaSecretCopy.SECRET_TITLE,
+                subtitle = if (isPassword) pendingSecret.detail.ifBlank { KargaSecretCopy.PASSWORD_SUBTITLE } else pendingSecret.detail,
+                label = if (isPassword) KargaSecretCopy.PASSWORD else KargaSecretCopy.VALUE,
+                value = typed,
+                revealed = secretRevealed,
+                helper = (serverName ?: "this server").let { if (isPassword) KargaSecretCopy.passwordHelper(it) else KargaSecretCopy.secretHelper(it) },
+                primaryLabel = if (isPassword) KargaSecretCopy.SEND else KargaSecretCopy.SAVE,
+                onValueChange = { secretText[pendingSecret.requestId] = it },
+                onToggleReveal = { secretRevealed = !secretRevealed },
+                onPrimary = { onSecretAnswer(typed, isPassword) },
+                onSkip = { onSecretAnswer("", isPassword) },
+                onClose = { onSecretAnswer("", isPassword) },
+                // DG6 §20: the value is masked again whenever the app leaves the screen
+                onRemask = { secretRevealed = false },
+            )
         }
         if (micPermission) {
             // BL-23: Back is "Don't allow": the question goes away, and nothing else shows

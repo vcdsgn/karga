@@ -4,7 +4,6 @@ import android.content.Context
 import android.content.Intent
 import android.os.Build
 import android.provider.Settings
-import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -12,14 +11,11 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBars
-import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.verticalScroll
@@ -56,7 +52,7 @@ import com.karga.android.theme.KargaTokenColors
 import com.karga.android.theme.KargaTokenType
 import com.karga.android.ui.karga.kit.KargaNoticeSheet
 import com.karga.android.ui.karga.kit.KargaPill
-import com.karga.android.ui.karga.kit.KargaScrim
+import com.karga.android.ui.karga.kit.KargaSheetHost
 import com.karga.android.ui.karga.kit.KargaTopBar
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
@@ -347,14 +343,10 @@ internal fun KargaNotificationsSheetHost(
         test = null
         onSheet(null)
     }
-    if (sheet == null) return
-
-    BackHandler(onBack = { onSheet(null) })
-    KargaScrim(onDismiss = { onSheet(null) })
-    Box(modifier.fillMaxSize().windowInsetsPadding(WindowInsets.statusBars), contentAlignment = Alignment.BottomCenter) {
+    KargaSheetHost(target = sheet, onDismiss = { onSheet(null) }, modifier = modifier) { shown ->
         Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
             toast?.let { KargaToast(it, Modifier.padding(start = 16.dp, end = 16.dp, bottom = 20.dp)) }
-            when (sheet) {
+            when (shown) {
                 KargaNotificationSheet.INSTANT -> when (test) {
                     KargaTestFlow.TimedOut -> BellSheet(
                         warning = true,
@@ -600,9 +592,7 @@ internal fun KargaNotificationRationale(
     val words = KargaNotificationRationale.words(server, notifications)
     if (words == null || !KargaNotificationRationale.shouldShow(notifications, answered, notificationsAllowed, Build.VERSION.SDK_INT)) return
     val scope = rememberCoroutineScope()
-    BackHandler(onBack = { scope.launch { onAnswered() } })
-    KargaScrim(onDismiss = { scope.launch { onAnswered() } })
-    Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.statusBars), contentAlignment = Alignment.BottomCenter) {
+    KargaSheetHost(visible = true, onDismiss = { scope.launch { onAnswered() } }) {
         KargaNoticeSheet(
             icon = R.drawable.karga_icon_bell,
             iconCircle = KargaTokenColors.bgWarningSoft,

@@ -89,7 +89,7 @@ internal fun SetupFlowScene(frame: SetupFrame) {
         }
         SetupFrame.BackOnline -> Box(Modifier.fillMaxSize().background(KargaTokenColors.canvas)) {
             Column(Modifier.fillMaxSize()) {
-                KargaChatTopBar(model = "Sonnet 4.5", subtitle = "studio · karga", onMenu = {}, onModel = {}, onNewChat = {})
+                KargaChatTopBar(model = "Sonnet 4.5", subtitle = "studio · karga", onMenu = {}, onModel = {}, onOptions = {})
                 Column(Modifier.weight(1f).fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
                     KargaUserMessage(text = SETUP_WHY)
                     KargaAssistantMessage(paragraphs = listOf(SETUP_REPLY), onCopy = {}, onRetry = {}, onBranch = {}, onMore = {})
@@ -118,7 +118,7 @@ internal fun SetupFlowScene(frame: SetupFrame) {
 private fun ChatConnection(subtitle: String, banner: String, action: String?, queued: Boolean = false) {
     Box(Modifier.fillMaxSize().background(KargaTokenColors.canvas)) {
         Column(Modifier.fillMaxSize()) {
-            KargaChatTopBar(model = "Sonnet 4.5", subtitle = subtitle, onMenu = {}, onModel = {}, onNewChat = {})
+            KargaChatTopBar(model = "Sonnet 4.5", subtitle = subtitle, onMenu = {}, onModel = {}, onOptions = {})
             Column(Modifier.weight(1f).fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
                 KargaUserMessage(text = SETUP_WHY)
                 KargaReasoningRow(summary = "Thought for 6s", detail = "", expanded = false, onToggle = {})
@@ -137,7 +137,7 @@ private fun ChatConnection(subtitle: String, banner: String, action: String?, qu
 @Composable
 private fun ChatTurns(subtitle: String, backTurn: Boolean) {
     Column(Modifier.fillMaxSize()) {
-        KargaChatTopBar(model = "Sonnet 4.5", subtitle = subtitle, onMenu = {}, onModel = {}, onNewChat = {})
+        KargaChatTopBar(model = "Sonnet 4.5", subtitle = subtitle, onMenu = {}, onModel = {}, onOptions = {})
         Column(Modifier.weight(1f).fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
             KargaUserMessage(text = SETUP_WHY)
             KargaAssistantMessage(paragraphs = listOf(SETUP_REPLY), onCopy = {}, onRetry = {}, onBranch = {}, onMore = {})

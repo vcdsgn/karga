@@ -112,7 +112,7 @@ class F46PaletteCaptureTest {
                 KargaChatScreenPreview(
                     state = TypedChatState(draft = "What changed on the server since Friday?"),
                     model = "Sonnet 4.5", subtitle = "studio · karga", dictationOn = false,
-                    onDraftChange = {}, onSend = {}, onNewChat = {}, onMenu = {}, onModel = {},
+                    onDraftChange = {}, onSend = {}, onChatOptions = {}, onMenu = {}, onModel = {},
                     onDictate = {},
                 )
             },

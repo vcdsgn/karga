@@ -127,7 +127,7 @@ def tapped_notice(phone, rig):
     new_chat(phone)
     device.send(phone, "after 45 say HERE-42")
     phone.wait("Stop", 20)
-    phone.tap("New chat")
+    phone.new_chat()
     phone.wait("Ask anything")
     device.send(phone, "story 400 LATER-42")
     phone.wait("Stop", 20)

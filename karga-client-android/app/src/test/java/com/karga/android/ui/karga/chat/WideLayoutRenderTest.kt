@@ -85,7 +85,7 @@ internal class ReadingColumn(
     /** The top bar spans the window: its two icon buttons sit 4 dp from the window's edges, whatever the column's width. */
     fun topBarSpansTheWindow() {
         close("Menu sits at the window's left edge", icon("Menu").left, dp(4f))
-        close("New chat sits at the window's right edge", icon("New chat").right, dp(windowWidth - 4f))
+        close("Chat options sits at the window's right edge", icon("Chat options").right, dp(windowWidth - 4f))
     }
 
     /** The transcript and the composer read in the column: a reply starts at the column's text edge; the composer's mic sits 12 dp + 6 dp in from its other edge. */

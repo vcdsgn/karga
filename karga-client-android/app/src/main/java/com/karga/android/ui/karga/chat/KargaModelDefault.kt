@@ -1,49 +1,19 @@
 package com.karga.android.ui.karga.chat
 
-import com.karga.android.ui.chat.ModelChoices
-import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.foundation.layout.statusBars
-import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.runtime.LaunchedEffect
-import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.LocalIndication
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.unit.dp
-import com.karga.android.ui.karga.kit.KargaMotion
-import com.karga.android.ui.karga.kit.breathe
-import com.karga.android.ui.karga.kit.rememberBreath
-import com.karga.android.theme.KargaShapes
-import com.karga.android.theme.KargaTokenColors
-import com.karga.android.theme.KargaTokenSpace
-import com.karga.android.theme.KargaTokenType
+import com.karga.android.ui.chat.ModelChoices
 import com.karga.android.ui.chat.ModelSwitch
 import com.karga.android.ui.chat.TypedChatController
 import com.karga.android.ui.karga.kit.KargaDialog
-import com.karga.android.ui.karga.kit.KargaScrim
-import com.karga.android.ui.karga.kit.kargaPress
+import com.karga.android.ui.karga.kit.KargaDialogHost
+import com.karga.android.ui.karga.kit.KargaSheetHost
 import kotlinx.coroutines.launch
 
 /**
@@ -65,7 +35,6 @@ internal fun KargaDefaultModelSheet(
     /** The bot whose default this is and whose recent models are offered: null is the default bot (A12, karga-dev #27). */
     bot: String? = null,
 ) {
-    if (!open) return
     val scope = rememberCoroutineScope()
     var menu by remember { mutableStateOf<ModelChoices?>(null) }
     var loading by remember { mutableStateOf(true) }
@@ -78,7 +47,12 @@ internal fun KargaDefaultModelSheet(
     // K74: an effort pick on its way; its segment spins until the write answers, as in the chat's sheet
     var savingEffort by remember { mutableStateOf<String?>(null) }
     var guard by remember { mutableStateOf<GuardAsk?>(null) }
-    LaunchedEffect(Unit) {
+    LaunchedEffect(open) {
+        if (!open) return@LaunchedEffect
+        // each opening starts from the first level and reads the server again
+        showProviders = false
+        provider = null
+        loading = true
         model = chat.defaultModel()
         effort = chat.defaultReasoningEffort()
         val load = loadModelMenu(MODEL_MENU_TIMEOUT_MS) { chat.modelChoices() }
@@ -113,9 +87,7 @@ internal fun KargaDefaultModelSheet(
             }
         }
     }
-    BackHandler(onBack = { onOpen(false) })
-    KargaScrim(onDismiss = { onOpen(false) })
-    Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.statusBars), contentAlignment = Alignment.BottomCenter) {
+    KargaSheetHost(visible = open, onDismiss = { onOpen(false) }) {
         val providers = menu?.providers.orEmpty().map { KargaProviderEntry(it.slug, it.name, it.models.size, it.isCurrent) }
         val opened = providers.firstOrNull { it.slug == provider }
         val models = menu?.providers.orEmpty().firstOrNull { it.slug == opened?.slug }?.models.orEmpty()
@@ -149,19 +121,15 @@ internal fun KargaDefaultModelSheet(
             notice = modelsNoticeFor(loading, failed, if (opened == null) providers.size else models.size),
         )
     }
-    guard?.let { ask ->
-        BackHandler(onBack = { guard = null })
-        KargaScrim(onDismiss = { guard = null })
-        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            KargaGuardDialog(
-                message = ask.message,
-                onCancel = { guard = null },
-                onConfirm = {
-                    guard = null
-                    write(ask.target, ask.level, confirm = true)
-                },
-            )
-        }
+    KargaDialogHost(target = guard, onDismiss = { guard = null }) { ask ->
+        KargaGuardDialog(
+            message = ask.message,
+            onCancel = { guard = null },
+            onConfirm = {
+                guard = null
+                write(ask.target, ask.level, confirm = true)
+            },
+        )
     }
 }
 

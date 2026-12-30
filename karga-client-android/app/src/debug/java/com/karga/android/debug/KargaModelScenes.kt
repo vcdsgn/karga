@@ -72,7 +72,7 @@ internal fun ModelFlowScene(frame: ModelFrame) {
     val current = if (switched) "Opus 4.1" else "Sonnet 4.5"
     Box(Modifier.fillMaxSize().background(KargaTokenColors.canvas)) {
         Column(Modifier.fillMaxSize()) {
-            KargaChatTopBar(model = current, subtitle = "studio · karga", onMenu = {}, onModel = {}, onNewChat = {})
+            KargaChatTopBar(model = current, subtitle = "studio · karga", onMenu = {}, onModel = {}, onOptions = {})
             Column(
                 Modifier.weight(1f).fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp),

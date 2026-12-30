@@ -1,27 +1,25 @@
 package com.karga.android.ui.karga.chat
 
-import androidx.compose.ui.platform.testTag
-import com.karga.android.ui.karga.kit.kargaPress
-import com.karga.android.ui.karga.kit.kargaRiseIn
-import com.karga.android.ui.karga.kit.kargaPopIn
-import androidx.compose.foundation.LocalIndication
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -30,31 +28,23 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.runtime.Composable
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
-import androidx.compose.animation.core.animateFloat
-import com.karga.android.ui.chat.ConnectionNote
-import com.karga.android.ui.chat.quietNotice
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.ui.layout.onSizeChanged
-import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.foundation.Canvas
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.unit.dp
-import com.karga.android.ui.karga.brand.KargaLogoMark
-import com.karga.android.ui.karga.kit.KargaSpinner
-import com.karga.android.ui.karga.kit.rememberKargaMetrics
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -65,9 +55,16 @@ import androidx.compose.ui.unit.dp
 import com.karga.android.R
 import com.karga.android.theme.KargaShapes
 import com.karga.android.theme.KargaTokenColors
-import com.karga.android.theme.KargaTokenSpace
 import com.karga.android.theme.KargaTokenType
+import com.karga.android.ui.chat.ConnectionNote
+import com.karga.android.ui.chat.quietNotice
+import com.karga.android.ui.karga.brand.KargaLogoMark
 import com.karga.android.ui.karga.kit.KargaIconButton
+import com.karga.android.ui.karga.kit.KargaSpinner
+import com.karga.android.ui.karga.kit.kargaPopIn
+import com.karga.android.ui.karga.kit.kargaPress
+import com.karga.android.ui.karga.kit.kargaRiseIn
+import com.karga.android.ui.karga.kit.rememberKargaMetrics
 
 /** Copy from Figma F05.03 / F06.06. */
 internal object KargaChatCopy {
@@ -110,7 +107,7 @@ internal object KargaChatCopy {
     /** BL-10: the banner above the composer when a stored chat could not be opened; its action is [RETRY]. */
     const val CHAT_NOT_OPENED = "Couldn’t open this chat."
     const val MENU = "Menu"
-    const val NEW_CHAT = "New chat"
+    const val CHAT_OPTIONS = "Chat options"
     const val COPY = "Copy"
     const val RETRY = "Retry"
     const val BRANCH = "Branch"
@@ -134,7 +131,7 @@ internal object KargaChatCopy {
 /** The three dictation chip looks (Figma `Dictation chip`): refined accent, original neutral, warning. */
 enum class KargaChipTone { Refined, Original, Warning, Refining }
 
-/** Top bar of the chat (Figma `Top bar`, 31:723): menu · model and connection · new chat. */
+/** Top bar of the chat (Figma `Top bar`, 31:723): menu · model and connection · the chat's own actions. */
 @Composable
 internal fun KargaChatTopBar(
     model: String,
@@ -143,7 +140,8 @@ internal fun KargaChatTopBar(
     onMenu: () -> Unit,
     // null: the model cannot be changed yet, so the title has no tap target and no chevron
     onModel: (() -> Unit)?,
-    onNewChat: () -> Unit,
+    /** Opens the actions of the chat on screen; null on a new, empty chat, which has nothing to act on. */
+    onOptions: (() -> Unit)?,
     modifier: Modifier = Modifier,
     /** The status dot's colour when it is not the connection's (K58: the demo says "Demo" over a neutral dot). */
     statusDot: Color? = null,
@@ -193,7 +191,16 @@ internal fun KargaChatTopBar(
                 BasicText(subtitle, style = KargaTokenType.caption.copy(color = KargaTokenColors.textSecondary))
             }
         }
-        KargaIconButton(icon = R.drawable.karga_chat_newchat, label = KargaChatCopy.NEW_CHAT, onClick = onNewChat)
+        // the title stays centred: the slot keeps its place while it is empty
+        Box(Modifier.size(48.dp)) {
+            androidx.compose.animation.AnimatedVisibility(
+                visible = onOptions != null,
+                enter = androidx.compose.animation.fadeIn(com.karga.android.ui.karga.kit.KargaMotion.fade()),
+                exit = androidx.compose.animation.fadeOut(com.karga.android.ui.karga.kit.KargaMotion.fade()),
+            ) {
+                KargaIconButton(icon = R.drawable.karga_chat_more, label = KargaChatCopy.CHAT_OPTIONS, onClick = onOptions ?: {})
+            }
+        }
     }
 }
 
@@ -644,6 +651,8 @@ fun KargaToolRow(
     target: String,
     status: KargaToolStatus,
     modifier: Modifier = Modifier,
+    /** The target is a command or a path; a query or a question reads in the text face. */
+    mono: Boolean = true,
     /** Set when the call has a detail to show (F10.03); a call without one does not open. */
     onClick: (() -> Unit)? = null,
 ) {
@@ -660,7 +669,10 @@ fun KargaToolRow(
         }
         Column(Modifier.weight(1f)) {
             BasicText(title, style = KargaTokenType.captionStrong.copy(color = KargaTokenColors.textPrimary))
-            BasicText(target, style = KargaTokenType.code.copy(color = KargaTokenColors.textSecondary), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            // a call with nothing to name is one line, not a line and a gap
+            if (target.isNotBlank()) {
+                BasicText(target, style = (if (mono) KargaTokenType.code else KargaTokenType.caption).copy(color = KargaTokenColors.textSecondary), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
         }
         // the spinner crossfades to its check (DESIGN.md Motion: tool row done)
         androidx.compose.animation.Crossfade(status, animationSpec = com.karga.android.ui.karga.kit.KargaMotion.fade(), label = "karga-tool-status") { status ->

@@ -1,18 +1,13 @@
 package com.karga.android.ui.karga.pairing
 
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.unit.dp
 import com.karga.android.R
 import com.karga.android.theme.KargaTokenColors
 import com.karga.android.ui.karga.kit.KargaNoticeSheet
-import com.karga.android.ui.karga.kit.KargaScrim
+import com.karga.android.ui.karga.kit.KargaSheetHost
 
 /** Copy from Figma F04.03 and F03.02. The server name falls back to "this server", as elsewhere. */
 internal object KargaNoticeCopy {
@@ -48,8 +43,7 @@ fun KargaUnreachableScreen(
     }
     Box(modifier.fillMaxSize()) {
         KargaPairingProgressScreen(serverName = target)
-        KargaScrim()
-        Column(Modifier.fillMaxSize(), verticalArrangement = androidx.compose.foundation.layout.Arrangement.Bottom) {
+        KargaSheetHost(visible = true, onDismiss = null) {
             KargaNoticeSheet(
                 icon = R.drawable.karga_icon_wifi_off,
                 iconCircle = KargaTokenColors.bgDangerSoft,
@@ -74,8 +68,7 @@ fun KargaExpiredScreen(serverName: String?, onScanAgain: () -> Unit, onPasteLink
     val name = serverName ?: "this server"
     Box(modifier.fillMaxSize()) {
         KargaScanScreen(onClose = {}, onPasteLink = onPasteLink)
-        KargaScrim()
-        Column(Modifier.fillMaxSize(), verticalArrangement = androidx.compose.foundation.layout.Arrangement.Bottom) {
+        KargaSheetHost(visible = true, onDismiss = null) {
             KargaNoticeSheet(
                 icon = R.drawable.karga_icon_clock_warning,
                 iconCircle = KargaTokenColors.bgWarningSoft,

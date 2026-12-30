@@ -43,6 +43,7 @@ internal fun toolCallFromTranscript(message: TranscriptMessage, place: Int): Too
         running = false,
         stored = StoredToolDetail(name, message.args, message.context, message.content),
         id = message.toolCallId?.takeIf { it.isNotBlank() } ?: "transcript-$place",
+        name = name,
     )
 }
 
@@ -80,6 +81,7 @@ internal fun toolCallFrom(name: String, toolId: String, preview: String?, argsTe
             input = toolInput(name, args, preview),
         ),
         id = toolId,
+        name = name,
     )
 }
 

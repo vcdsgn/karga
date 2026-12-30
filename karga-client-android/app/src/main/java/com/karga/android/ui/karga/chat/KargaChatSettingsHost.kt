@@ -4,14 +4,9 @@ import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
 import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.runtime.Composable
@@ -23,7 +18,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
@@ -40,7 +34,7 @@ import com.karga.android.theme.KargaTokenColors
 import com.karga.android.ui.chat.TypedChatController
 import com.karga.android.ui.karga.kit.KargaNoticeSheet
 import com.karga.android.ui.karga.kit.KargaPage
-import com.karga.android.ui.karga.kit.KargaScrim
+import com.karga.android.ui.karga.kit.KargaSheetHost
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
@@ -211,49 +205,40 @@ internal fun KargaChatSettingsHost(
         onToast = onToast,
         bot = recentBot,
     )
-    if (approvalSheet) {
-        BackHandler(onBack = { approvalSheet = false })
-        KargaScrim(onDismiss = { approvalSheet = false })
-        Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.statusBars), contentAlignment = Alignment.BottomCenter) {
-            KargaApprovalModeSheet(
-                selected = approvalIndex,
-                host = serverHost,
-                onClose = { approvalSheet = false },
-                onRequestSelect = { index ->
-                    approvalRequest = index
-                    approvalSheet = false
-                },
-            )
-        }
+    KargaSheetHost(visible = approvalSheet, onDismiss = { approvalSheet = false }) {
+        KargaApprovalModeSheet(
+            selected = approvalIndex,
+            host = serverHost,
+            onClose = { approvalSheet = false },
+            onRequestSelect = { index ->
+                approvalRequest = index
+                approvalSheet = false
+            },
+        )
     }
-    approvalRequest?.let { index ->
-        val target = approvalModeLabel(KARGA_APPROVAL_MODES[index]) ?: return@let
-        Box(Modifier.fillMaxSize()) {
-            KargaScrim()
-            Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.Bottom) {
-                KargaNoticeSheet(
-                    icon = R.drawable.karga_approval_shield,
-                    iconCircle = KargaTokenColors.bgWarningSoft,
-                    iconTint = KargaTokenColors.iconWarning,
-                    title = KargaApprovalModeCopy.CONFIRM_TITLE,
-                    body = KargaApprovalModeCopy.confirmBody(serverHost, approvalMode, target),
-                    primaryLabel = KargaApprovalModeCopy.CHANGE,
-                    onPrimary = {
-                        scope.launch {
-                            val before = approvalMode
-                            settingsToast = when (chat.setApprovalMode(KARGA_APPROVAL_MODES[index])) {
-                                true -> { approvalMode = target; KargaApprovalModeCopy.changed(serverHost, before, target) }
-                                false -> KargaApprovalModeCopy.REFUSED
-                                null -> KargaApprovalModeCopy.NO_REPLY
-                            }
-                            approvalRequest = null
-                        }
-                    },
-                    secondaryLabel = KargaSettingsCopy.CANCEL,
-                    onSecondary = { approvalRequest = null },
-                )
-            }
-        }
+    KargaSheetHost(target = approvalRequest, onDismiss = { approvalRequest = null }) { index ->
+        val target = approvalModeLabel(KARGA_APPROVAL_MODES[index]).orEmpty()
+        KargaNoticeSheet(
+            icon = R.drawable.karga_approval_shield,
+            iconCircle = KargaTokenColors.bgWarningSoft,
+            iconTint = KargaTokenColors.iconWarning,
+            title = KargaApprovalModeCopy.CONFIRM_TITLE,
+            body = KargaApprovalModeCopy.confirmBody(serverHost, approvalMode, target),
+            primaryLabel = KargaApprovalModeCopy.CHANGE,
+            onPrimary = {
+                scope.launch {
+                    val before = approvalMode
+                    settingsToast = when (chat.setApprovalMode(KARGA_APPROVAL_MODES[index])) {
+                        true -> { approvalMode = target; KargaApprovalModeCopy.changed(serverHost, before, target) }
+                        false -> KargaApprovalModeCopy.REFUSED
+                        null -> KargaApprovalModeCopy.NO_REPLY
+                    }
+                    approvalRequest = null
+                }
+            },
+            secondaryLabel = KargaSettingsCopy.CANCEL,
+            onSecondary = { approvalRequest = null },
+        )
     }
     // K44: the Firebase guide (F30.10) is a page over Settings; the status sheets (F30.07–17, F30.21–22) sit over both.
     KargaPage(visible = notificationsGuide) {
@@ -278,23 +263,19 @@ internal fun KargaChatSettingsHost(
     )
     // K40: Theme. The choice is applied to the activity's context at create time (MainActivity.attachBaseContext),
     // so picking one recreates the activity, exactly as the phone's own theme toggle does.
-    if (themeSheet) {
-        BackHandler(onBack = { themeSheet = false })
-        KargaScrim(onDismiss = { themeSheet = false })
-        Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.statusBars), contentAlignment = Alignment.BottomCenter) {
-            KargaThemeSheet(
-                selected = themeMode.ordinal,
-                onClose = { themeSheet = false },
-                onSelect = { index ->
-                    val picked = KargaThemeMode.entries[index]
-                    val changed = picked != themeMode // read before the row is updated below
-                    KargaThemeMode.store(prefs, picked)
-                    themeMode = picked // the row shows the choice at once; the recreate applies it everywhere
-                    themeSheet = false
-                    if (changed) context.hostingActivity()?.recreate()
-                },
-            )
-        }
+    KargaSheetHost(visible = themeSheet, onDismiss = { themeSheet = false }) {
+        KargaThemeSheet(
+            selected = themeMode.ordinal,
+            onClose = { themeSheet = false },
+            onSelect = { index ->
+                val picked = KargaThemeMode.entries[index]
+                val changed = picked != themeMode // read before the row is updated below
+                KargaThemeMode.store(prefs, picked)
+                themeMode = picked // the row shows the choice at once; the recreate applies it everywhere
+                themeSheet = false
+                if (changed) context.hostingActivity()?.recreate()
+            },
+        )
     }
     // The Notifications page: the server's mode explained, and how to change it there.
     val pageNotifications = serverNotificationsNow
@@ -347,16 +328,15 @@ internal fun KargaChatSettingsHost(
         )
     }
     // F25.06: the language this phone dictates in, sent with every take
-    if (languageSheet) {
-        KargaLanguageSheet(
-            selected = sttSettings.language,
-            onSelect = { code ->
-                languageSheet = false
-                scope.launch { dictationPort.setLanguage(code) }
-            },
-            onClose = { languageSheet = false },
-        )
-    }
+    KargaLanguageSheet(
+        visible = languageSheet,
+        selected = sttSettings.language,
+        onSelect = { code ->
+            languageSheet = false
+            scope.launch { dictationPort.setLanguage(code) }
+        },
+        onClose = { languageSheet = false },
+    )
     // F25.02: how to turn dictation on. Check again asks the server now; once it answers, F25.03's toast and row.
     KargaPage(visible = dictationHowTo) {
         BackHandler(onBack = { dictationHowTo = false })

@@ -43,7 +43,7 @@ internal val CONTEXT_ROWS = listOf(
 internal fun ContextFlowScene(frame: ContextFrame) {
     Box(Modifier.fillMaxSize().background(KargaTokenColors.canvas)) {
         Column(Modifier.fillMaxSize()) {
-            KargaChatTopBar(model = "Sonnet 4.5", subtitle = "studio · karga", onMenu = {}, onModel = {}, onNewChat = {})
+            KargaChatTopBar(model = "Sonnet 4.5", subtitle = "studio · karga", onMenu = {}, onModel = {}, onOptions = {})
             Column(
                 Modifier.weight(1f).fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp),

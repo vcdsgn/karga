@@ -1,13 +1,10 @@
 package com.karga.android.ui.karga.chat
 
 import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.runtime.Composable
@@ -29,7 +26,7 @@ import com.karga.android.ui.chat.StagedAttachment
 import com.karga.android.ui.chat.TypedChatController
 import com.karga.android.ui.karga.kit.KargaNoticeSheet
 import com.karga.android.ui.karga.kit.KargaPage
-import com.karga.android.ui.karga.kit.KargaScrim
+import com.karga.android.ui.karga.kit.KargaSheetHost
 import kotlinx.coroutines.delay
 
 /**
@@ -116,28 +113,25 @@ internal fun KargaBotsHost(
     var dismissedFor by rememberSaveable { mutableStateOf<String?>(null) }
     var dismissedAt by rememberSaveable { mutableStateOf(0) }
     if (dismissedFor == active?.name && turnCount > dismissedAt) dismissedFor = null
-    if (ui != null && active != null && !active.running && !bots.demo && dismissedFor != active.name && menuFor == null) {
-        val dismiss = {
-            dismissedFor = active.name
+    val stopped = active?.takeIf { ui != null && !it.running && !bots.demo && dismissedFor != it.name && menuFor == null }
+    KargaSheetHost(
+        target = stopped,
+        onDismiss = {
+            dismissedFor = stopped?.name
             dismissedAt = turnCount
-        }
-        BackHandler(onBack = dismiss)
-        Box(Modifier.fillMaxSize()) {
-            KargaScrim(onDismiss = dismiss)
-            Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.Bottom) {
-                KargaNoticeSheet(
-                    icon = R.drawable.karga_icon_server,
-                    iconCircle = KargaTokenColors.bgWarningSoft,
-                    iconTint = KargaTokenColors.iconWarning,
-                    title = KargaBotsCopy.notRunningTitle(active.name),
-                    body = KargaBotsCopy.notRunningBody(active.name, ui.server),
-                    primaryLabel = KargaBotsCopy.TRY_AGAIN,
-                    onPrimary = { bots.refresh() },
-                    secondaryLabel = KargaBotsCopy.backTo(ui.defaultName),
-                    onSecondary = { onSwitch(ui.defaultName) },
-                )
-            }
-        }
+        },
+    ) { bot ->
+        KargaNoticeSheet(
+            icon = R.drawable.karga_icon_server,
+            iconCircle = KargaTokenColors.bgWarningSoft,
+            iconTint = KargaTokenColors.iconWarning,
+            title = KargaBotsCopy.notRunningTitle(bot.name),
+            body = KargaBotsCopy.notRunningBody(bot.name, ui?.server.orEmpty()),
+            primaryLabel = KargaBotsCopy.TRY_AGAIN,
+            onPrimary = { bots.refresh() },
+            secondaryLabel = KargaBotsCopy.backTo(ui?.defaultName.orEmpty()),
+            onSecondary = { onSwitch(ui?.defaultName.orEmpty()) },
+        )
     }
     KargaPage(visible = settingsOpen && ui != null) {
         val shown = ui ?: return@KargaPage
@@ -149,34 +143,29 @@ internal fun KargaBotsHost(
             modifier = Modifier.windowInsetsPadding(WindowInsets.systemBars),
         )
     }
-    val row = menuFor?.let { name -> ui?.all?.firstOrNull { it.name == name } }
-    if (row != null && ui != null) {
-        BackHandler(onBack = { onMenuFor(null) })
-        KargaScrim(onDismiss = { onMenuFor(null) })
-        Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.statusBars), contentAlignment = Alignment.BottomCenter) {
-            KargaBotMenuSheet(
-                row = row,
-                server = ui.server,
-                onPin = {
-                    onMenuFor(null)
-                    change { bots.setPinned(row.name, !row.pinned) }
-                },
-                onNotifications = { change { bots.setMuted(row.name, !row.muted) } },
-                onHide = {
-                    onMenuFor(null)
-                    change {
-                        if (row.hidden) {
-                            bots.setHidden(row.name, false)
-                        } else {
-                            bots.setHidden(row.name, true)
-                            undoHide = row.name
-                            toast = KargaBotsCopy.hiddenToast(row.name)
-                        }
+    KargaSheetHost(target = menuFor?.let { name -> ui?.all?.firstOrNull { it.name == name } }, onDismiss = { onMenuFor(null) }) { row ->
+        KargaBotMenuSheet(
+            row = row,
+            server = ui?.server.orEmpty(),
+            onPin = {
+                onMenuFor(null)
+                change { bots.setPinned(row.name, !row.pinned) }
+            },
+            onNotifications = { change { bots.setMuted(row.name, !row.muted) } },
+            onHide = {
+                onMenuFor(null)
+                change {
+                    if (row.hidden) {
+                        bots.setHidden(row.name, false)
+                    } else {
+                        bots.setHidden(row.name, true)
+                        undoHide = row.name
+                        toast = KargaBotsCopy.hiddenToast(row.name)
                     }
-                },
-                onClose = { onMenuFor(null) },
-            )
-        }
+                }
+            },
+            onClose = { onMenuFor(null) },
+        )
     }
     toast?.let { message ->
         Box(

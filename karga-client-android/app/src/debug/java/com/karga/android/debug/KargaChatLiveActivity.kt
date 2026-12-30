@@ -53,7 +53,7 @@ private fun KargaChatLiveScreen(live: KargaLiveChat) {
         dictationOn = true,
         onDraftChange = live.chat::edit,
         onSend = live.chat::send,
-        onNewChat = live.chat::newChat,
+        onChatOptions = {},
         onMenu = {},
         onModel = {},
         onDictate = live.host::micTapped,

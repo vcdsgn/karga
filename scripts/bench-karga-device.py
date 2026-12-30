@@ -133,7 +133,7 @@ def smoothness(phone, rig):
     phone.start()
     if phone.find("Search chats"):
         phone.shell("input keyevent KEYCODE_BACK")
-    phone.tap("New chat")
+    phone.new_chat()
     phone.wait("Ask anything")
     device.send(phone, "story 80 END-42")
     phone.wait("Stop", 20)

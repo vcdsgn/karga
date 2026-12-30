@@ -36,7 +36,7 @@ internal const val CLARIFY_ANSWER = "Keep 30 daily and 12 monthly"
 internal fun ClarifyFlowScene(frame: ClarifyFrame) {
     Box(Modifier.fillMaxSize().background(KargaTokenColors.canvas)) {
         Column(Modifier.fillMaxSize()) {
-            KargaChatTopBar(model = "Sonnet 4.5", subtitle = "studio · karga", onMenu = {}, onModel = {}, onNewChat = {})
+            KargaChatTopBar(model = "Sonnet 4.5", subtitle = "studio · karga", onMenu = {}, onModel = {}, onOptions = {})
             Column(
                 Modifier.weight(1f).fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp),

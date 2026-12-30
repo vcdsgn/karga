@@ -1,21 +1,15 @@
 package com.karga.android.ui.karga.chat
 
-import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.statusBars
-import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.karga.android.net.SttSettings
@@ -23,9 +17,9 @@ import com.karga.android.theme.KargaTokenColors
 import com.karga.android.theme.KargaTokenType
 import com.karga.android.ui.karga.KargaButton
 import com.karga.android.ui.karga.KargaButtonKind
-import com.karga.android.ui.karga.kit.KargaScrim
 import com.karga.android.ui.karga.kit.KargaSheetFrame
 import com.karga.android.ui.karga.kit.KargaSheetHeader
+import com.karga.android.ui.karga.kit.KargaSheetHost
 import com.karga.android.ui.karga.kit.KargaTopBar
 
 /** What the server reports about its speech (`GET /dictation/v1/info`, F25.05). Indicators only for catalogued models. */
@@ -146,10 +140,8 @@ fun KargaDictationDetail(
 
 /** The language sheet (Figma F25.06): Auto, then the languages, the chosen one ringed. */
 @Composable
-fun KargaLanguageSheet(selected: String, onSelect: (String) -> Unit, onClose: () -> Unit) {
-    BackHandler(onBack = onClose)
-    KargaScrim(onDismiss = onClose)
-    Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.statusBars), contentAlignment = Alignment.BottomCenter) {
+fun KargaLanguageSheet(visible: Boolean, selected: String, onSelect: (String) -> Unit, onClose: () -> Unit) {
+    KargaSheetHost(visible = visible, onDismiss = onClose) {
         KargaSheetFrame {
             KargaSheetHeader(title = KargaDictationCopy.LANGUAGE, subtitle = KargaDictationCopy.LANGUAGE_SUBTITLE, onClose = onClose)
             Column(Modifier.fillMaxWidth().padding(start = 16.dp, top = 4.dp, end = 16.dp)) {

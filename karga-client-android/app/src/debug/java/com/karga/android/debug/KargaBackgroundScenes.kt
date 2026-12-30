@@ -88,7 +88,7 @@ private fun ChatTurns(frame: BackgroundFrame) {
             if (frame == BackgroundFrame.Result) {
                 KargaTopBar(title = BG_TASK, subtitle = KargaBackgroundCopy.SUBTITLE, onBack = {})
             } else {
-                KargaChatTopBar(model = "Sonnet 4.5", subtitle = "studio · karga", onMenu = {}, onModel = {}, onNewChat = {})
+                KargaChatTopBar(model = "Sonnet 4.5", subtitle = "studio · karga", onMenu = {}, onModel = {}, onOptions = {})
             }
             Column(
                 Modifier.weight(1f).fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),

@@ -1,22 +1,22 @@
 package com.karga.android.ui.karga.chat
 
-import com.karga.android.ui.karga.demo.KargaDemoCopy
-import com.karga.android.ui.karga.kit.KargaIconButton
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -34,23 +34,28 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.selected
-import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.toggleableState
+import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.karga.android.R
 import com.karga.android.theme.KargaShapes
 import com.karga.android.theme.KargaTokenColors
 import com.karga.android.theme.KargaTokenType
+import com.karga.android.ui.karga.demo.KargaDemoCopy
 import com.karga.android.ui.karga.kit.KargaDialog
+import com.karga.android.ui.karga.kit.KargaIconButton
+import com.karga.android.ui.karga.kit.KargaMotion
 
 /** A labelled group of chats in the drawer (F17.02): "Today" and "Previous 7 days". */
 data class KargaChatSection(val label: String, val chats: List<KargaChatSearchResult>)
@@ -86,6 +91,9 @@ internal object KargaChatsCopy {
     const val BRANCH_REJECTED = "Hermes couldn’t branch this chat."
     const val BRANCH_UNCONFIRMED = "Branch not confirmed. Check your chats before trying again."
     const val EXPORT = "Export"
+    const val THIS_CHAT = "This chat"
+    const val CONTEXT = "Context"
+    const val SELECT_SEVERAL = "Select chats"
     const val EXPORT_PENDING = "Preparing export…"
     const val EXPORT_SAVED = "Chat exported"
     const val EXPORT_SAVE_FAILED = "Couldn’t save the export. Try another location."
@@ -146,6 +154,9 @@ fun KargaDrawer(
     /** BL-25: the line of a list that could not be read, at the top of the chats; its action reads again. Null draws none. */
     listLine: String? = null,
     onRetryList: () -> Unit,
+    /** The chats being chosen; null is the ordinary drawer. */
+    selected: Set<String>? = null,
+    selecting: KargaSelecting? = null,
 ) {
     if (bots == null) {
         Column(
@@ -155,7 +166,7 @@ fun KargaDrawer(
                 .background(KargaTokenColors.canvas)
                 .padding(start = 12.dp, top = 48.dp, end = 12.dp, bottom = 32.dp),
         ) {
-            DrawerContent(sections, loading, openId, tasksCount, host, onSearch, onNewChat, onTasks, onAutomations, onCapabilities, onChat, onSettings, onChatActions, onQuitDemo, hostStatus, null, hostDot, listLine, onRetryList)
+            DrawerContent(sections, loading, openId, tasksCount, host, onSearch, onNewChat, onTasks, onAutomations, onCapabilities, onChat, onSettings, onChatActions, onQuitDemo, hostStatus, null, hostDot, listLine, onRetryList, selected, selecting)
         }
         return
     }
@@ -164,7 +175,7 @@ fun KargaDrawer(
         KargaBotRail(bots, onSwitch = onSwitchBot, onMenu = onBotMenu)
         Box(Modifier.width(1.dp).fillMaxHeight().background(KargaTokenColors.borderSubtle))
         Column(Modifier.weight(1f).fillMaxHeight().padding(start = 8.dp, top = 48.dp, end = 12.dp, bottom = 32.dp)) {
-            DrawerContent(sections, loading, openId, tasksCount, host, onSearch, onNewChat, onTasks, onAutomations, onCapabilities, onChat, onSettings, onChatActions, onQuitDemo, hostStatus, bots.chatMarks, hostDot, listLine, onRetryList)
+            DrawerContent(sections, loading, openId, tasksCount, host, onSearch, onNewChat, onTasks, onAutomations, onCapabilities, onChat, onSettings, onChatActions, onQuitDemo, hostStatus, bots.chatMarks, hostDot, listLine, onRetryList, selected, selecting)
         }
     }
 }
@@ -191,14 +202,20 @@ private fun androidx.compose.foundation.layout.ColumnScope.DrawerContent(
     hostDot: androidx.compose.ui.graphics.Color?,
     listLine: String?,
     onRetryList: () -> Unit,
+    selected: Set<String>?,
+    selecting: KargaSelecting?,
 ) {
-    run {
+    if (selected != null && selecting != null) {
+        KargaSelectionHeader(selected.size, onDone = selecting.onDone)
+    } else {
         SearchPill(onClick = onSearch)
         Spacer(Modifier.height(8.dp))
         NavItem(icon = R.drawable.karga_chat_newchat, label = KargaChatsCopy.NEW_CHAT, onClick = onNewChat)
         onTasks?.let { NavItem(icon = R.drawable.karga_nav_tasks, label = KargaChatsCopy.TASKS, count = tasksCount.toString(), onClick = it) }
         NavItem(icon = R.drawable.karga_nav_automations, label = KargaChatsCopy.AUTOMATIONS, onClick = onAutomations)
         NavItem(icon = R.drawable.karga_nav_capabilities, label = KargaChatsCopy.CAPABILITIES, onClick = onCapabilities)
+    }
+    run {
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
             // BL-25: a list that could not be read says so, over the chats kept, else where the placeholders stood
             if (listLine != null) {
@@ -210,18 +227,63 @@ private fun androidx.compose.foundation.layout.ColumnScope.DrawerContent(
                     modifier = Modifier.padding(start = 20.dp, top = 12.dp, end = 20.dp),
                 )
             }
-            sections.forEach { section ->
-                Row(Modifier.fillMaxWidth().padding(start = 4.dp, top = 16.dp, end = 4.dp, bottom = 6.dp)) {
-                    BasicText(section.label, style = KargaTokenType.captionStrong.copy(color = KargaTokenColors.textSecondary))
+            sections.forEachIndexed { index, section ->
+                Row(
+                    Modifier.fillMaxWidth().padding(start = 12.dp, top = 12.dp, end = 4.dp, bottom = 2.dp).heightIn(min = 32.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    BasicText(section.label, Modifier.weight(1f), style = KargaTokenType.captionStrong.copy(color = KargaTokenColors.textSecondary))
+                    if (selecting != null) {
+                        val ids = section.chats.map { it.id }
+                        when {
+                            selected != null -> KargaTextAction(if (selected.containsAll(ids)) KargaSelectCopy.CLEAR else KargaSelectCopy.SELECT_ALL, { selecting.onToggleAll(ids) })
+                            // once, over the first group: the whole list is what it opens
+                            index == 0 -> KargaTextAction(KargaSelectCopy.SELECT, { selecting.onStart(null) })
+                        }
+                    }
                 }
                 section.chats.forEach { (id, title) ->
-                    ChatRow(title, id == openId, onClick = { onChat(id) }, onActions = { onChatActions(id) }, mark = chatMarks?.get(id))
+                    ChatRow(
+                        title, id == openId && selected == null,
+                        onClick = { if (selected != null) selecting?.onToggle?.invoke(id) else onChat(id) },
+                        onActions = { if (selected != null) selecting?.onToggle?.invoke(id) else onChatActions(id) },
+                        mark = chatMarks?.get(id),
+                        checked = selected?.contains(id),
+                    )
                 }
             }
+        }
+        if (selected != null && selecting != null) {
+            KargaSelectionActions(selected.isNotEmpty(), selecting.unpin, onPin = selecting.onPin, onDelete = selecting.onDelete)
+            return@run
         }
         // K58: the demo's way out, above a footer that reads "Demo" in place of a server (V, 2026-11-26)
         onQuitDemo?.let { quit -> NavItem(icon = R.drawable.karga_icon_close, label = KargaDemoCopy.QUIT, onClick = quit) }
         ServerFooter(host = host, status = hostStatus, onSettings = onSettings, dot = hostDot)
+    }
+}
+
+/** Choosing several chats, as the drawer and the search ask for it; the caller holds which are chosen. */
+class KargaSelecting(
+    val onStart: (String?) -> Unit,
+    val onToggle: (String) -> Unit,
+    val onToggleAll: (List<String>) -> Unit,
+    val onDone: () -> Unit,
+    /** Every chat chosen is pinned already, so the action takes the pins away. */
+    val unpin: Boolean,
+    val onPin: () -> Unit,
+    val onDelete: () -> Unit,
+)
+
+/** The check mark that slides in before a row's title while chats are being chosen. */
+@Composable
+private fun RowScope.KargaRowCheck(checked: Boolean?) {
+    androidx.compose.animation.AnimatedVisibility(
+        visible = checked != null,
+        enter = androidx.compose.animation.fadeIn(KargaMotion.fade()) + androidx.compose.animation.expandHorizontally(KargaMotion.fade()),
+        exit = androidx.compose.animation.fadeOut(KargaMotion.fade()) + androidx.compose.animation.shrinkHorizontally(KargaMotion.fade()),
+    ) {
+        KargaCheckMark(checked == true, Modifier.padding(end = 12.dp))
     }
 }
 
@@ -242,6 +304,9 @@ fun KargaChatSearch(
     /** BL-25: the line of a list that could not be read, under the field; its action reads again. Null draws none. */
     listLine: String? = null,
     onRetryList: () -> Unit,
+    /** The results being chosen; null is the ordinary search. */
+    chosen: Set<String>? = null,
+    selecting: KargaSelecting? = null,
 ) {
     val focus = remember { FocusRequester() }
     val keyboard = LocalSoftwareKeyboardController.current
@@ -253,7 +318,9 @@ fun KargaChatSearch(
         }
     }
     Column(modifier.fillMaxSize().background(KargaTokenColors.canvas).imePadding()) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
+        if (chosen != null && selecting != null) {
+            KargaSelectionHeader(chosen.size, onDone = selecting.onDone, modifier = Modifier.padding(horizontal = 4.dp, vertical = 6.dp))
+        } else Row(verticalAlignment = Alignment.CenterVertically) {
         if (onBack != null) {
             KargaIconButton(R.drawable.karga_icon_back, KargaChatsCopy.BACK, onBack, Modifier.padding(start = 4.dp))
         }
@@ -291,8 +358,16 @@ fun KargaChatSearch(
         if (listLine != null) {
             KargaNoticeBanner(text = listLine, action = KargaChatsCopy.RETRY, onAction = onRetryList, tone = KargaNoticeTone.Warning, modifier = Modifier.padding(start = 16.dp, end = 16.dp))
         }
-        Row(Modifier.fillMaxWidth().padding(start = 20.dp, top = 16.dp, end = 20.dp, bottom = 6.dp)) {
-            BasicText(KargaChatsCopy.chatCount(results.size), style = KargaTokenType.captionStrong.copy(color = KargaTokenColors.textSecondary))
+        Row(Modifier.fillMaxWidth().padding(start = 28.dp, top = 8.dp, end = 20.dp, bottom = 2.dp).heightIn(min = 32.dp), verticalAlignment = Alignment.CenterVertically) {
+            BasicText(KargaChatsCopy.chatCount(results.size), Modifier.weight(1f), style = KargaTokenType.captionStrong.copy(color = KargaTokenColors.textSecondary))
+            if (selecting != null && results.isNotEmpty()) {
+                val ids = results.map { it.id }
+                if (chosen == null) {
+                    KargaTextAction(KargaSelectCopy.SELECT, { selecting.onStart(null) })
+                } else {
+                    KargaTextAction(if (chosen.containsAll(ids)) KargaSelectCopy.CLEAR else KargaSelectCopy.SELECT_ALL, { selecting.onToggleAll(ids) })
+                }
+            }
         }
         Column(Modifier.weight(1f).fillMaxWidth().padding(horizontal = 16.dp).verticalScroll(rememberScrollState())) {
             results.forEach { (id, title) ->
@@ -301,19 +376,25 @@ fun KargaChatSearch(
                         .fillMaxWidth()
                         .height(44.dp)
                         .clip(KargaShapes.sm)
-                        .then(if (id == openId) Modifier.background(KargaTokenColors.bgPressed) else Modifier)
+                        .then(if (id == openId && chosen == null) Modifier.background(KargaTokenColors.bgPressed) else Modifier)
                         .semantics {
                             // DG6 §25: the current chat is distinguished by selection, and the actions sheet is an accessibility action
-                            selected = id == openId
+                            selected = chosen?.contains(id) ?: (id == openId)
+                            if (chosen != null) toggleableState = ToggleableState(id in chosen)
                             customActions = listOf(CustomAccessibilityAction(KargaChatsCopy.MORE_ACTIONS) { onActions(id); true })
                         }
-                        .combinedClickable(role = Role.Button, onClick = { onOpen(id) }, onLongClick = { onActions(id) })
+                        .combinedClickable(
+                            role = if (chosen != null) Role.Checkbox else Role.Button,
+                            onClick = { if (chosen != null) selecting?.onToggle?.invoke(id) else onOpen(id) },
+                            onLongClick = { if (chosen != null) selecting?.onToggle?.invoke(id) else onActions(id) },
+                        )
                         .padding(start = 12.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
+                    KargaRowCheck(chosen?.contains(id))
                     BasicText(title, Modifier.weight(1f), style = KargaTokenType.body.copy(color = KargaTokenColors.textPrimary), maxLines = 1, overflow = TextOverflow.Ellipsis)
                     // the trailing More is a 48 dp target that opens the same sheet as a long press
-                    Box(
+                    if (chosen == null) Box(
                         Modifier
                             .size(48.dp)
                             .clickable(role = Role.Button, onClick = { onActions(id) })
@@ -325,10 +406,18 @@ fun KargaChatSearch(
                 }
             }
         }
+        if (chosen != null && selecting != null) {
+            KargaSelectionActions(chosen.isNotEmpty(), selecting.unpin, selecting.onPin, selecting.onDelete, Modifier.padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 16.dp))
+        }
     }
 }
 
-/** The actions for one chat (Figma F17.04, `List sheet`): Rename, Pin, Branch, Export, and Delete in danger. */
+/**
+ * The actions for one chat (Figma F17.04, `List sheet`): Rename, Pin, Branch, Export, and Delete in danger. From the
+ * list it also starts choosing several ([onSelect]); over the chat on screen it has what only an open chat has: a new
+ * chat, and how full this one is ([onNewChat], [onContext]). A chat the server does not hold yet ([stored] false) has
+ * nothing to rename, pin, copy or delete.
+ */
 @Composable
 fun KargaChatActionsSheet(
     subtitle: String,
@@ -340,17 +429,25 @@ fun KargaChatActionsSheet(
     onClose: () -> Unit,
     modifier: Modifier = Modifier,
     pinned: Boolean = false,
+    stored: Boolean = true,
+    onNewChat: (() -> Unit)? = null,
+    onContext: (() -> Unit)? = null,
+    onSelect: (() -> Unit)? = null,
 ) {
     KargaListSheet(
-        title = null,
-        subtitle = subtitle,
-        rows = listOf(
-            KargaSheetRow(R.drawable.karga_chat_rename, KargaChatsCopy.RENAME, onClick = onRename),
-            KargaSheetRow(R.drawable.karga_chat_pin, if (pinned) KargaChatsCopy.UNPIN else KargaChatsCopy.PIN, onClick = onPin),
-            KargaSheetRow(R.drawable.karga_list_branch, KargaChatsCopy.BRANCH, onClick = onBranch),
-            KargaSheetRow(R.drawable.karga_chat_export, KargaChatsCopy.EXPORT, onClick = onExport),
-            KargaSheetRow(R.drawable.karga_chat_delete, KargaChatsCopy.DELETE, danger = true, onClick = onDelete),
-        ),
+        title = subtitle.ifBlank { KargaChatsCopy.THIS_CHAT },
+        rows = buildList {
+            onNewChat?.let { add(KargaSheetRow(R.drawable.karga_chat_newchat, KargaChatsCopy.NEW_CHAT, onClick = it)) }
+            onContext?.let { add(KargaSheetRow(R.drawable.karga_tool_process, KargaChatsCopy.CONTEXT, onClick = it)) }
+            if (stored) {
+                add(KargaSheetRow(R.drawable.karga_chat_rename, KargaChatsCopy.RENAME, onClick = onRename))
+                add(KargaSheetRow(R.drawable.karga_chat_pin, if (pinned) KargaChatsCopy.UNPIN else KargaChatsCopy.PIN, onClick = onPin))
+                add(KargaSheetRow(R.drawable.karga_list_branch, KargaChatsCopy.BRANCH, onClick = onBranch))
+                add(KargaSheetRow(R.drawable.karga_chat_export, KargaChatsCopy.EXPORT, onClick = onExport))
+                onSelect?.let { add(KargaSheetRow(R.drawable.karga_tool_todo, KargaChatsCopy.SELECT_SEVERAL, onClick = it)) }
+                add(KargaSheetRow(R.drawable.karga_chat_delete, KargaChatsCopy.DELETE, danger = true, onClick = onDelete))
+            }
+        },
         onClose = onClose,
         modifier = modifier,
     )
@@ -416,16 +513,27 @@ private fun NavItem(icon: Int, label: String, onClick: () -> Unit, count: String
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun ChatRow(title: String, open: Boolean, onClick: () -> Unit, onActions: () -> Unit, mark: com.karga.android.net.BotMark? = null) {
+private fun ChatRow(
+    title: String,
+    open: Boolean,
+    onClick: () -> Unit,
+    onActions: () -> Unit,
+    mark: com.karga.android.net.BotMark? = null,
+    /** Whether the row is chosen; null while nothing is being chosen, and no mark is drawn. */
+    checked: Boolean? = null,
+) {
     Row(
         Modifier
             .fillMaxWidth()
             .height(44.dp)
             .clip(KargaShapes.sm)
             .background(if (open) KargaTokenColors.bgPressed else KargaTokenColors.canvas.copy(alpha = 0f), KargaShapes.sm)
-            .semantics { selected = open }
+            .semantics {
+                selected = checked ?: open
+                if (checked != null) toggleableState = ToggleableState(checked)
+            }
             .combinedClickable(
-                role = Role.Button,
+                role = if (checked != null) Role.Checkbox else Role.Button,
                 onClick = onClick,
                 onLongClickLabel = KargaChatsCopy.MORE_ACTIONS,
                 onLongClick = onActions,
@@ -433,6 +541,7 @@ private fun ChatRow(title: String, open: Boolean, onClick: () -> Unit, onActions
             .padding(horizontal = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        KargaRowCheck(checked)
         BasicText(title, Modifier.weight(1f), style = KargaTokenType.body.copy(color = KargaTokenColors.textPrimary), maxLines = 1, overflow = TextOverflow.Ellipsis)
         // F37.02: a chat's mark at the row's end (Working, Needs you, Unread), as the rail's are
         if (mark != null) {

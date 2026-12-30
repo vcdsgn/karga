@@ -31,7 +31,7 @@ class WorkingLineTest {
         compose.setContent {
             KargaChatScreenPreview(
                 state = TypedChatState(turns = listOf(turn)), model = "glm-5.3", subtitle = "studio",
-                dictationOn = false, onDraftChange = {}, onSend = {}, onNewChat = {}, onMenu = {}, onModel = {},
+                dictationOn = false, onDraftChange = {}, onSend = {}, onChatOptions = {}, onMenu = {}, onModel = {},
                 onDictate = {},
             )
         }

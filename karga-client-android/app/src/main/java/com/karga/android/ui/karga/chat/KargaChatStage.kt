@@ -5,43 +5,35 @@ import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalLifecycleOwner
-import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.AnnotatedString
 import androidx.core.content.FileProvider
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import com.karga.android.BuildConfig
 import com.karga.android.domain.MediaDelivery
+import com.karga.android.domain.MediaTags
 import com.karga.android.domain.SlashCommands
 import com.karga.android.ui.attach.FileAttachLoader
 import com.karga.android.ui.attach.StageFileResult
 import com.karga.android.ui.attach.refused
-import com.karga.android.ui.karga.demo.DemoChat
-import com.karga.android.domain.MediaTags
 import com.karga.android.ui.chat.ConnectionNote
 import com.karga.android.ui.chat.ContextCompression
 import com.karga.android.ui.chat.ContextUsage
@@ -53,14 +45,14 @@ import com.karga.android.ui.chat.ToolDetail
 import com.karga.android.ui.chat.TypedChatController
 import com.karga.android.ui.chat.TypedChatState
 import com.karga.android.ui.chat.TypedChatTurn
+import com.karga.android.ui.karga.demo.DemoChat
+import com.karga.android.ui.karga.kit.KargaDialogHost
 import com.karga.android.ui.karga.kit.KargaPage
-import com.karga.android.ui.karga.kit.KargaScrim
+import com.karga.android.ui.karga.kit.KargaSheetHost
 import com.karga.android.ui.karga.kit.openAppSettings
+import java.io.File
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
-import java.io.File
-import androidx.compose.ui.unit.dp
-import androidx.compose.foundation.layout.padding
 
 /** The speech state the chat screen gets (Flow 5, todo #38). With no dictation set up there is no speech outage to
  * report, so the banner stays hidden: [KargaSpeech.Ready] hides it, and the composer's `dictationOn && Ready` gate keeps
@@ -176,6 +168,10 @@ internal fun KargaChatStage(
     neutralDot: Boolean = false,
     /** BL-14: changes when a tapped notice opens a chat: the sheets over the chat close. */
     sheetsClose: Int = 0,
+    /** Opens the actions of the chat on screen; null on a new, empty chat. */
+    onChatOptions: (() -> Unit)? = null,
+    /** Counts how often the chat's context was asked for from those actions: the context sheet opens on each. */
+    contextAsked: Int = 0,
 ) {
     val clipboard = LocalClipboardManager.current
     val context = LocalContext.current
@@ -232,6 +228,7 @@ internal fun KargaChatStage(
             modelSheet = false
         }
     }
+    LaunchedEffect(contextAsked) { if (contextAsked > 0) contextSheet = true }
     var chatModel by remember { mutableStateOf<String?>(null) }
     // K74: the chat's reasoning level as Hermes holds it; the sheet's segments and the top bar read it
     val effort = remember { KargaEffortState(scope, karga.chat) }
@@ -373,14 +370,7 @@ internal fun KargaChatStage(
     }
     LaunchedEffect(usage) { pressure = contextPressureOn(pressure, usage?.percent) }
 
-    // put the keyboard away when a sheet opens from the top bar (onModel below)
-    val focusManager = LocalFocusManager.current
-    val keyboardController = LocalSoftwareKeyboardController.current
     val openModel: () -> Unit = {
-        // a sheet opened from the top bar must not open under the keyboard (found on the S9: the model
-        // sheet behind the keys while the composer held focus)
-        focusManager.clearFocus()
-        keyboardController?.hide()
         modelProvider = null
         modelSheet = true
     }
@@ -443,10 +433,7 @@ internal fun KargaChatStage(
         localNotice = commandNotice,
         onEditQueued = karga.chat::takeBack,
         onEditUnsent = karga.chat::takeBackUnsent,
-        onNewChat = {
-            karga.chat.newChat()
-            chatModel = null
-        },
+        onChatOptions = onChatOptions,
         onMenu = onMenu,
         onModel = if (live) openModel else demoAsk,
         onDictate = if (live) karga.host::micTapped else demoAsk,
@@ -566,45 +553,41 @@ internal fun KargaChatStage(
         BackHandler(onBack = { selectTextFor = null })
         KargaSelectTextPage(text = selectTextFor ?: pageText, onBack = { selectTextFor = null }, modifier = Modifier.windowInsetsPadding(WindowInsets.systemBars))
     }
-    if (contextSheet) {
-        BackHandler(onBack = { contextSheet = false })
-        KargaScrim(onDismiss = { contextSheet = false })
-        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
-            val current = usage
-            KargaContextSheet(
-                model = current?.model.orEmpty().ifBlank { KargaRouteCopy.NOT_SHARED },
-                percent = current?.percent ?: 0,
-                used = current?.used?.let { formatTokens(it) }.orEmpty(),
-                limit = current?.max?.let { formatTokens(it) }.orEmpty(),
-                rows = emptyList(),
-                // BL-65: the sheet closes, the compressing row stands until the answer, and a second tap meanwhile is
-                // not a second write. K58: the demo asks, as for anything that would reach a server
-                onCompress = {
-                    contextSheet = false
-                    if (!live) return@KargaContextSheet demoAsk()
-                    // a second tap meanwhile is not a second write
-                    if (compressing) return@KargaContextSheet
-                    val askedOn = chatKey
-                    compressing = true
-                    scope.launch {
-                        val result = karga.chat.compressContext()
-                        // the chat was left meanwhile: its answer lands on that chat's return, not on this screen
-                        if (askedOn == (openId to chatsShown)) {
-                            compressing = false
-                            when (result) {
-                                is ContextCompression.Done -> compressed = result
-                                ContextCompression.Noop -> onToast(KargaContextCopy.NOTHING_TO_COMPRESS)
-                                ContextCompression.Busy -> onToast(KargaContextCopy.BUSY)
-                                is ContextCompression.Failed -> onToast(result.words ?: KargaContextCopy.COULD_NOT_COMPRESS)
-                                ContextCompression.Unconfirmed -> onToast(KargaContextCopy.UNCONFIRMED)
-                            }
+    KargaSheetHost(visible = contextSheet, onDismiss = { contextSheet = false }) {
+        val current = usage
+        KargaContextSheet(
+            model = current?.model.orEmpty().ifBlank { KargaRouteCopy.NOT_SHARED },
+            percent = current?.percent ?: 0,
+            used = current?.used?.let { formatTokens(it) }.orEmpty(),
+            limit = current?.max?.let { formatTokens(it) }.orEmpty(),
+            rows = emptyList(),
+            // BL-65: the sheet closes, the compressing row stands until the answer, and a second tap meanwhile is
+            // not a second write. K58: the demo asks, as for anything that would reach a server
+            onCompress = {
+                contextSheet = false
+                if (!live) return@KargaContextSheet demoAsk()
+                // a second tap meanwhile is not a second write
+                if (compressing) return@KargaContextSheet
+                val askedOn = chatKey
+                compressing = true
+                scope.launch {
+                    val result = karga.chat.compressContext()
+                    // the chat was left meanwhile: its answer lands on that chat's return, not on this screen
+                    if (askedOn == (openId to chatsShown)) {
+                        compressing = false
+                        when (result) {
+                            is ContextCompression.Done -> compressed = result
+                            ContextCompression.Noop -> onToast(KargaContextCopy.NOTHING_TO_COMPRESS)
+                            ContextCompression.Busy -> onToast(KargaContextCopy.BUSY)
+                            is ContextCompression.Failed -> onToast(result.words ?: KargaContextCopy.COULD_NOT_COMPRESS)
+                            ContextCompression.Unconfirmed -> onToast(KargaContextCopy.UNCONFIRMED)
                         }
-                        usage = karga.chat.contextUsage()
                     }
-                },
-                onClose = { contextSheet = false },
-            )
-        }
+                    usage = karga.chat.contextUsage()
+                }
+            },
+            onClose = { contextSheet = false },
+        )
     }
     KargaModelSheetHost(
         chat = karga.chat,
@@ -712,81 +695,72 @@ private fun KargaModelSheetHost(
             }
         }
     }
-    if (open) {
-        BackHandler(onBack = { onOpen(false) })
-        KargaScrim(onDismiss = { onOpen(false) })
-        // below the status bar, so a long sheet never runs under it
-        Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.statusBars), contentAlignment = Alignment.BottomCenter) {
-            // the first level: the providers the server lists, as Telegram shows them; the second: the models of the one opened
-            val providers = menu?.providers.orEmpty()
-                .map { KargaProviderEntry(slug = it.slug, name = it.name, count = it.models.size, isCurrent = it.isCurrent, currentModel = menu?.current) }
-            val opened = providers.firstOrNull { it.slug == provider }
-            val openedModels = menu?.providers.orEmpty().firstOrNull { it.slug == opened?.slug }?.models.orEmpty()
-                .take(KargaModelMenu.MODELS_PER_PROVIDER)
-            val models = openedModels.map { KargaModel(name = it, detail = opened?.name.orEmpty()) }
-            val inUse = chatModel ?: usage?.model?.takeIf { it.isNotBlank() } ?: configuredModel ?: menu?.current
-            // the model in use and its provider
-            val inUseSlug = menu?.rows?.firstOrNull { it.model == inUse }?.providerSlug ?: menu?.provider.orEmpty()
-            val inUseProvider = menu?.rows?.firstOrNull { it.model == inUse }?.providerName ?: providers.firstOrNull { it.slug == inUseSlug }?.name
-            var recentsVersion by remember { mutableStateOf(0) }
-            val recents = remember(recentsVersion, inUse) { KargaModelMenu.recents(prefs, recentsBot).filterNot { it.name == inUse }.take(KargaModelMenu.RECENT_COUNT) }
-            // this chat's model is known before the list arrives (the top bar names it), so the quick list never waits;
-            // its provider's name comes from the list, or from this phone's recents until the list is in
-            val storedRecents = remember(recentsVersion) { KargaModelMenu.recents(prefs, recentsBot) }
-            val current = inUse?.takeIf { it.isNotBlank() }?.let { name ->
-                val known = storedRecents.firstOrNull { it.name == name }
-                KargaRecentModel(name, inUseSlug.ifBlank { known?.providerSlug.orEmpty() }, inUseProvider ?: known?.providerName.orEmpty())
-            }
-            var showProviders by remember { mutableStateOf(false) }
-            val switchTo: (String, String, String) -> Unit = { model, slug, providerName ->
-                startModelSwitch(PendingModelSwitch(model, slug, providerName), false)
-            }
-            KargaModelSheet(
-                loading = loading,
-                current = current,
-                onOpenCurrent = { current?.providerSlug?.takeIf { it.isNotBlank() }?.let { onProvider(it) } ?: run { showProviders = true } },
-                showProviders = showProviders,
-                onShowProviders = { showProviders = it },
-                recents = recents,
-                onPickRecent = { switchTo(it.name, it.providerSlug, it.providerName) },
-                switching = switching,
-                models = models,
-                providers = providers,
-                openProvider = opened,
-                onOpenProvider = { onProvider(it.slug) },
-                onBackToProviders = { onProvider(null); showProviders = true },
-                selected = models.firstOrNull { it.name == inUse },
-                // K74: the level the server last reported, at once; the pick on its way; the sheet's own line
-                effort = effort.level,
-                effortPending = effort.pending,
-                effortNotice = effort.notice,
-                showReasoning = showReasoning,
-                onSelect = { row -> switchTo(row.name, opened?.slug.orEmpty(), opened?.name.orEmpty()) },
-                // the stage sends it and owns the answer (K74): the sheet stays open, the segment settles on the answer
-                onEffort = { level -> effort.pick(level) },
-                onToggleReasoning = onToggleReasoning,
-                onClose = { onOpen(false) },
-                notice = modelsNoticeFor(loading, failed, if (opened == null) providers.size else models.size),
-            )
+    KargaSheetHost(visible = open, onDismiss = { onOpen(false) }) {
+        // the first level: the providers the server lists, as Telegram shows them; the second: the models of the one opened
+        val providers = menu?.providers.orEmpty()
+            .map { KargaProviderEntry(slug = it.slug, name = it.name, count = it.models.size, isCurrent = it.isCurrent, currentModel = menu?.current) }
+        val opened = providers.firstOrNull { it.slug == provider }
+        val openedModels = menu?.providers.orEmpty().firstOrNull { it.slug == opened?.slug }?.models.orEmpty()
+            .take(KargaModelMenu.MODELS_PER_PROVIDER)
+        val models = openedModels.map { KargaModel(name = it, detail = opened?.name.orEmpty()) }
+        val inUse = chatModel ?: usage?.model?.takeIf { it.isNotBlank() } ?: configuredModel ?: menu?.current
+        // the model in use and its provider
+        val inUseSlug = menu?.rows?.firstOrNull { it.model == inUse }?.providerSlug ?: menu?.provider.orEmpty()
+        val inUseProvider = menu?.rows?.firstOrNull { it.model == inUse }?.providerName ?: providers.firstOrNull { it.slug == inUseSlug }?.name
+        var recentsVersion by remember { mutableStateOf(0) }
+        val recents = remember(recentsVersion, inUse) { KargaModelMenu.recents(prefs, recentsBot).filterNot { it.name == inUse }.take(KargaModelMenu.RECENT_COUNT) }
+        // this chat's model is known before the list arrives (the top bar names it), so the quick list never waits;
+        // its provider's name comes from the list, or from this phone's recents until the list is in
+        val storedRecents = remember(recentsVersion) { KargaModelMenu.recents(prefs, recentsBot) }
+        val current = inUse?.takeIf { it.isNotBlank() }?.let { name ->
+            val known = storedRecents.firstOrNull { it.name == name }
+            KargaRecentModel(name, inUseSlug.ifBlank { known?.providerSlug.orEmpty() }, inUseProvider ?: known?.providerName.orEmpty())
         }
+        var showProviders by remember { mutableStateOf(false) }
+        val switchTo: (String, String, String) -> Unit = { model, slug, providerName ->
+            startModelSwitch(PendingModelSwitch(model, slug, providerName), false)
+        }
+        KargaModelSheet(
+            loading = loading,
+            current = current,
+            onOpenCurrent = { current?.providerSlug?.takeIf { it.isNotBlank() }?.let { onProvider(it) } ?: run { showProviders = true } },
+            showProviders = showProviders,
+            onShowProviders = { showProviders = it },
+            recents = recents,
+            onPickRecent = { switchTo(it.name, it.providerSlug, it.providerName) },
+            switching = switching,
+            models = models,
+            providers = providers,
+            openProvider = opened,
+            onOpenProvider = { onProvider(it.slug) },
+            onBackToProviders = { onProvider(null); showProviders = true },
+            selected = models.firstOrNull { it.name == inUse },
+            // K74: the level the server last reported, at once; the pick on its way; the sheet's own line
+            effort = effort.level,
+            effortPending = effort.pending,
+            effortNotice = effort.notice,
+            showReasoning = showReasoning,
+            onSelect = { row -> switchTo(row.name, opened?.slug.orEmpty(), opened?.name.orEmpty()) },
+            // the stage sends it and owns the answer (K74): the sheet stays open, the segment settles on the answer
+            onEffort = { level -> effort.pick(level) },
+            onToggleReasoning = onToggleReasoning,
+            onClose = { onOpen(false) },
+            notice = modelsNoticeFor(loading, failed, if (opened == null) providers.size else models.size),
+        )
     }
     // over the sheet: Hermes' question about the pick comes before anything else on screen
-    confirmSwitch?.let { pick ->
-        BackHandler(onBack = { confirmSwitch = null })
-        KargaScrim(onDismiss = { confirmSwitch = null })
-        Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
-            com.karga.android.ui.karga.kit.KargaDialog(
-                title = KargaModelCopy.confirmSwitchTitle(pick.model),
-                body = pick.message.ifBlank { KargaModelCopy.CONFIRM_SWITCH_BODY },
-                confirmLabel = KargaModelCopy.SWITCH_ANYWAY,
-                onConfirm = {
-                    confirmSwitch = null
-                    startModelSwitch(pick, true)
-                },
-                cancelLabel = KargaModelCopy.KEEP_CURRENT,
-                onCancel = { confirmSwitch = null },
-            )
-        }
+    KargaDialogHost(target = confirmSwitch, onDismiss = { confirmSwitch = null }) { pick ->
+        com.karga.android.ui.karga.kit.KargaDialog(
+            title = KargaModelCopy.confirmSwitchTitle(pick.model),
+            body = pick.message.ifBlank { KargaModelCopy.CONFIRM_SWITCH_BODY },
+            confirmLabel = KargaModelCopy.SWITCH_ANYWAY,
+            onConfirm = {
+                confirmSwitch = null
+                startModelSwitch(pick, true)
+            },
+            cancelLabel = KargaModelCopy.KEEP_CURRENT,
+            onCancel = { confirmSwitch = null },
+        )
     }
 }
 

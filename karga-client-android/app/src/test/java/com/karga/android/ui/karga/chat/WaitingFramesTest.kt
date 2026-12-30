@@ -224,7 +224,7 @@ class WaitingFramesTest {
         compose.setContent {
             KargaChatScreenPreview(
                 state = state, model = "Sonnet 4.5", subtitle = "studio · karga",
-                dictationOn = true, onDraftChange = {}, onSend = {}, onNewChat = {}, onMenu = {}, onModel = {},
+                dictationOn = true, onDraftChange = {}, onSend = {}, onChatOptions = {}, onMenu = {}, onModel = {},
                 onDictate = {}, onEditQueued = onEditQueued, onEditUnsent = onEditUnsent,
             )
         }

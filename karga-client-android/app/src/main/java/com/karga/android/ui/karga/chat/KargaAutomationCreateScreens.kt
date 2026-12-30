@@ -1,7 +1,6 @@
 package com.karga.android.ui.karga.chat
 
 import androidx.compose.foundation.Image
-import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -9,13 +8,11 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
@@ -30,13 +27,13 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.karga.android.R
@@ -47,10 +44,10 @@ import com.karga.android.ui.chat.ScheduleVerdict
 import com.karga.android.ui.karga.KargaButton
 import com.karga.android.ui.karga.KargaButtonKind
 import com.karga.android.ui.karga.chat.KargaNoticeTone
-import com.karga.android.ui.karga.kit.KargaDetailRow
 import com.karga.android.ui.karga.kit.KargaOutlinedPill
+import com.karga.android.ui.karga.kit.KargaSheetFrame
 import com.karga.android.ui.karga.kit.KargaSheetHeader
-import com.karga.android.ui.karga.kit.KargaScrim
+import com.karga.android.ui.karga.kit.KargaSheetHost
 import com.karga.android.ui.karga.kit.KargaSummaryCard
 import com.karga.android.ui.karga.kit.KargaTextField
 import com.karga.android.ui.karga.kit.KargaTopBar
@@ -185,19 +182,17 @@ internal fun KargaAutomationSchedule(
         }
         PrimaryAction(KargaCreateCopy.REVIEW_SCHEDULE, enabled = choice.isComplete(), onClick = onReview)
     }
-    picker?.let { current ->
-        SchedulePickerSheet(
-            which = current, choice = choice,
-            onDismiss = { onPicker(null) },
-            onTime = { h, m ->
-                val hh = h.toString().padStart(2, '0'); val mm = m.toString().padStart(2, '0')
-                // the wheel serves both the weekly time and the once time; write the one that is in use
-                onChoice(if (choice.kind == ScheduleKind.ONCE) choice.copy(onceTime = "$hh:$mm") else choice.copy(hourText = h.toString(), minuteText = mm))
-                onPicker(null)
-            },
-            onDate = { iso -> onChoice(choice.copy(onceDate = iso)); onPicker(null) },
-        )
-    }
+    SchedulePickerSheet(
+        which = picker, choice = choice,
+        onDismiss = { onPicker(null) },
+        onTime = { h, m ->
+            val hh = h.toString().padStart(2, '0'); val mm = m.toString().padStart(2, '0')
+            // the wheel serves both the weekly time and the once time; write the one that is in use
+            onChoice(if (choice.kind == ScheduleKind.ONCE) choice.copy(onceTime = "$hh:$mm") else choice.copy(hourText = h.toString(), minuteText = mm))
+            onPicker(null)
+        },
+        onDate = { iso -> onChoice(choice.copy(onceDate = iso)); onPicker(null) },
+    )
 }
 
 /** Which sheet is open: F22.05's time wheel, or F22.08's calendar. */
@@ -360,17 +355,15 @@ private fun ScheduleChoice.countBy(delta: Int): ScheduleChoice =
  */
 @Composable
 private fun SchedulePickerSheet(
-    which: SchedulePicker,
+    which: SchedulePicker?,
     choice: ScheduleChoice,
     onDismiss: () -> Unit,
     onTime: (Int, Int) -> Unit,
     onDate: (String) -> Unit,
 ) {
-    BackHandler(onBack = onDismiss)
-    KargaScrim(onDismiss = onDismiss)
-    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
-        Column(Modifier.fillMaxWidth().background(KargaTokenColors.bgSurfaceRaised, KargaShapes.sheet).navigationBarsPadding()) {
-            when (which) {
+    KargaSheetHost(target = which, onDismiss = onDismiss) { shown ->
+        KargaSheetFrame {
+            when (shown) {
                 SchedulePicker.Time -> TimeWheel(choice, onDismiss, onTime)
                 SchedulePicker.Date -> CalendarPicker(choice, onDismiss, onDate)
             }

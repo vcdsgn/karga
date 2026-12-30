@@ -43,7 +43,7 @@ class VoiceStatesTest {
         compose.setContent {
             KargaChatScreenPreview(
                 state = TypedChatState(), model = "Sonnet 4.5", subtitle = "studio · karga",
-                dictationOn = true, onDraftChange = {}, onSend = {}, onNewChat = {}, onMenu = {}, onModel = {},
+                dictationOn = true, onDraftChange = {}, onSend = {}, onChatOptions = {}, onMenu = {}, onModel = {},
                 onDictate = {},
                 voice = voice, onVoiceCancel = onCancel, onVoiceFinish = onFinish,
                 micPermission = micPermission, serverName = "studio", onMicAllow = onMicAllow, onMicDeny = onMicDeny,

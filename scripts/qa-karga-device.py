@@ -200,6 +200,12 @@ class Phone:
         self.shell(f"input tap {(box[0] + box[2]) // 2} {(box[1] + box[3]) // 2}")
         time.sleep(0.6)
 
+    def new_chat(self):
+        """A new chat, from the drawer: the top bar's right side is the open chat's own actions."""
+        if not self.find("Search chats"):
+            self.tap("Menu")
+        self.tap("New chat")
+
     def field(self, at=-1):
         """A text field on screen: the last one (the composer, in a chat), or the first (0), a question card's own."""
         fields = [(box, node) for _, box, node in self.nodes() if node.get("class") == "android.widget.EditText"]
@@ -354,7 +360,7 @@ def on_test_bot(phone, args):
         if phone.find("Search chats"):
             phone.shell("input keyevent KEYCODE_BACK")  # the drawer stays open after a switch
         phone.wait(re.compile(rf" · {re.escape(args.bot)}$"), 40)
-    phone.tap("New chat")
+    phone.new_chat()
     phone.wait("Ask anything")
     # the greeting changes with the hour: a new chat is the one with no message, so with none of a message's actions
     if {"Copy", "Retry", "Stop"} & set(phone.texts()):
@@ -638,7 +644,7 @@ def notice_opens(phone, args):
     send(phone, "Write a story of about 250 words about a harbour. End with a last line that says only: WARM-42")
     phone.wait("Stop", 30)
     time.sleep(3)
-    phone.tap("New chat")
+    phone.new_chat()
     phone.wait("Ask anything")
     phone.home()
     notice = phone.wait_notice(180)
@@ -704,7 +710,7 @@ def notice_question(phone, args):
     # the question comes once the app is away: one that comes before that has no notice
     send(phone, "First run this with your terminal tool: sleep 25 . When it has ended: " + QUESTION)
     phone.wait("Stop", 30)
-    phone.tap("New chat")
+    phone.new_chat()
     phone.wait("Ask anything")
     phone.home()
     notice = phone.wait_notice(120)

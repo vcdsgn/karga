@@ -94,7 +94,7 @@ internal fun KargaToolDetailSheet(detail: ToolDetail, onCopy: (String) -> Boolea
     val density = LocalDensity.current
     val statusBarTop = with(density) { WindowInsets.statusBars.getTop(density).toDp() }
     BoxWithConstraints(modifier.fillMaxWidth()) {
-        KargaSheetFrame(Modifier.heightIn(max = maxHeight - statusBarTop)) {
+        KargaSheetFrame(Modifier.heightIn(max = maxHeight - statusBarTop), scrolls = false) {
             KargaSheetHeader(title = detail.heading, subtitle = detail.subtitle, onClose = onClose)
             Column(
                 Modifier

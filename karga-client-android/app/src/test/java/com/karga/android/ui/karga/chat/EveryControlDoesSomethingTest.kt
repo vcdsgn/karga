@@ -569,12 +569,12 @@ class EveryControlDoesSomethingTest {
             return controls
         }
 
-        /** Whether a node covers all drawn before it: a scrim, or a page's Back at the top left. */
+        /** Whether a node covers all drawn before it: a scrim, or at the top left a page's Back, or the X that takes its place while chats are chosen in the search. */
         private fun isCover(node: SemanticsNode, name: String): Boolean {
             val b = node.boundsInRoot
             val root = rootOf(node).boundsInRoot
             return (name == "scrim" && b.width >= root.width * 0.9f && b.height >= root.height * 0.9f) ||
-                (name.startsWith("Back") && b.left <= root.width * 0.2f && b.top <= root.height * 0.12f)
+                ((name.startsWith("Back") || (name == KargaSelectCopy.DONE && scene.name == "choosing chats in the search")) && b.left <= root.width * 0.2f && b.top <= root.height * 0.12f)
         }
 
         /** The node of a control on this composition, when it is where the walk found it. */
@@ -623,7 +623,9 @@ class EveryControlDoesSomethingTest {
         /** Points across the rect: the middle, then the ones far from the middle before those near it; or that order turned about. */
         private fun points(r: Rect, edgesFirst: Boolean = false): Sequence<Offset> {
             val middle = Offset(r.width / 2f, r.height / 2f)
-            val grid = (1..8).flatMap { y -> (1..8).map { x -> Offset(r.width * x / 9f, r.height * y / 9f) } }.sortedByDescending { (it - middle).getDistance() }
+            val grid = (1..8).flatMap { y -> (1..8).map { x -> Offset(r.width * x / 9f, r.height * y / 9f) } }
+                // of the four corners the right ones first: the drawer lies on the left, and its panel takes a tap without a word
+                .sortedWith(compareByDescending<Offset> { (it - middle).getDistance().toInt() }.thenByDescending { it.x })
             return if (edgesFirst) grid.asSequence() + sequenceOf(middle) else sequenceOf(middle) + grid.asSequence()
         }
 
@@ -881,6 +883,9 @@ class EveryControlDoesSomethingTest {
         Scene(DRAWER, "the drawer with the list's line", prepare = { it.listFails = true }, steps = { menu(it) }),
         Scene(DRAWER, "the search with results", steps = { menu(it); it.tap(KargaChatsCopy.SEARCH_CHATS); it.type("backu", into = KargaChatsCopy.SEARCH_CHATS) }),
         Scene(DRAWER, "the chat actions sheet", steps = { chatActions(it) }),
+        Scene(DRAWER, "choosing chats in the drawer", steps = { menu(it); it.tap(KargaSelectCopy.SELECT); it.tap(KargaSelectCopy.SELECT_ALL) }),
+        Scene(DRAWER, "choosing chats in the search", steps = { menu(it); it.tap(KargaChatsCopy.SEARCH_CHATS); it.type("backu", into = KargaChatsCopy.SEARCH_CHATS); it.tap(KargaSelectCopy.SELECT); it.tap(KargaSelectCopy.SELECT_ALL) }),
+        Scene(DRAWER, "the open chat's actions", rows = listOf(first), steps = { it.tap(KargaChatCopy.CHAT_OPTIONS) }),
         Scene(DRAWER, "the rename sheet", steps = { chatActions(it); it.tap(KargaChatsCopy.RENAME) }),
         Scene(DRAWER, "the delete dialog", steps = { chatActions(it); it.tap(KargaChatsCopy.DELETE) }),
         Scene(SETTINGS, "Settings", steps = { settings(it) }, quiet = QUIET_MS),

@@ -1,11 +1,7 @@
 package com.karga.android.ui.karga.demo
 
-import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -23,9 +19,9 @@ import com.karga.android.ui.karga.KargaButton
 import com.karga.android.ui.karga.KargaButtonKind
 import com.karga.android.ui.karga.KargaWelcomeCopy
 import com.karga.android.ui.karga.brand.KargaLogoMark
-import com.karga.android.ui.karga.kit.KargaPill
-import com.karga.android.ui.karga.kit.KargaScrim
 import com.karga.android.ui.karga.kit.KargaSheetFrame
+import com.karga.android.ui.karga.kit.KargaSheetGrabber
+import com.karga.android.ui.karga.kit.KargaSheetHost
 
 /**
  * The demo's call-to-action sheet (K58; Figma `CTA`, 248:15878): what opens whenever the user tries something that
@@ -39,14 +35,9 @@ internal fun KargaDemoSheet(
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    BackHandler(onBack = onDismiss)
-    KargaScrim(onDismiss = onDismiss)
-    Box(modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
+    KargaSheetHost(visible = true, onDismiss = onDismiss, modifier = modifier) {
         KargaSheetFrame {
-            // the grabber area of every sheet (Figma `Notice sheet`)
-            Box(Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 20.dp), contentAlignment = Alignment.Center) {
-                Box(Modifier.size(width = 36.dp, height = 4.dp).background(KargaTokenColors.borderStrong, KargaPill))
-            }
+            KargaSheetGrabber(Modifier.padding(bottom = 20.dp))
             Column(
                 Modifier.fillMaxWidth().padding(start = 24.dp, end = 24.dp, bottom = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),

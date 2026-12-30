@@ -2,24 +2,22 @@ package com.karga.android.ui.karga.chat
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Image
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
@@ -27,10 +25,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.Stable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
@@ -38,21 +34,20 @@ import androidx.compose.ui.unit.dp
 import com.karga.android.R
 import com.karga.android.net.PairedDevice
 import com.karga.android.net.PairedServer
-import com.karga.android.theme.KargaShapes
 import com.karga.android.theme.KargaTokenColors
 import com.karga.android.theme.KargaTokenType
 import com.karga.android.ui.karga.KargaButton
 import com.karga.android.ui.karga.KargaButtonKind
-import com.karga.android.ui.karga.kit.KargaScrim
 import com.karga.android.ui.karga.kit.KargaSheetFrame
 import com.karga.android.ui.karga.kit.KargaSheetHeader
+import com.karga.android.ui.karga.kit.KargaSheetHost
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
 
 /** What Flow 27 needs from the app: the paired servers, what each says about itself, and the actions on them. */
 interface KargaServersPort {
@@ -245,32 +240,7 @@ fun KargaServersHost(
     val learned = remember(port) { LearnedProfiles { port.ownProfile(it) } }
     when (surface) {
         KargaServersSurface.Closed -> Unit
-        KargaServersSurface.Switch -> {
-            BackHandler { onSurface(KargaServersSurface.Closed) }
-            LaunchedEffect(servers) { servers.forEach { learned.ask(it, this) } }
-            KargaScrim(onDismiss = { onSurface(KargaServersSurface.Closed) })
-            Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.statusBars), contentAlignment = Alignment.BottomCenter) {
-                KargaSwitchServerSheet(
-                    servers = servers,
-                    current = current,
-                    profileOf = learned::profile,
-                    onSelect = { picked ->
-                        onSurface(KargaServersSurface.Closed)
-                        if (current?.same(picked) != true) {
-                            scope.launch {
-                                port.switchTo(picked)
-                                onToast(KargaSwitchCopy.switched(picked.host))
-                            }
-                        }
-                    },
-                    onPair = {
-                        onSurface(KargaServersSurface.Closed)
-                        port.pairAnother()
-                    },
-                    onClose = { onSurface(KargaServersSurface.Closed) },
-                )
-            }
-        }
+        KargaServersSurface.Switch -> LaunchedEffect(servers) { servers.forEach { learned.ask(it, this) } }
         KargaServersSurface.List -> com.karga.android.ui.karga.kit.KargaPageEnter(KargaServersSurface.List) {
             BackHandler { onSurface(KargaServersSurface.Closed) }
             LaunchedEffect(servers) { servers.forEach { learned.ask(it, this) } }
@@ -361,5 +331,26 @@ fun KargaServersHost(
                 )
             }
         }
+    }
+    KargaSheetHost(visible = surface == KargaServersSurface.Switch, onDismiss = { onSurface(KargaServersSurface.Closed) }) {
+        KargaSwitchServerSheet(
+            servers = servers,
+            current = current,
+            profileOf = learned::profile,
+            onSelect = { picked ->
+                onSurface(KargaServersSurface.Closed)
+                if (current?.same(picked) != true) {
+                    scope.launch {
+                        port.switchTo(picked)
+                        onToast(KargaSwitchCopy.switched(picked.host))
+                    }
+                }
+            },
+            onPair = {
+                onSurface(KargaServersSurface.Closed)
+                port.pairAnother()
+            },
+            onClose = { onSurface(KargaServersSurface.Closed) },
+        )
     }
 }

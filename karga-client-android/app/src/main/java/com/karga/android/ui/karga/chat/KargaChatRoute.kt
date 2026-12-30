@@ -133,6 +133,9 @@ internal fun KargaChatRoute(
     val switcher = remember(bots, karga) { KargaBotSwitcher(bots, karga.chat) }
     // BL-14: counts the chats a tapped notice opened; the stage's sheets close on each
     var sheetsClose by remember { mutableIntStateOf(0) }
+    // the actions of the chat on screen (the top bar's right side), and how often its context was asked for from there
+    var chatOptions by remember { mutableStateOf(false) }
+    var contextAsked by remember { mutableIntStateOf(0) }
     // BL-14, BL-20: the drawer and the pages over the chat close when a tapped notice opens its chat, or a share is taken
     fun closeOverlays() {
         drawer = false
@@ -141,6 +144,7 @@ internal fun KargaChatRoute(
         settings = false
         botMenu = null
         botsPage = false
+        chatOptions = false
         sheetsClose++
     }
     fun switchBot(name: String, ui: KargaBotsUi? = botsUi) {
@@ -223,6 +227,8 @@ internal fun KargaChatRoute(
             demo = demo,
             modifier = modifier,
             sheetsClose = sheetsClose,
+            onChatOptions = { chatOptions = true }.takeIf { shown != null || state.turns.isNotEmpty() },
+            contextAsked = contextAsked,
         )
         KargaChatsHost(
             chat = karga.chat,
@@ -247,6 +253,9 @@ internal fun KargaChatRoute(
             connection = connection,
             // BL-25: a result of the chat actions that comes with the drawer and the search closed
             onToast = { toast = it },
+            options = chatOptions,
+            onOptions = { chatOptions = it },
+            onContext = { contextAsked++ },
         )
         KargaCapabilitiesHost(
             chat = karga.chat,

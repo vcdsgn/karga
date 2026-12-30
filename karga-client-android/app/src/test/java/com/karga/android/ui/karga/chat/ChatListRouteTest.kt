@@ -3,8 +3,10 @@ package com.karga.android.ui.karga.chat
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.longClick
+import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onLast
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
@@ -175,6 +177,55 @@ class ChatListRouteTest {
         compose.onNodeWithText(KargaChatsCopy.LIST_STALE).assertIsDisplayed()
         compose.onNodeWithText(KargaChatsCopy.RETRY).assertIsDisplayed()
         compose.onNodeWithText(KargaChatsCopy.LIST_FAILED).assertDoesNotExist()
+    }
+
+    @Test
+    fun `several chats are chosen in the drawer and deleted after one question`() {
+        val port = Port().apply { answer = { n -> ChatListRead.Rows(if (n == 1) chats else emptyList()) } }
+        show(port)
+        openDrawer()
+        compose.onNodeWithText(KargaSelectCopy.SELECT).performClick()
+        closed("New chat")
+        compose.onNodeWithText("Chat A").performClick()
+        compose.onNodeWithText(KargaSelectCopy.count(1)).assertIsDisplayed()
+        compose.onNodeWithText(KargaSelectCopy.SELECT_ALL).performClick()
+        compose.onNodeWithText(KargaSelectCopy.count(2)).assertIsDisplayed()
+        compose.onNodeWithContentDescription(KargaChatsCopy.DELETE).performClick()
+        compose.onNodeWithText(KargaSelectCopy.deleteTitle(2)).assertIsDisplayed()
+        compose.runOnIdle { assertEquals("nothing goes before the answer", emptyList<String>(), port.deletes) }
+        // the question's own Delete, over the bar's
+        compose.onAllNodesWithText(KargaChatsCopy.DELETE).onLast().performClick()
+        waitLine("2 chats deleted")
+        compose.runOnIdle { assertEquals(listOf("a", "b"), port.deletes) }
+        closed("Chat A", "Chat B")
+    }
+
+    @Test
+    fun `Back leaves choosing first, then the drawer`() {
+        show(Port().apply { answer = { ChatListRead.Rows(chats) } })
+        openDrawer()
+        actionsOf("Chat B")
+        compose.onNodeWithText(KargaChatsCopy.SELECT_SEVERAL).performClick()
+        waitLine(KargaSelectCopy.count(1))
+        compose.activity.onBackPressedDispatcher.onBackPressed()
+        compose.onNodeWithText("New chat").assertIsDisplayed()
+        closeDrawer()
+    }
+
+    @Test
+    fun `the top bar has the open chat's own actions, and none on a new chat`() {
+        val port = Port().apply { answer = { ChatListRead.Rows(chats) } }
+        show(port)
+        compose.onNodeWithContentDescription(KargaChatCopy.CHAT_OPTIONS).assertDoesNotExist()
+        openDrawer()
+        compose.onNodeWithText("Chat A").performClick()
+        compose.waitUntil(5_000) { compose.onAllNodesWithContentDescription(KargaChatCopy.CHAT_OPTIONS).fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithContentDescription(KargaChatCopy.CHAT_OPTIONS).performClick()
+        compose.onNodeWithText("Chat A").assertIsDisplayed()
+        compose.onNodeWithText(KargaChatsCopy.SELECT_SEVERAL).assertDoesNotExist()
+        compose.onNodeWithText(KargaChatsCopy.PIN).performClick()
+        waitLine(KargaChatsCopy.PIN_PINNED)
+        compose.runOnIdle { assertEquals(listOf("a"), port.pins) }
     }
 
     @Test

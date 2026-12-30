@@ -49,6 +49,7 @@ class TranscriptToolsTest {
             input = command, output = output, storedWithoutOutput = output == null,
         ),
         id = id,
+        name = name,
     )
 
     /** A stored chat's row as the screen shows it: its detail made, as a tap makes it (BL-66); what the rows of a read are compared to. */

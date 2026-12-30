@@ -120,7 +120,7 @@ class F36FramesCaptureTest {
             KargaChatScreenPreview(
                 state = TypedChatState(turns = listOf(TypedChatTurn(prompt, answer, TypedChatTurn.Status.Complete))),
                 model = "Sonnet 4.5", subtitle = "studio · karga", dictationOn = true,
-                onDraftChange = {}, onSend = {}, onNewChat = {}, onMenu = {}, onModel = {}, onDictate = {},
+                onDraftChange = {}, onSend = {}, onChatOptions = {}, onMenu = {}, onModel = {}, onDictate = {},
                 media = delivery(), mediaSession = { "s" }, mediaScope = scope,
                 pictureDecoder = KargaPictureDecoders.cached(KargaPictureDecoders.platform()),
                 onOpenPicture = { _, _, _ -> },

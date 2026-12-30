@@ -1,15 +1,13 @@
 package com.karga.android.ui.karga.pairing
 
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import com.karga.android.R
 import com.karga.android.theme.KargaTokenColors
 import com.karga.android.ui.karga.kit.KargaNoticeSheet
-import com.karga.android.ui.karga.kit.KargaScrim
+import com.karga.android.ui.karga.kit.KargaSheetHost
 
 /** Copy from Figma F01.10. */
 internal object KargaCameraBlockedCopy {
@@ -32,8 +30,7 @@ fun KargaCameraBlockedScreen(
 ) {
     Box(modifier.fillMaxSize()) {
         KargaScanScreen(onClose = onClose, onPasteLink = onPasteLink)
-        KargaScrim()
-        Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.Bottom) {
+        KargaSheetHost(visible = true, onDismiss = null) {
             KargaNoticeSheet(
                 icon = R.drawable.karga_icon_scan_blocked,
                 iconCircle = KargaTokenColors.bgWarningSoft,

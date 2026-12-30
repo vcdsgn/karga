@@ -124,7 +124,7 @@ internal fun DataFlowScene(frame: DataFrame) {
 @Composable
 private fun ChatWith(reply: String, card: @Composable () -> Unit) {
     Column(Modifier.fillMaxSize().background(KargaTokenColors.canvas)) {
-        KargaChatTopBar(model = "Sonnet 4.5", subtitle = "studio · karga", onMenu = {}, onModel = {}, onNewChat = {})
+        KargaChatTopBar(model = "Sonnet 4.5", subtitle = "studio · karga", onMenu = {}, onModel = {}, onOptions = {})
         Column(Modifier.weight(1f).fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
             KargaAssistantMessage(paragraphs = listOf(reply), onCopy = {}, onRetry = {}, onBranch = {}, onMore = {})
             card()

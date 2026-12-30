@@ -42,7 +42,7 @@ class BlankPromptScreenTest {
             KargaChatScreenPreview(
                 state = TypedChatState(turns = listOf(TypedChatTurn("Hi", "Hello", TypedChatTurn.Status.Complete), turn), runningTurnId = turn.turnId),
                 model = "glm-5.3", subtitle = "studio",
-                dictationOn = false, onDraftChange = {}, onSend = {}, onNewChat = {}, onMenu = {}, onModel = {},
+                dictationOn = false, onDraftChange = {}, onSend = {}, onChatOptions = {}, onMenu = {}, onModel = {},
                 onDictate = {},
             )
         }

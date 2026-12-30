@@ -6,7 +6,6 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.windowInsetsPadding
@@ -31,21 +30,23 @@ import com.karga.android.ui.chat.ChatBranchResult
 import com.karga.android.ui.chat.ChatDeleteResult
 import com.karga.android.ui.chat.ChatExportResult
 import com.karga.android.ui.chat.ChatPinResult
-import com.karga.android.ui.chat.ConnectionNote
 import com.karga.android.ui.chat.ChatRenameResult
 import com.karga.android.ui.chat.ChatSummary
+import com.karga.android.ui.chat.ConnectionNote
 import com.karga.android.ui.chat.TypedChatController
-import com.karga.android.ui.karga.demo.KargaDemoCopy
 import com.karga.android.ui.karga.demo.DemoChat
+import com.karga.android.ui.karga.kit.KargaDialog
+import com.karga.android.ui.karga.kit.KargaDialogHost
 import com.karga.android.ui.karga.kit.KargaDrawerMotion
 import com.karga.android.ui.karga.kit.KargaPage
 import com.karga.android.ui.karga.kit.KargaScrim
+import com.karga.android.ui.karga.kit.KargaSheetHost
+import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.util.UUID
 
 /**
  * Groups the drawer's chats (Figma F17.02): pinned first, then today, the previous 7 days, then older.
@@ -121,6 +122,11 @@ internal fun KargaChatsHost(
     connection: ConnectionNote = ConnectionNote.Online,
     /** BL-25: a result of the chat actions that comes when neither the drawer nor the search is open, said over the chat. */
     onToast: (String?) -> Unit,
+    /** The actions of the chat on screen are asked for, from the top bar. */
+    options: Boolean = false,
+    onOptions: (Boolean) -> Unit = {},
+    /** Opens how full the chat on screen is (F21). */
+    onContext: () -> Unit = {},
 ) {
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
@@ -203,8 +209,33 @@ internal fun KargaChatsHost(
             lists.say(saved)
         }
     }
+    // several chats at once: chosen in the drawer or in the search, whichever is open, and forgotten when it closes
+    val selection = remember { KargaChatSelection() }
+    val bulk = remember(chat) { KargaBulkActions(chat, lists, scope) }
+    var bulkDelete by remember { mutableStateOf<List<String>?>(null) }
+    LaunchedEffect(drawer, searching, list) { selection.end() }
+    fun selecting(rows: List<ChatSummary>): KargaSelecting {
+        val chosen = rows.filter { selection.ids?.contains(it.id) == true }
+        val unpin = chosen.isNotEmpty() && chosen.all { it.pin?.pinned == true }
+        return KargaSelecting(
+            onStart = selection::start,
+            onToggle = selection::toggle,
+            onToggleAll = selection::toggleAll,
+            onDone = selection::end,
+            unpin = unpin,
+            onPin = {
+                selection.end()
+                bulk.pin(list, chosen, !unpin)
+            },
+            onDelete = { bulkDelete = chosen.map { it.id } },
+        )
+    }
+    // the chat on screen is looked up as its actions open: a chat begun a minute ago may not be in the list kept
+    LaunchedEffect(options, list) {
+        if (options) lists.read(list) { chat.chats() }
+    }
     if (drawer) {
-        BackHandler(onBack = { onDrawer(false) })
+        BackHandler(onBack = { if (selection.on) selection.end() else onDrawer(false) })
         KargaScrim(onDismiss = { onDrawer(false) })
     }
     KargaDrawerMotion(visible = drawer) {
@@ -230,6 +261,8 @@ internal fun KargaChatsHost(
                 bots = bots,
                 listLine = listLine,
                 onRetryList = ::retryList,
+                selected = selection.among(chatRows),
+                selecting = selecting(chatRows),
                 onSwitchBot = onSwitchBot,
                 onBotMenu = onBotMenu,
                 // K58: with no server, the destinations that would open empty raise the call-to-action sheet instead.
@@ -288,7 +321,7 @@ internal fun KargaChatsHost(
         }
     }
     KargaPage(visible = searching) {
-        BackHandler(onBack = { searching = false })
+        BackHandler(onBack = { if (selection.on) selection.end() else searching = false })
         val chatRows = lists.rows(list).orEmpty()
         // BL-26: the loaded matches first, then the server's that are not among them, read here where they are drawn
         val results = searchResults(chatRows, lists.matches(list, searchQuery).orEmpty(), searchQuery)
@@ -306,6 +339,8 @@ internal fun KargaChatsHost(
             modifier = Modifier.windowInsetsPadding(WindowInsets.systemBars),
             listLine = lists.line(list, offline),
             onRetryList = ::retryList,
+            chosen = selection.among(results),
+            selecting = selecting(results),
         )
     }
     // BL-25: the drawer's and the search's one transient line ([KargaChatList.say])
@@ -316,185 +351,243 @@ internal fun KargaChatsHost(
             }
         }
     }
-    val actionChat = actionsFor
-    if (actionChat != null) {
-        BackHandler(onBack = { actionsFor = null })
-        KargaScrim(onDismiss = { actionsFor = null })
-        Box(Modifier.fillMaxSize().imePadding(), contentAlignment = Alignment.BottomCenter) {
-            // Export retains its existing design and integration gap.
-            KargaChatActionsSheet(
-                subtitle = actionChat.title,
-                pinned = actionChat.pin?.pinned == true,
-                onRename = {
-                    renameFor = actionChat
-                    renameTitle = actionChat.title
-                    renameError = null
-                    renameKey = null
-                    actionsFor = null
-                },
-                onPin = {
-                    actionsFor = null
-                    if (!pinInFlight) {
-                        pinInFlight = true
-                        val target = actionChat.pin?.pinned != true
-                        lists.say(KargaChatsCopy.PIN_PENDING, pending = true)
-                        // A retry after an unconfirmed result replays the same write against the same snapshot.
-                        val key = pinKeys.getOrPut(actionChat.id) { UUID.randomUUID().toString() }
-                        scope.launch {
-                            try {
-                                val result = chat.setPinned(actionChat, target, key)
-                                if (result !is ChatPinResult.Unconfirmed) pinKeys.remove(actionChat.id)
-                                lists.say(when (result) {
-                                    is ChatPinResult.Confirmed -> if (target) KargaChatsCopy.PIN_PINNED else KargaChatsCopy.PIN_UNPINNED
-                                    ChatPinResult.Unavailable -> KargaChatsCopy.PIN_UNSUPPORTED
-                                    ChatPinResult.Rejected -> KargaChatsCopy.PIN_REJECTED
-                                    ChatPinResult.Unconfirmed -> KargaChatsCopy.PIN_UNCONFIRMED
-                                })
-                                // Only a confirmed write moves the row; the open chat and draft are untouched.
-                                if (result is ChatPinResult.Confirmed) {
-                                    lists.amend(list) { rows -> rows.map { if (it.id == actionChat.id) it.copy(pin = result.state) else it } }
-                                }
-                            } finally {
-                                pinInFlight = false
-                                lists.endPending()
-                            }
-                        }
-                    }
-                },
-                onBranch = {
-                    actionsFor = null
-                    if (!branchInFlight) {
-                        branchInFlight = true
-                        lists.say(KargaChatsCopy.BRANCH_PENDING, pending = true)
-                        val key = branchKeys.getOrPut(actionChat.id) { UUID.randomUUID().toString() }
-                        scope.launch {
-                            try {
-                                val result = chat.branchChat(actionChat.id, key)
-                                if (result != ChatBranchResult.Unconfirmed) branchKeys.remove(actionChat.id)
-                                lists.say(when (result) {
-                                    is ChatBranchResult.Created -> KargaChatsCopy.BRANCH_CREATED
-                                    ChatBranchResult.Unsupported -> KargaChatsCopy.BRANCH_UNSUPPORTED
-                                    ChatBranchResult.Rejected -> KargaChatsCopy.BRANCH_REJECTED
-                                    ChatBranchResult.Unconfirmed -> KargaChatsCopy.BRANCH_UNCONFIRMED
-                                })
-                                // BL-25: through the same road as every read: one under way began before the write, so it is
-                                // dropped and the list is read once more. A read that failed keeps the list as it is.
-                                if (result is ChatBranchResult.Created) {
-                                    lists.reread(list) { chat.chats() }.join()
-                                    val branch = lists.rows(list)?.firstOrNull { it.id == result.storedId }
-                                    if (branch != null && filterChats(listOf(branch), searchQuery).isEmpty()) searchQuery = ""
-                                }
-                            } finally {
-                                branchInFlight = false
-                                lists.endPending()
-                            }
-                        }
-                    }
-                },
-                onExport = {
-                    actionsFor = null
-                    // K34: Hermes renders; the phone only writes after the user picks a destination.
-                    scope.launch {
-                        lists.say(KargaChatsCopy.EXPORT_PENDING, pending = true)
-                        val result = chat.exportChat(actionChat)
-                        when (result) {
-                            is ChatExportResult.Rendered -> {
-                                pendingExport = result
-                                saveExport.launch(result.filename)
-                                // BL-25: the line ends without a result; the save's own line follows the Save dialog
-                                lists.endPending()
-                            }
-                            ChatExportResult.Unavailable -> lists.say(KargaChatsCopy.EXPORT_UNSUPPORTED)
-                            ChatExportResult.Rejected -> lists.say(KargaChatsCopy.EXPORT_REJECTED)
-                            ChatExportResult.Unconfirmed -> lists.say(KargaChatsCopy.EXPORT_UNCONFIRMED)
-                        }
-                    }
-                },
-                onDelete = {
-                    deleteFor = actionChat
-                    actionsFor = null
-                },
-                onClose = { actionsFor = null },
-            )
-        }
+    // the chat on screen: its row in the list, or its id alone until the list has it; none for a chat not stored yet
+    val onScreen = openId?.let { id -> lists.rows(list)?.firstOrNull { it.id == id } ?: ChatSummary(id, "", 0.0) }
+    fun closeActions() {
+        actionsFor = null
+        onOptions(false)
     }
-    renameFor?.let { selected ->
-        val dismiss = { if (!renamePending) renameFor = null }
-        BackHandler(onBack = dismiss)
-        KargaScrim(onDismiss = dismiss)
-        Box(Modifier.fillMaxSize().imePadding(), contentAlignment = Alignment.BottomCenter) {
-            KargaRenameChatSheet(
-                original = selected.title,
-                title = renameTitle,
-                pending = renamePending,
-                error = renameError,
-                onTitle = { updated ->
-                    if (updated.trim() != renameTitle.trim()) renameKey = null
-                    renameTitle = updated
-                    renameError = null
-                },
-                onSave = {
-                    if (!renamePending && canSaveChatTitle(renameTitle, selected.title)) {
-                        val submitted = renameTitle.trim()
-                        val key = renameKey ?: UUID.randomUUID().toString()
-                        renameKey = key
-                        renamePending = true
-                        renameError = null
-                        scope.launch {
-                            try {
-                                when (val result = chat.renameChat(selected.id, submitted, key)) {
-                                    is ChatRenameResult.Renamed -> {
-                                        lists.amend(list) { rows -> rows.map { if (it.id == selected.id) it.copy(title = result.title) else it } }
-                                        renameFor = null
-                                    }
-                                    ChatRenameResult.Unavailable -> {
-                                        renameKey = null
-                                        renameError = "This server couldn’t open that chat for renaming."
-                                    }
-                                    ChatRenameResult.Rejected -> {
-                                        renameKey = null
-                                        renameError = "Hermes couldn’t save this title. Try another title or reopen the chat list."
-                                    }
-                                    ChatRenameResult.Unconfirmed -> renameError = "Title change not confirmed. Check the chat list if the connection changed."
-                                }
-                            } finally {
-                                renamePending = false
-                            }
-                        }
-                    }
-                },
-                onCancel = dismiss,
-            )
-        }
-    }
-    val deleteChat = deleteFor
-    if (deleteChat != null) {
-        BackHandler(onBack = { deleteFor = null })
-        KargaScrim(onDismiss = { deleteFor = null })
-        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            KargaDeleteChatDialog(
-                title = deleteChat.title,
-                server = bots?.server?.takeIf { it.isNotBlank() } ?: "this server",
-                onConfirm = {
-                    deleteFor = null
+    KargaSheetHost(target = actionsFor ?: (onScreen ?: NOT_STORED).takeIf { options }, onDismiss = ::closeActions) { actionChat ->
+        val here = actionsFor == null
+        KargaChatActionsSheet(
+            stored = actionChat !== NOT_STORED,
+            onNewChat = if (here) ({ closeActions(); chat.newChat() }) else null,
+            onContext = if (here) ({ closeActions(); onContext() }) else null,
+            onSelect = if (here) null else ({ closeActions(); selection.start(actionChat.id) }),
+            subtitle = actionChat.title,
+            pinned = actionChat.pin?.pinned == true,
+            onRename = {
+                renameFor = actionChat
+                renameTitle = actionChat.title
+                renameError = null
+                renameKey = null
+                closeActions()
+            },
+            onPin = {
+                closeActions()
+                if (!pinInFlight) {
+                    pinInFlight = true
+                    val target = actionChat.pin?.pinned != true
+                    lists.say(KargaChatsCopy.PIN_PENDING, pending = true)
+                    // A retry after an unconfirmed result replays the same write against the same snapshot.
+                    val key = pinKeys.getOrPut(actionChat.id) { UUID.randomUUID().toString() }
                     scope.launch {
-                        when (val result = chat.deleteChat(deleteChat.id)) {
-                            // BL-24: the controller leaves a chat on screen that was deleted. BL-25: the row goes at once, the
-                            // list is read once more past any read begun before the delete, and the line says so.
-                            ChatDeleteResult.Deleted -> {
-                                lists.amend(list) { rows -> rows.filterNot { it.id == deleteChat.id } }
-                                lists.reread(list) { chat.chats() }
-                                lists.say(KargaChatsCopy.DELETE_DELETED)
+                        try {
+                            val result = chat.setPinned(actionChat, target, key)
+                            if (result !is ChatPinResult.Unconfirmed) pinKeys.remove(actionChat.id)
+                            lists.say(when (result) {
+                                is ChatPinResult.Confirmed -> if (target) KargaChatsCopy.PIN_PINNED else KargaChatsCopy.PIN_UNPINNED
+                                ChatPinResult.Unavailable -> KargaChatsCopy.PIN_UNSUPPORTED
+                                ChatPinResult.Rejected -> KargaChatsCopy.PIN_REJECTED
+                                ChatPinResult.Unconfirmed -> KargaChatsCopy.PIN_UNCONFIRMED
+                            })
+                            // Only a confirmed write moves the row; the open chat and draft are untouched.
+                            if (result is ChatPinResult.Confirmed) {
+                                lists.amend(list) { rows -> rows.map { if (it.id == actionChat.id) it.copy(pin = result.state) else it } }
                             }
-                            // BL-25: a delete that did not happen changes nothing, and says why
-                            ChatDeleteResult.Busy -> lists.say(KargaChatsCopy.DELETE_BUSY)
-                            ChatDeleteResult.Rejected -> lists.say(KargaChatsCopy.DELETE_REJECTED)
-                            ChatDeleteResult.Unconfirmed -> lists.say(KargaChatsCopy.DELETE_UNCONFIRMED)
+                        } finally {
+                            pinInFlight = false
+                            lists.endPending()
                         }
                     }
-                },
-                onCancel = { deleteFor = null },
-            )
+                }
+            },
+            onBranch = {
+                closeActions()
+                if (!branchInFlight) {
+                    branchInFlight = true
+                    lists.say(KargaChatsCopy.BRANCH_PENDING, pending = true)
+                    val key = branchKeys.getOrPut(actionChat.id) { UUID.randomUUID().toString() }
+                    scope.launch {
+                        try {
+                            val result = chat.branchChat(actionChat.id, key)
+                            if (result != ChatBranchResult.Unconfirmed) branchKeys.remove(actionChat.id)
+                            lists.say(when (result) {
+                                is ChatBranchResult.Created -> KargaChatsCopy.BRANCH_CREATED
+                                ChatBranchResult.Unsupported -> KargaChatsCopy.BRANCH_UNSUPPORTED
+                                ChatBranchResult.Rejected -> KargaChatsCopy.BRANCH_REJECTED
+                                ChatBranchResult.Unconfirmed -> KargaChatsCopy.BRANCH_UNCONFIRMED
+                            })
+                            // BL-25: through the same road as every read: one under way began before the write, so it is
+                            // dropped and the list is read once more. A read that failed keeps the list as it is.
+                            if (result is ChatBranchResult.Created) {
+                                lists.reread(list) { chat.chats() }.join()
+                                val branch = lists.rows(list)?.firstOrNull { it.id == result.storedId }
+                                if (branch != null && filterChats(listOf(branch), searchQuery).isEmpty()) searchQuery = ""
+                            }
+                        } finally {
+                            branchInFlight = false
+                            lists.endPending()
+                        }
+                    }
+                }
+            },
+            onExport = {
+                closeActions()
+                // K34: Hermes renders; the phone only writes after the user picks a destination.
+                scope.launch {
+                    lists.say(KargaChatsCopy.EXPORT_PENDING, pending = true)
+                    val result = chat.exportChat(actionChat)
+                    when (result) {
+                        is ChatExportResult.Rendered -> {
+                            pendingExport = result
+                            saveExport.launch(result.filename)
+                            // BL-25: the line ends without a result; the save's own line follows the Save dialog
+                            lists.endPending()
+                        }
+                        ChatExportResult.Unavailable -> lists.say(KargaChatsCopy.EXPORT_UNSUPPORTED)
+                        ChatExportResult.Rejected -> lists.say(KargaChatsCopy.EXPORT_REJECTED)
+                        ChatExportResult.Unconfirmed -> lists.say(KargaChatsCopy.EXPORT_UNCONFIRMED)
+                    }
+                }
+            },
+            onDelete = {
+                deleteFor = actionChat
+                closeActions()
+            },
+            onClose = ::closeActions,
+        )
+    }
+    val dismissRename = { if (!renamePending) renameFor = null }
+    KargaSheetHost(target = renameFor, onDismiss = dismissRename) { selected ->
+        KargaRenameChatSheet(
+            original = selected.title,
+            title = renameTitle,
+            pending = renamePending,
+            error = renameError,
+            onTitle = { updated ->
+                if (updated.trim() != renameTitle.trim()) renameKey = null
+                renameTitle = updated
+                renameError = null
+            },
+            onSave = {
+                if (!renamePending && canSaveChatTitle(renameTitle, selected.title)) {
+                    val submitted = renameTitle.trim()
+                    val key = renameKey ?: UUID.randomUUID().toString()
+                    renameKey = key
+                    renamePending = true
+                    renameError = null
+                    scope.launch {
+                        try {
+                            when (val result = chat.renameChat(selected.id, submitted, key)) {
+                                is ChatRenameResult.Renamed -> {
+                                    lists.amend(list) { rows -> rows.map { if (it.id == selected.id) it.copy(title = result.title) else it } }
+                                    renameFor = null
+                                }
+                                ChatRenameResult.Unavailable -> {
+                                    renameKey = null
+                                    renameError = "This server couldn’t open that chat for renaming."
+                                }
+                                ChatRenameResult.Rejected -> {
+                                    renameKey = null
+                                    renameError = "Hermes couldn’t save this title. Try another title or reopen the chat list."
+                                }
+                                ChatRenameResult.Unconfirmed -> renameError = "Title change not confirmed. Check the chat list if the connection changed."
+                            }
+                        } finally {
+                            renamePending = false
+                        }
+                    }
+                }
+            },
+            onCancel = dismissRename,
+        )
+    }
+    KargaDialogHost(target = deleteFor, onDismiss = { deleteFor = null }) { deleteChat ->
+        KargaDeleteChatDialog(
+            title = deleteChat.title,
+            server = bots?.server?.takeIf { it.isNotBlank() } ?: "this server",
+            onConfirm = {
+                deleteFor = null
+                scope.launch {
+                    when (val result = chat.deleteChat(deleteChat.id)) {
+                        // BL-24: the controller leaves a chat on screen that was deleted. BL-25: the row goes at once, the
+                        // list is read once more past any read begun before the delete, and the line says so.
+                        ChatDeleteResult.Deleted -> {
+                            lists.amend(list) { rows -> rows.filterNot { it.id == deleteChat.id } }
+                            lists.reread(list) { chat.chats() }
+                            lists.say(KargaChatsCopy.DELETE_DELETED)
+                        }
+                        // BL-25: a delete that did not happen changes nothing, and says why
+                        ChatDeleteResult.Busy -> lists.say(KargaChatsCopy.DELETE_BUSY)
+                        ChatDeleteResult.Rejected -> lists.say(KargaChatsCopy.DELETE_REJECTED)
+                        ChatDeleteResult.Unconfirmed -> lists.say(KargaChatsCopy.DELETE_UNCONFIRMED)
+                    }
+                }
+            },
+            onCancel = { deleteFor = null },
+        )
+    }
+    KargaDialogHost(target = bulkDelete, onDismiss = { bulkDelete = null }) { ids ->
+        KargaDialog(
+            title = KargaSelectCopy.deleteTitle(ids.size),
+            body = KargaSelectCopy.deleteBody(ids.size, bots?.server?.takeIf { it.isNotBlank() } ?: "this server"),
+            confirmLabel = KargaChatsCopy.DELETE,
+            confirmDanger = true,
+            onConfirm = {
+                bulkDelete = null
+                selection.end()
+                bulk.delete(list, ids)
+            },
+            cancelLabel = KargaChatsCopy.CANCEL,
+            onCancel = { bulkDelete = null },
+        )
+    }
+}
+
+/** The chat on screen before the server has it: its first message is on the way, and there is nothing to act on by id. */
+private val NOT_STORED = ChatSummary("", "", 0.0)
+
+/** What the chosen chats are asked for (pin, delete), one write after another, with one line for all of them. */
+internal class KargaBulkActions(
+    private val chat: TypedChatController,
+    private val lists: KargaChatList,
+    private val scope: kotlinx.coroutines.CoroutineScope,
+) {
+    private var running = false
+
+    fun pin(list: KargaChatList.Key, chats: List<ChatSummary>, pin: Boolean) = run {
+        lists.say(KargaSelectCopy.pinning(pin), pending = true)
+        val result = pinChats(
+            chats, pin,
+            write = { chat.setPinned(it, pin, UUID.randomUUID().toString()) },
+            onPinned = { id, state -> lists.amend(list) { rows -> rows.map { if (it.id == id) it.copy(pin = state) else it } } },
+        )
+        KargaSelectCopy.pinned(pin, result)
+    }
+
+    fun delete(list: KargaChatList.Key, ids: List<String>) = run {
+        val result = deleteChats(
+            ids,
+            delete = chat::deleteChat,
+            onProgress = { done, of -> lists.say(KargaSelectCopy.deleting(done, of), pending = true) },
+            onDeleted = { id -> lists.amend(list) { rows -> rows.filterNot { it.id == id } } },
+        )
+        // one read after the last write, past any that began before it
+        lists.reread(list) { chat.chats() }
+        KargaSelectCopy.deleted(result)
+    }
+
+    private fun run(work: suspend () -> String) {
+        if (running) return
+        running = true
+        scope.launch {
+            try {
+                lists.say(work())
+            } finally {
+                running = false
+                lists.endPending()
+            }
         }
     }
 }

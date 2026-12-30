@@ -41,7 +41,7 @@ class ChatStatesTest {
         compose.setContent {
             KargaChatScreenPreview(
                 state = state, model = "Sonnet 4.5", subtitle = "studio · karga",
-                dictationOn = dictationOn, onDraftChange = {}, onSend = {}, onNewChat = {}, onMenu = {},
+                dictationOn = dictationOn, onDraftChange = {}, onSend = {}, onChatOptions = {}, onMenu = {},
                 onModel = {}, onDictate = {}, onStop = {},
                 openFailed = openFailed, onRetryOpen = onRetryOpen,
             )

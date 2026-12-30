@@ -341,7 +341,8 @@ class ModelSwitchFlowTest {
         // New chat over it: the new chat's level is on its way, and the restored chat's is not left on the bar meanwhile
         val gate = CompletableDeferred<Unit>()
         port.effortGate = gate
-        compose.onNodeWithContentDescription("New chat").performClick()
+        compose.onNodeWithContentDescription("Chat options").performClick()
+        compose.onNodeWithText("New chat").performClick()
         compose.waitForIdle()
         assertTrue("the restored chat's level is not left on the bar", compose.onAllNodesWithText(topBarModelLabel(null, "glm-5.3", "high")).fetchSemanticsNodes().isEmpty())
         gate.complete(Unit)

@@ -59,7 +59,7 @@ class ChatFramesTest {
                 dictationOn = false,
                 onDraftChange = { draft = it },
                 onSend = {},
-                onNewChat = {},
+                onChatOptions = {},
                 onMenu = {},
                 onModel = {},
                 onDictate = {},
@@ -83,7 +83,7 @@ class ChatFramesTest {
             KargaChatScreenPreview(
                 state = TypedChatState(draft = draft),
                 model = "Sonnet 4.5", subtitle = "studio · karga", dictationOn = false,
-                onDraftChange = { draft = it }, onSend = { sent++ }, onNewChat = {}, onMenu = {}, onModel = {},
+                onDraftChange = { draft = it }, onSend = { sent++ }, onChatOptions = {}, onMenu = {}, onModel = {},
                 onDictate = {},
             )
         }
@@ -107,7 +107,7 @@ class ChatFramesTest {
                     ),
                 ),
                 model = "Sonnet 4.5", subtitle = "studio · karga", dictationOn = true,
-                onDraftChange = {}, onSend = {}, onNewChat = {}, onMenu = {}, onModel = {},
+                onDraftChange = {}, onSend = {}, onChatOptions = {}, onMenu = {}, onModel = {},
                 onDictate = { dictated++ },
             )
         }
@@ -130,7 +130,7 @@ class ChatFramesTest {
                     turns = listOf(TypedChatTurn("Why did the nightly backup fail?", partial, TypedChatTurn.Status.Interrupted)),
                 ),
                 model = "Sonnet 4.5", subtitle = "studio · karga", dictationOn = true,
-                onDraftChange = {}, onSend = {}, onNewChat = {}, onMenu = {}, onModel = {},
+                onDraftChange = {}, onSend = {}, onChatOptions = {}, onMenu = {}, onModel = {},
                 onDictate = {},
                 onMessageAction = { action, _ -> if (action == KargaMessageAction.Retry) retried++ },
             )

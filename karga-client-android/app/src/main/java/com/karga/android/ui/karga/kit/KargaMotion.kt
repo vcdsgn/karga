@@ -28,6 +28,9 @@ object KargaMotion {
     const val SHORT_MS = 220
     const val MICRO_MS = 120
 
+    /** A surface leaving (sheets, dialogs): quicker than it came, so it is never waited for. */
+    const val LEAVE_MS = 180
+
     /** A press: quick, with a little give. */
     fun <T> press() = spring<T>(dampingRatio = 0.6f, stiffness = 800f)
 

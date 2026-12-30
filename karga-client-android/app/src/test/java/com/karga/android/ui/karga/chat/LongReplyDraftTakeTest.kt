@@ -62,7 +62,7 @@ class LongReplyDraftTakeTest {
             KargaChatScreenPreview(
                 state = state, model = "Sonnet 4.5", subtitle = "studio · karga",
                 dictationOn = true, onDraftChange = { state = state.copy(draft = it) }, onSend = { sends++ },
-                onNewChat = {}, onMenu = {}, onModel = {}, onDictate = {},
+                onChatOptions = {}, onMenu = {}, onModel = {}, onDictate = {},
                 voice = voice, takeNotice = notice, dictationSheet = sheet, serverName = "studio",
                 greeting = "What should Hermes do?",
             )
@@ -215,7 +215,7 @@ class LongReplyDraftTakeTest {
             KargaChatScreenPreview(
                 state = state, model = "Sonnet 4.5", subtitle = "studio · karga",
                 dictationOn = true, onDraftChange = { state = state.copy(draft = it) }, onSend = {},
-                onNewChat = {}, onMenu = {}, onModel = {}, onDictate = { dictate++ },
+                onChatOptions = {}, onMenu = {}, onModel = {}, onDictate = { dictate++ },
                 voice = voice, serverName = "studio", greeting = "What should Hermes do?",
             )
         }

@@ -61,7 +61,7 @@ class KargaReplayActivity : ComponentActivity() {
                 dictationOn = false,
                 onDraftChange = {},
                 onSend = {},
-                onNewChat = {},
+                onChatOptions = {},
                 onMenu = {},
                 onModel = null,
                 onDictate = {},

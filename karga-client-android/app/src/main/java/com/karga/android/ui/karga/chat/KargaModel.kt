@@ -210,7 +210,7 @@ fun KargaModelSheet(
     /** The sheet's line under the segments when the last pick did not land (K74). Null when there is nothing to say. */
     effortNotice: String? = null,
 ) {
-    KargaSheetFrame(modifier) {
+    KargaSheetFrame(modifier, scrolls = false) {
         KargaSheetHeader(title = title, subtitle = null, onClose = onClose)
         // Only the list scrolls; the effort and the reasoning switch stay on screen below it.
         Column(

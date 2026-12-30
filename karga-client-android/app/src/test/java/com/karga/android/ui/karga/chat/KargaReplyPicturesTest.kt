@@ -82,7 +82,7 @@ class KargaReplyPicturesTest {
             KargaChatScreenPreview(
                 state = TypedChatState(turns = listOf(TypedChatTurn("Make a landscape print of the valley.", reply, status))),
                 model = "Sonnet 4.5", subtitle = "studio · karga", dictationOn = false,
-                onDraftChange = {}, onSend = {}, onNewChat = {}, onMenu = {}, onModel = {}, onDictate = {},
+                onDraftChange = {}, onSend = {}, onChatOptions = {}, onMenu = {}, onModel = {}, onDictate = {},
                 media = media, mediaSession = { "s" }, mediaScope = scope, pictureDecoder = decoder,
                 onOpenPicture = { _, pictures, index -> opened = pictures to index },
             )
@@ -266,7 +266,7 @@ class KargaReplyPicturesTest {
             KargaChatScreenPreview(
                 state = TypedChatState(turns = listOf(TypedChatTurn("Make a landscape print of the valley.", "The valley at sundown.\n\nMEDIA:$wide", TypedChatTurn.Status.Complete))),
                 model = "Sonnet 4.5", subtitle = "studio · karga", dictationOn = false,
-                onDraftChange = {}, onSend = {}, onNewChat = {}, onMenu = {}, onModel = {}, onDictate = {},
+                onDraftChange = {}, onSend = {}, onChatOptions = {}, onMenu = {}, onModel = {}, onDictate = {},
                 media = media, mediaSession = { "s" }, mediaScope = scope, pictureDecoder = recording,
             )
         }

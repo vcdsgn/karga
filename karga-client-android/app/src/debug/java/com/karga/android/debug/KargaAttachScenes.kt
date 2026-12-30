@@ -41,7 +41,7 @@ internal const val RACK_REPLY = "The top switch's uplink cable is unplugged at p
 internal fun AttachFlowScene(frame: AttachFrame) {
     Box(Modifier.fillMaxSize().background(KargaTokenColors.canvas)) {
         Column(Modifier.fillMaxSize()) {
-            KargaChatTopBar(model = "Sonnet 4.5", subtitle = "studio · karga", onMenu = {}, onModel = {}, onNewChat = {})
+            KargaChatTopBar(model = "Sonnet 4.5", subtitle = "studio · karga", onMenu = {}, onModel = {}, onOptions = {})
             if (frame == AttachFrame.Sent) {
                 Column(
                     Modifier.weight(1f).fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),

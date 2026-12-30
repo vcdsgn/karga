@@ -22,7 +22,7 @@ import com.karga.android.pairing.Refusal
 import com.karga.android.theme.KargaTokenColors
 import com.karga.android.theme.KargaTokenType
 import com.karga.android.ui.karga.kit.KargaNoticeSheet
-import com.karga.android.ui.karga.kit.KargaScrim
+import com.karga.android.ui.karga.kit.KargaSheetHost
 import com.karga.android.ui.karga.kit.KargaSpinner
 import com.karga.android.ui.karga.kit.rememberKargaMetrics
 
@@ -69,8 +69,7 @@ fun KargaRefusalScreen(reason: Refusal, onTryAgain: () -> Unit, modifier: Modifi
     val notice = kargaRefusalNotice(reason) ?: return
     Box(modifier.fillMaxSize()) {
         KargaRefusalBackdrop()
-        KargaScrim()
-        Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.Bottom) {
+        KargaSheetHost(visible = true, onDismiss = null) {
             KargaNoticeSheet(
                 icon = R.drawable.karga_icon_clock_danger,
                 iconCircle = KargaTokenColors.bgDangerSoft,

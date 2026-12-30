@@ -81,7 +81,7 @@ private fun chat(
 ): @Composable () -> Unit = {
     KargaChatScreenPreview(
         state = state, model = "Sonnet 4.5", subtitle = "studio · karga", greeting = greeting,
-        dictationOn = dictationOn, onDraftChange = {}, onSend = {}, onNewChat = {}, onMenu = {}, onModel = {},
+        dictationOn = dictationOn, onDraftChange = {}, onSend = {}, onChatOptions = {}, onMenu = {}, onModel = {},
         onDictate = {},
         voice = voice, dictationReview = review, dictationSheet = sheet, speech = speech,
         toolDetail = toolDetail, messageSheetFor = state.turns.lastOrNull().takeIf { messageSheet }, toast = toast,
