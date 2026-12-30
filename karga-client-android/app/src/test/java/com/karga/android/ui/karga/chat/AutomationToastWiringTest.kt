@@ -32,7 +32,7 @@ class AutomationToastWiringTest {
     @Test
     fun `a saved automation raises the list's toast, not a status on the screen it is leaving`() {
         val route = source("karga-client-android/app/src/main/java/com/karga/android/ui/karga/chat/KargaAutomationsHost.kt")
-        assertTrue("the list is given the automations surface's own toast", route.contains("toast = automationToast,"))
+        assertTrue("the list is given the automations surface's own toast", route.contains("toast = automationToast.takeIf { openJob == null },"))
         assertTrue("Save raises the saved word in the list's slot", route.contains("automationToast = KargaAutomationCopy.SAVED"))
         assertFalse(
             "a status raised together with `createStep = null` is never seen: the branch that draws it is the one closing",
@@ -49,7 +49,7 @@ class AutomationToastWiringTest {
     @Test
     fun `the words exist once`() {
         val automations = source("karga-client-android/app/src/main/java/com/karga/android/ui/karga/chat/KargaAutomations.kt")
-        assertEquals("Automation saved", KargaAutomationCopy.SAVED)
+        assertEquals(1, Regex("const val SAVED\\b").findAll(automations).count())
         assertTrue(automations.contains("const val PAUSE_FAILED") && automations.contains("const val RESUME_FAILED"))
     }
 }

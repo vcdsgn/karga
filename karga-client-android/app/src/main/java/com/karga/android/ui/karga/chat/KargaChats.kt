@@ -206,7 +206,7 @@ private fun androidx.compose.foundation.layout.ColumnScope.DrawerContent(
     selecting: KargaSelecting?,
 ) {
     if (selected != null && selecting != null) {
-        KargaSelectionHeader(selected.size, onDone = selecting.onDone)
+        KargaSelectionHeader(KargaSelectCopy.count(selected.size), onDone = selecting.onDone)
     } else {
         SearchPill(onClick = onSearch)
         Spacer(Modifier.height(8.dp))
@@ -254,7 +254,7 @@ private fun androidx.compose.foundation.layout.ColumnScope.DrawerContent(
             }
         }
         if (selected != null && selecting != null) {
-            KargaSelectionActions(selected.isNotEmpty(), selecting.unpin, onPin = selecting.onPin, onDelete = selecting.onDelete)
+            KargaSelectionActions(selected.isNotEmpty(), chatActions(selecting.unpin, selecting.onPin, selecting.onDelete))
             return@run
         }
         // K58: the demo's way out, above a footer that reads "Demo" in place of a server (V, 2026-11-26)
@@ -277,7 +277,7 @@ class KargaSelecting(
 
 /** The check mark that slides in before a row's title while chats are being chosen. */
 @Composable
-private fun RowScope.KargaRowCheck(checked: Boolean?) {
+internal fun RowScope.KargaRowCheck(checked: Boolean?) {
     androidx.compose.animation.AnimatedVisibility(
         visible = checked != null,
         enter = androidx.compose.animation.fadeIn(KargaMotion.fade()) + androidx.compose.animation.expandHorizontally(KargaMotion.fade()),
@@ -319,7 +319,7 @@ fun KargaChatSearch(
     }
     Column(modifier.fillMaxSize().background(KargaTokenColors.canvas).imePadding()) {
         if (chosen != null && selecting != null) {
-            KargaSelectionHeader(chosen.size, onDone = selecting.onDone, modifier = Modifier.padding(horizontal = 4.dp, vertical = 6.dp))
+            KargaSelectionHeader(KargaSelectCopy.count(chosen.size), onDone = selecting.onDone, modifier = Modifier.padding(horizontal = 4.dp, vertical = 6.dp))
         } else Row(verticalAlignment = Alignment.CenterVertically) {
         if (onBack != null) {
             KargaIconButton(R.drawable.karga_icon_back, KargaChatsCopy.BACK, onBack, Modifier.padding(start = 4.dp))
@@ -407,7 +407,7 @@ fun KargaChatSearch(
             }
         }
         if (chosen != null && selecting != null) {
-            KargaSelectionActions(chosen.isNotEmpty(), selecting.unpin, selecting.onPin, selecting.onDelete, Modifier.padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 16.dp))
+            KargaSelectionActions(chosen.isNotEmpty(), chatActions(selecting.unpin, selecting.onPin, selecting.onDelete), Modifier.padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 16.dp))
         }
     }
 }

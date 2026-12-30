@@ -538,6 +538,41 @@ def t_interrupt_steer(g, tmp):
     c.close()
 
 
+def http_send(port, method, path, token, body=None):
+    """(status, JSON) of one request with a body to the dashboard's side of the fake."""
+    req = urllib.request.Request(f"http://127.0.0.1:{port}{path}", method=method, data=json.dumps(body or {}).encode(),
+                                 headers={"X-Hermes-Session-Token": token, "Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=TIMEOUT) as resp:
+            return resp.status, json.loads(resp.read())
+    except urllib.error.HTTPError as err:
+        return err.code, json.loads(err.read())
+
+
+@drained
+def t_jobs_and_restart(g, tmp):
+    c, auth = client(g), {"X-Hermes-Session-Token": g.token}
+    job = g.seed_job("ops", "Nightly report", "0 8 * * *", deliver="telegram")
+    eq(c.call("cron.manage", {"action": "list"})["count"], 0, "another bot's job is not this one's")
+    eq(c.call("cron.manage", {"action": "list", "profile": "ops"})["jobs"][0]["job_id"], job, "listed by its bot")
+    check(c.call("cron.manage", {"action": "pause", "name": job, "profile": "ops"})["job"]["paused_at"], "paused")
+    eq(c.call("cron.manage", {"action": "list", "profile": "ops"})["count"], 0, "a paused job is listed when asked for")
+    eq(c.call("cron.manage", {"action": "pause", "name": "no such", "profile": "ops"})["success"], False, "a refusal is an answer")
+    eq(http_send(g.port, "PUT", f"/api/cron/jobs/{job}?profile=karga", g.token, {"updates": {"deliver": "bot-chat"}})[0], 404, "not its job")
+    eq(http_send(g.port, "PUT", f"/api/cron/jobs/{job}?profile=ops", g.token, {"updates": {"deliver": "bot-chat"}})[1]["deliver"], "bot-chat", "moved")
+    eq(json.loads(http_get(g.port, "/api/cron/jobs?profile=ops", auth)[1])[0]["id"], job, "the dashboard's list names it by id")
+    check(c.call("cron.manage", {"action": "remove", "name": job, "profile": "ops"})["success"], "removed")
+    g.restart_seconds, g.restart_exit = 0.2, 1
+    status = lambda: json.loads(http_get(g.port, "/api/actions/gateway-restart/status", auth)[1])  # noqa: E731
+    eq((status()["running"], status()["exit_code"]), (False, None), "nothing restarted yet")
+    eq(http_send(g.port, "POST", "/api/gateway/restart", "wrong")[0], 403, "a restart needs the token")
+    eq(http_send(g.port, "POST", "/api/gateway/restart", g.token)[1]["ok"], True, "a restart begins")
+    eq((g.restarts, status()["running"]), (1, True), "it runs")
+    time.sleep(0.3)
+    eq(status()["exit_code"], 1, "it ends as told")
+    c.close()
+
+
 @drained
 def t_list_title_history_active(g, tmp):
     c = client(g)

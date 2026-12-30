@@ -6,6 +6,8 @@ import com.karga.android.domain.SlashCommands
 import com.karga.android.net.MediaClaim
 import com.karga.android.net.SttSettings
 import com.karga.android.stt.SttController
+import com.karga.android.ui.chat.DeliveryChange
+import com.karga.android.ui.chat.HermesRestart
 import com.karga.android.ui.chat.ChatBranchResult
 import com.karga.android.ui.chat.ChatDeleteResult
 import com.karga.android.ui.chat.ChatListRead
@@ -203,6 +205,12 @@ internal class DemoChatPort(private val ask: () -> Unit) : TypedChatPort {
 
     override suspend fun setAutomationPaused(jobId: String, paused: Boolean): Boolean = refused(false)
 
+    override suspend fun deleteAutomation(jobId: String): Boolean? = refused(null)
+
+    override suspend fun setAutomationDelivery(jobId: String, deliver: String): DeliveryChange = refused(DeliveryChange.Refused)
+
+    override suspend fun restartHermes(): HermesRestart = refused(HermesRestart.Refused)
+
     override suspend fun parseSchedule(text: String): ScheduleVerdict = refused(ScheduleVerdict.Unavailable)
 
     override suspend fun createAutomation(name: String, schedule: String, prompt: String): Boolean? = refused(null)
@@ -271,6 +279,12 @@ internal class DemoChatController(
     override suspend fun runCommand(typed: String): SlashCommands.Outcome? = refused(null)
 
     override suspend fun setAutomationPaused(jobId: String, paused: Boolean): Boolean = refused(false)
+
+    override suspend fun deleteAutomation(jobId: String): Boolean? = refused(null)
+
+    override suspend fun setAutomationDelivery(jobId: String, deliver: String): DeliveryChange = refused(DeliveryChange.Refused)
+
+    override suspend fun restartHermes(): HermesRestart = refused(HermesRestart.Refused)
 
     override suspend fun parseSchedule(text: String): ScheduleVerdict = refused(ScheduleVerdict.Unavailable)
 

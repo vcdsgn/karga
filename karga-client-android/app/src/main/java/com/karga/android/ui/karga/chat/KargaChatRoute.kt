@@ -270,6 +270,7 @@ internal fun KargaChatRoute(
             open = automationsOpen,
             onOpen = { automationsOpen = it },
             connection = connection,
+            bot = botsUi?.active ?: serverProfile,
         )
         KargaChatSettingsHost(
             chat = karga.chat,

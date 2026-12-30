@@ -47,7 +47,7 @@ internal const val AUTOMATION_DRAFT = "Every Friday at 17:00, check disk space o
 internal const val AUTOMATION_CREATED_REPLY = "Saved “Disk check”. It runs Fridays at 17:00 and reports here only when a host is over 80%. First run: this Friday."
 internal val AUTOMATION_SECTIONS = listOf(
     KargaAutomationSection(
-        "Active",
+        KargaAutomationCopy.ACTIVE_BADGE,
         listOf(
             KargaAutomation("Morning briefing", "Every day at 07:00 · next in 9h", KargaAutomationState.Active, "morning-briefing"),
             KargaAutomation("Backup check", "Daily at 07:00 · for goal: 3 good nights", KargaAutomationState.Active, "backup-check"),
@@ -64,9 +64,9 @@ internal fun AutomationFlowScene(frame: AutomationFrame) {
         AutomationFrame.List -> KargaAutomationsList(sections = AUTOMATION_SECTIONS, onBack = {}, onOpen = {}, onToggle = {}, onNew = {})
         AutomationFrame.Detail -> KargaAutomationDetail(
             name = "Inbox digest",
-            facts = listOf("Runs" to "Weekdays at 18:00", "Next run" to "Today 18:00", "Last run" to "Yesterday · failed", "Delivers to" to "This app"),
+            facts = listOf(KargaAutomationCopy.RUNS to "Weekdays at 18:00", KargaAutomationCopy.NEXT_RUN to "Today at 18:00", KargaAutomationCopy.LAST_RUN to "Yesterday at 18:00"),
             prompt = "Summarize unread email from today in five bullets. Flag anything that needs a reply.",
-            failedRun = "Last run failed: the mail skill couldn't sign in.",
+            failedRun = KargaAutomationCopy.runFailed("the mail skill couldn't sign in."),
             paused = false,
             onBack = {},
             onPauseToggle = {},

@@ -9,6 +9,9 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.windowInsetsPadding
+import com.karga.android.ui.karga.kit.KargaDialog
+import com.karga.android.ui.karga.kit.KargaDialogHost
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -149,6 +152,10 @@ internal fun KargaChatSettingsHost(
     // K40: the user's theme choice. "System" until they pick one; re-read here after the recreate a change triggers.
     var themeMode by remember { mutableStateOf(KargaThemeMode.load(prefs)) }
     var themeSheet by rememberSaveable { mutableStateOf(false) }
+    // K86: Hermes' gateway restarts only after a question, and Settings follows it to its end
+    val restart = remember { KargaRestart(scope) }
+    var restartAsked by rememberSaveable { mutableStateOf(false) }
+    val settingsShown by rememberUpdatedState(settings)
     KargaPage(visible = settings) {
         BackHandler(onBack = { onSettings(false) })
         KargaSettingsScreen(toast = settingsToast, onToastExpired = { settingsToast = null },
@@ -192,8 +199,26 @@ internal fun KargaChatSettingsHost(
                     onSettings(false)
                     serversSurface = KargaServersSurface.List
                 },
+                restarting = restart.running,
+                onRestart = { restartAsked = true },
             )
         }
+    }
+    KargaDialogHost(visible = restartAsked, onDismiss = { restartAsked = false }) {
+        KargaDialog(
+            title = KargaRestartCopy.TITLE,
+            body = KargaRestartCopy.body(serverHost),
+            confirmLabel = KargaRestartCopy.CONFIRM,
+            onConfirm = {
+                restartAsked = false
+                restart.begin(chat::restartHermes, chat::hermesRestartStatus) { end ->
+                    // said where the person is: over Settings, or over the chat once Settings is closed
+                    if (settingsShown) settingsToast = end.words(serverHost) else onToast(end.words(serverHost))
+                }
+            },
+            cancelLabel = KargaRestartCopy.CANCEL,
+            onCancel = { restartAsked = false },
+        )
     }
     // K42: Approvals. The sheet requests; this confirms, naming the server and the change; the write follows.
     KargaDefaultModelSheet(
@@ -392,6 +417,8 @@ private fun KargaSettingsRows(
     onServers: () -> Unit,
     botsCount: Int? = null,
     onBots: () -> Unit,
+    restarting: Boolean,
+    onRestart: () -> Unit,
 ) {
     // the server's notification answer arrives on connect; give it a moment before saying "Not reported"
     var notificationsWaited by remember { mutableStateOf(false) }
@@ -465,23 +492,32 @@ private fun KargaSettingsRows(
             )
         }
     }
-    KargaSettingsGroup(label = KargaSettingsCopy.APP) {
+    KargaSettingsGroup(label = KargaSettingsCopy.SERVER) {
         KargaSettingsRow(
-            icon = R.drawable.karga_chat_wand,
-            label = KargaSettingsCopy.THEME,
-            end = KargaSettingEnd.Value(themeLabel),
-            onClick = onTheme,
-        )
-        KargaSettingsRow(
-            icon = R.drawable.karga_chat_globe,
+            icon = R.drawable.karga_icon_server,
             label = KargaServerCopy.SERVERS,
             end = KargaSettingEnd.Value(serversCount.toString()),
             onClick = onServers,
         )
-        // F24.02: Version is a row of the App group, like About in the design. In a second, label-less
-        // group it was its own card with no gap, and its top corners pinched into Servers' bottom ones.
         KargaSettingsRow(
-            icon = R.drawable.karga_chat_message,
+            icon = R.drawable.karga_icon_restart,
+            label = KargaRestartCopy.ROW,
+            detail = if (restarting) KargaRestartCopy.RUNNING else KargaRestartCopy.DETAIL,
+            end = KargaSettingEnd.None,
+            onClick = onRestart.takeUnless { restarting },
+            busy = restarting,
+        )
+    }
+    KargaSettingsGroup(label = KargaSettingsCopy.APP) {
+        KargaSettingsRow(
+            icon = R.drawable.karga_icon_theme,
+            label = KargaSettingsCopy.THEME,
+            end = KargaSettingEnd.Value(themeLabel),
+            onClick = onTheme,
+        )
+        // F24.02: Version is a row of the App group, like About in the design
+        KargaSettingsRow(
+            icon = R.drawable.karga_icon_info,
             label = KargaRouteCopy.VERSION_LABEL,
             end = KargaSettingEnd.Value("${BuildConfig.VERSION_NAME} (${BuildConfig.GIT_SHA})"),
         )   // reports only: no onClick, so no button role and nothing to tap

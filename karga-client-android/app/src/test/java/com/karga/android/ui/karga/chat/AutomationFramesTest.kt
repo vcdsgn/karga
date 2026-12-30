@@ -43,10 +43,10 @@ class AutomationFramesTest {
     }
 
     @Test
-    fun `F22 01 the list groups automations into Active and Paused, with their schedules`() {
+    fun `F22 01 the list groups automations into On and Paused, with their schedules`() {
         compose.setContent { AutomationFlowScene(AutomationFrame.List) }
         compose.onNodeWithText("Automations").assertIsDisplayed()
-        compose.onNodeWithText("Active").assertIsDisplayed()
+        compose.onNodeWithText("On").assertIsDisplayed()
         compose.onNodeWithText("Paused").assertIsDisplayed()
         AUTOMATION_SECTIONS.flatMap { it.items }.forEach { compose.onNodeWithText(it.name).assertIsDisplayed() }
         compose.onNodeWithText("Weekdays at 18:00 · last run failed").assertIsDisplayed()
@@ -89,15 +89,16 @@ class AutomationFramesTest {
     @Test
     fun `F22 02 the detail shows the schedule facts, the prompt, the failed run and the pause action`() {
         compose.setContent { AutomationFlowScene(AutomationFrame.Detail) }
-        compose.onNodeWithText("Schedule").assertIsDisplayed()
-        compose.onNodeWithText("Active").assertIsDisplayed()
+        compose.onNodeWithText("On").assertIsDisplayed()
         compose.onNodeWithText("Weekdays at 18:00").assertIsDisplayed()
-        compose.onNodeWithText("Today 18:00").assertIsDisplayed()
-        compose.onNodeWithText("Yesterday · failed").assertIsDisplayed()
+        compose.onNodeWithText("Today at 18:00").assertIsDisplayed()
+        compose.onNodeWithText("Yesterday at 18:00").assertIsDisplayed()
+        compose.onNodeWithText("Reports to").assertIsDisplayed()
         compose.onNodeWithText("This app").assertIsDisplayed()
-        compose.onNodeWithText("Prompt").assertIsDisplayed()
-        compose.onNodeWithText("Last run failed: the mail skill couldn't sign in.").assertIsDisplayed()
+        compose.onNodeWithText("What it does").assertIsDisplayed()
+        compose.onNodeWithText("The last run failed: the mail skill couldn't sign in.").assertIsDisplayed()
         compose.onNodeWithText("Pause").assertIsDisplayed()
+        compose.onNodeWithText("Delete").assertIsDisplayed()
         save("F22.02-detail")
     }
 

@@ -120,7 +120,7 @@ class ClientRuntime(
     )
 
     /** The sidecar's signed REST passthrough: Hermes' memory status for the Memory tab, read only (K84). */
-    private val hermesMemoryHttp = com.karga.android.net.HermesMemoryHttp(config = { activeConfig ?: ConnectionConfig() }, key = key)
+    private val hermesHttp = com.karga.android.net.HermesHttp(config = { activeConfig ?: ConnectionConfig() }, key = key)
 
     /**
      * BL-11: the messages Hermes is not known to have, in one file of this phone. What an older version kept in the
@@ -441,7 +441,7 @@ class ClientRuntime(
             port = com.karga.android.ui.karga.chat.GatewayChatPort(
                 clients = _clients,
                 sessions = com.karga.android.net.DataStoreSessionStore.fromContext(appContext),
-                readMemory = { hermesMemoryHttp.readMemory() },
+                hermes = hermesHttp,
                 pins = com.karga.android.net.ChatPinsHttp(config = { activeConfig ?: ConnectionConfig() }, key = key),
                 scope = chat,
                 // BL-06: no large answer is parsed on the chat's thread

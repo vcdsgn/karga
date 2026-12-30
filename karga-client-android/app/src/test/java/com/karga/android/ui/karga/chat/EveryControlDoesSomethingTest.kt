@@ -207,6 +207,10 @@ class EveryControlDoesSomethingTest {
         override val goalLines: Flow<String> get() = goalLine
         override suspend fun automations(): List<com.karga.android.ui.chat.AutomationJob>? { calls += "automations"; return automations }
         override suspend fun setAutomationPaused(jobId: String, paused: Boolean): Boolean { calls += "pause $jobId $paused"; return true }
+        override suspend fun deleteAutomation(jobId: String): Boolean? { calls += "delete $jobId"; return true }
+        override suspend fun deliveryTargets(): List<com.karga.android.ui.chat.DeliveryTarget>? { calls += "deliveryTargets"; return listOf(com.karga.android.ui.chat.DeliveryTarget("telegram", "Telegram", ready = true)) }
+        override suspend fun setAutomationDelivery(jobId: String, deliver: String): com.karga.android.ui.chat.DeliveryChange { calls += "deliver $jobId $deliver"; return com.karga.android.ui.chat.DeliveryChange.Saved(deliver) }
+        override suspend fun restartHermes(): com.karga.android.ui.chat.HermesRestart { calls += "restartHermes"; return com.karga.android.ui.chat.HermesRestart.Started }
         override suspend fun parseSchedule(text: String): ScheduleVerdict { calls += "parseSchedule $text"; return ScheduleVerdict.Parsed("cron", "every day at 06:00", text) }
         override suspend fun createAutomation(name: String, schedule: String, prompt: String): Boolean? { calls += "createAutomation $name"; return true }
         override suspend fun skills(): List<com.karga.android.ui.chat.SkillGroup>? { calls += "skills"; return skills }
@@ -569,12 +573,12 @@ class EveryControlDoesSomethingTest {
             return controls
         }
 
-        /** Whether a node covers all drawn before it: a scrim, or at the top left a page's Back, or the X that takes its place while chats are chosen in the search. */
+        /** Whether a node covers all drawn before it: a scrim, or at the top left a page's Back, or the X that takes its place while rows are chosen on a full page. */
         private fun isCover(node: SemanticsNode, name: String): Boolean {
             val b = node.boundsInRoot
             val root = rootOf(node).boundsInRoot
             return (name == "scrim" && b.width >= root.width * 0.9f && b.height >= root.height * 0.9f) ||
-                ((name.startsWith("Back") || (name == KargaSelectCopy.DONE && scene.name == "choosing chats in the search")) && b.left <= root.width * 0.2f && b.top <= root.height * 0.12f)
+                ((name.startsWith("Back") || (name == KargaSelectCopy.DONE && scene.name in listOf("choosing chats in the search", "choosing automations"))) && b.left <= root.width * 0.2f && b.top <= root.height * 0.12f)
         }
 
         /** The node of a control on this composition, when it is where the walk found it. */
@@ -897,8 +901,13 @@ class EveryControlDoesSomethingTest {
         Scene(SETTINGS, "Settings › Dictation off", steps = { settings(it); it.tap(KargaDictationSetupCopy.OFF_LABEL) }),
         Scene(SETTINGS, "Settings › Theme", steps = { settings(it); it.tap(KargaSettingsCopy.THEME) }),
         Scene(SETTINGS, "Settings › Servers", steps = { settings(it); it.tap(KargaServerCopy.SERVERS) }),
+        Scene(SETTINGS, "Settings › Restart Hermes", steps = { settings(it); it.tap(KargaRestartCopy.ROW) }),
         Scene(SETTINGS, "Settings › Bots", bots = several, steps = { settings(it); it.tap(KargaBotsCopy.BOTS) }),
         Scene(AUTOMATIONS, "Automations", prepare = { it.automations = JOBS }, steps = { menu(it); it.tap(KargaChatsCopy.AUTOMATIONS) }),
+        Scene(AUTOMATIONS, "an automation", prepare = { it.automations = JOBS }, steps = { menu(it); it.tap(KargaChatsCopy.AUTOMATIONS); it.tap("Nightly backup check") }),
+        Scene(AUTOMATIONS, "where it reports", prepare = { it.automations = JOBS }, steps = { menu(it); it.tap(KargaChatsCopy.AUTOMATIONS); it.tap("Nightly backup check"); it.tap(KargaAutomationCopy.DELIVERS_TO) }),
+        Scene(AUTOMATIONS, "the automation's delete dialog", prepare = { it.automations = JOBS }, steps = { menu(it); it.tap(KargaChatsCopy.AUTOMATIONS); it.tap("Nightly backup check"); it.tap(KargaAutomationCopy.DELETE) }),
+        Scene(AUTOMATIONS, "choosing automations", prepare = { it.automations = JOBS }, steps = { menu(it); it.tap(KargaChatsCopy.AUTOMATIONS); it.tap(KargaSelectCopy.SELECT); it.tap("Nightly backup check") }),
         Scene(AUTOMATIONS, "a new automation", steps = { newAutomation(it) }),
         Scene(AUTOMATIONS, "the schedule step", steps = { scheduleStep(it) }),
         Scene(AUTOMATIONS, "an interval schedule", steps = { scheduleStep(it); it.tap(ScheduleKind.REPEAT.label) }),

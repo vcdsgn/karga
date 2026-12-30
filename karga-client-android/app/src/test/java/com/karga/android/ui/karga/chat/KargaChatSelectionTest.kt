@@ -15,7 +15,7 @@ import org.junit.Test
 class KargaChatSelectionTest {
     @Test
     fun `choosing starts empty or with a chat, toggles, and ends`() {
-        val selection = KargaChatSelection()
+        val selection = KargaSelection()
         assertFalse(selection.on)
         selection.toggle("a")
         assertNull("a toggle with nothing being chosen starts nothing", selection.ids)
@@ -29,7 +29,7 @@ class KargaChatSelectionTest {
 
     @Test
     fun `a group is taken whole, then let go whole, and leaves the others alone`() {
-        val selection = KargaChatSelection().apply { start("z") }
+        val selection = KargaSelection().apply { start("z") }
         selection.toggle("a")
         selection.toggleAll(listOf("a", "b"))
         assertEquals(setOf("z", "a", "b"), selection.ids)
@@ -39,9 +39,9 @@ class KargaChatSelectionTest {
 
     @Test
     fun `a chat that left the list is not chosen any more`() {
-        val selection = KargaChatSelection().apply { start("a") }
+        val selection = KargaSelection().apply { start("a") }
         selection.toggle("b")
-        assertEquals(setOf("b"), selection.among(listOf(ChatSummary("b", "B", 1.0), ChatSummary("c", "C", 1.0))))
+        assertEquals(setOf("b"), selection.among(listOf("b", "c")))
         selection.end()
         assertNull(selection.among(emptyList()))
     }

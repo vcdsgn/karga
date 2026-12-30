@@ -40,6 +40,10 @@ import com.karga.android.net.SentPicture
 import com.karga.android.net.refusal
 import com.karga.android.net.refusalIs
 import com.karga.android.net.refusalText
+import com.karga.android.ui.chat.HermesRestartStatus
+import com.karga.android.ui.chat.HermesRestart
+import com.karga.android.ui.chat.DeliveryTarget
+import com.karga.android.ui.chat.DeliveryChange
 import com.karga.android.ui.chat.HeldMessage
 import com.karga.android.ui.chat.WaitingMessage
 import com.karga.android.ui.chat.message
@@ -150,8 +154,8 @@ import kotlinx.coroutines.delay
 internal class GatewayChatPort(
     private val clients: StateFlow<GatewayClient?>,
     private val sessions: SessionStore,
-    /** The read-only memory status through the bridge (Hermes GET /api/memory). Null when the app has no bridge. */
-    private val readMemory: (suspend () -> String)? = null,
+    /** What Hermes answers over REST, through karga-core. Null when the app has no server to ask. */
+    private val hermes: com.karga.android.net.HermesHttp? = null,
     private val pins: com.karga.android.net.ChatPinsHttp? = null,
     /**
      * Where the re-attach watcher, the answers of cards and the return to the app run, and where its flows are collected
@@ -4002,6 +4006,8 @@ internal class GatewayChatPort(
                     lastRun = text("last_run_at"),
                     lastStatus = text("last_status"),
                     deliver = text("deliver"),
+                    lastError = text("last_error"),
+                    deliveryError = text("last_delivery_error"),
                 )
             }
         } catch (cancelled: CancellationException) {
@@ -4063,6 +4069,72 @@ internal class GatewayChatPort(
         }
     }
 
+    override suspend fun deleteAutomation(jobId: String): Boolean? {
+        val client = awaitOnline() ?: return null
+        return try {
+            val result = client.request("cron.manage", buildJsonObject {
+                put("action", "remove")
+                put("name", jobId)
+            }).frame.result?.jsonObject ?: return false
+            result["success"]?.jsonPrimitive?.booleanOrNull == true
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            android.util.Log.w(TAG, "deleteAutomation: failed: ${failure.javaClass.simpleName}")
+            null
+        }
+    }
+
+    override suspend fun deliveryTargets(): List<DeliveryTarget>? = asked("deliveryTargets") { http ->
+        val answer = http.deliveryTargets(profile())
+        if (answer.code != 200) return@asked null
+        kotlinx.serialization.json.Json.parseToJsonElement(answer.body).jsonObject["targets"]?.jsonArray?.mapNotNull { row ->
+            val id = row.jsonObject["id"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null
+            DeliveryTarget(id, row.jsonObject["name"]?.jsonPrimitive?.contentOrNull ?: id, row.jsonObject["ready"]?.jsonPrimitive?.booleanOrNull == true)
+        }
+    }
+
+    override suspend fun setAutomationDelivery(jobId: String, deliver: String): DeliveryChange = asked("setAutomationDelivery") { http ->
+        val answer = http.setDelivery(profile(), jobId, deliver)
+        when (answer.code) {
+            200 -> DeliveryChange.Saved(kotlinx.serialization.json.Json.parseToJsonElement(answer.body).jsonObject["deliver"]?.jsonPrimitive?.contentOrNull ?: deliver)
+            in 400..499 -> DeliveryChange.Refused
+            else -> DeliveryChange.Unconfirmed
+        }
+    } ?: DeliveryChange.Unconfirmed
+
+    override suspend fun restartHermes(): HermesRestart = asked("restartHermes") { http ->
+        when (http.restartGateway().code) {
+            200 -> HermesRestart.Started
+            404, 405 -> HermesRestart.OldServer
+            502, 504 -> HermesRestart.Unconfirmed
+            else -> HermesRestart.Refused
+        }
+    } ?: HermesRestart.Unconfirmed
+
+    override suspend fun hermesRestartStatus(): HermesRestartStatus? = asked("hermesRestartStatus") { http ->
+        val answer = http.restartStatus()
+        if (answer.code != 200) return@asked null
+        val status = kotlinx.serialization.json.Json.parseToJsonElement(answer.body).jsonObject
+        HermesRestartStatus(
+            running = status["running"]?.jsonPrimitive?.booleanOrNull == true,
+            exitCode = status["exit_code"]?.jsonPrimitive?.contentOrNull?.toIntOrNull(),
+        )
+    }
+
+    /** One request to Hermes over REST; null when no answer came or it could not be read. */
+    private suspend fun <T> asked(what: String, ask: suspend (com.karga.android.net.HermesHttp) -> T?): T? {
+        val http = hermes ?: return null
+        return try {
+            ask(http)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            android.util.Log.w(TAG, "$what: failed: ${failure.javaClass.simpleName}")
+            null
+        }
+    }
+
     /** K35: Hermes's own verdict on a schedule string, for the review screen. */
     override suspend fun parseSchedule(text: String): ScheduleVerdict = try {
         val http = pins ?: return ScheduleVerdict.Unavailable
@@ -4116,9 +4188,9 @@ internal class GatewayChatPort(
 
     /** Hermes memory for the Memory tab, through the bridge (GET /api/memory, read only). Null when it cannot be read. */
     override suspend fun memory(): MemoryStatus? {
-        val read = readMemory ?: return null
+        val http = hermes ?: return null
         return try {
-            memoryStatusOf(read())
+            memoryStatusOf(http.readMemory())
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (failure: Exception) {

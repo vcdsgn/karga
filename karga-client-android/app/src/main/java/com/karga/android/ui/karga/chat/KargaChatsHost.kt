@@ -210,7 +210,7 @@ internal fun KargaChatsHost(
         }
     }
     // several chats at once: chosen in the drawer or in the search, whichever is open, and forgotten when it closes
-    val selection = remember { KargaChatSelection() }
+    val selection = remember { KargaSelection() }
     val bulk = remember(chat) { KargaBulkActions(chat, lists, scope) }
     var bulkDelete by remember { mutableStateOf<List<String>?>(null) }
     LaunchedEffect(drawer, searching, list) { selection.end() }
@@ -261,7 +261,7 @@ internal fun KargaChatsHost(
                 bots = bots,
                 listLine = listLine,
                 onRetryList = ::retryList,
-                selected = selection.among(chatRows),
+                selected = selection.among(chatRows.map { it.id }),
                 selecting = selecting(chatRows),
                 onSwitchBot = onSwitchBot,
                 onBotMenu = onBotMenu,
@@ -339,7 +339,7 @@ internal fun KargaChatsHost(
             modifier = Modifier.windowInsetsPadding(WindowInsets.systemBars),
             listLine = lists.line(list, offline),
             onRetryList = ::retryList,
-            chosen = selection.among(results),
+            chosen = selection.among(results.map { it.id }),
             selecting = selecting(results),
         )
     }

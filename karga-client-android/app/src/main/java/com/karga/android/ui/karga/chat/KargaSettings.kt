@@ -25,6 +25,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
@@ -99,7 +100,7 @@ sealed interface KargaSettingEnd {
  * measured, so a value that fits is drawn whole, as the frames have it.
  */
 @Composable
-fun KargaSettingsRow(icon: Int, label: String, end: KargaSettingEnd, onClick: (() -> Unit)? = null, detail: String? = null, modifier: Modifier = Modifier, detailMaxLines: Int = Int.MAX_VALUE) {
+fun KargaSettingsRow(icon: Int, label: String, end: KargaSettingEnd, onClick: (() -> Unit)? = null, detail: String? = null, modifier: Modifier = Modifier, detailMaxLines: Int = Int.MAX_VALUE, busy: Boolean = false) {
     BoxWithConstraints(modifier.fillMaxWidth()) {
         val textMeasurer = rememberTextMeasurer()
         val density = LocalDensity.current
@@ -118,7 +119,7 @@ fun KargaSettingsRow(icon: Int, label: String, end: KargaSettingEnd, onClick: ((
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            Image(painterResource(icon), null, Modifier.size(22.dp), colorFilter = ColorFilter.tint(KargaTokenColors.iconPrimary))
+            Image(painterResource(icon), null, Modifier.size(22.dp).kargaTurning(busy), colorFilter = ColorFilter.tint(KargaTokenColors.iconPrimary))
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 BasicText(
                     label,
@@ -152,13 +153,30 @@ fun KargaSettingsRow(icon: Int, label: String, end: KargaSettingEnd, onClick: ((
     }
 }
 
+/** Turns the glyph while [turning], and lets it finish its round when the work is done. */
+@Composable
+private fun Modifier.kargaTurning(turning: Boolean): Modifier {
+    val angle = remember { androidx.compose.animation.core.Animatable(0f) }
+    LaunchedEffect(turning) {
+        val round = androidx.compose.animation.core.tween<Float>(900, easing = androidx.compose.animation.core.LinearEasing)
+        while (turning) {
+            angle.snapTo(angle.value % 360f)
+            angle.animateTo(360f, round)
+        }
+        if (angle.value % 360f != 0f) angle.animateTo(360f)
+        angle.snapTo(0f)
+    }
+    return if (turning || angle.isRunning) graphicsLayer { rotationZ = angle.value } else this
+}
+
 /** A labelled group of rows (Figma `Section header` + `Settings group`). */
 @Composable
-fun KargaSettingsGroup(label: String?, content: @Composable () -> Unit) {
+fun KargaSettingsGroup(label: String?, action: (@Composable () -> Unit)? = null, content: @Composable () -> Unit) {
     Column(Modifier.fillMaxWidth()) {
         if (label != null) {
-            Row(Modifier.fillMaxWidth().padding(start = 4.dp, top = 16.dp, end = 4.dp, bottom = 6.dp)) {
-                BasicText(label, style = KargaTokenType.captionStrong.copy(color = KargaTokenColors.textSecondary))
+            Row(Modifier.fillMaxWidth().padding(start = 4.dp, top = if (action == null) 16.dp else 8.dp, end = if (action == null) 4.dp else 0.dp, bottom = if (action == null) 6.dp else 0.dp), verticalAlignment = Alignment.CenterVertically) {
+                BasicText(label, Modifier.weight(1f), style = KargaTokenType.captionStrong.copy(color = KargaTokenColors.textSecondary))
+                action?.invoke()
             }
         }
         Column(Modifier.fillMaxWidth().clip(KargaShapes.md).background(KargaTokenColors.bgSurface, KargaShapes.md)) {
@@ -206,6 +224,7 @@ internal object KargaSettingsCopy {
     fun cleanUpDetail(server: String): String = "Fix punctuation and filler words on $server"
     const val LANGUAGE = "Language"
     const val APP = "App"
+    const val SERVER = "Server"
     const val THEME = "Theme"
     const val NOTIFICATIONS = "Notifications"
     /** DG6 §30: a state the server has not reported. Read-only and never shown as off. */

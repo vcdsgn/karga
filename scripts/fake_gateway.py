@@ -83,6 +83,7 @@ KEYS = {
     "config.set": {"session_id", "key", "value", "confirm_expensive_model", "scope"},
     "profiles.list": {"include_sessions"},
     "profiles.describe": {"name"},
+    "cron.manage": {"action", "continuity", "deliver", "include_disabled", "name", "profile", "prompt", "repeat", "schedule"},
     "session.create": {"request_id", "source", "cwd", "row_cwd", "project_id", "model", "provider", "base_url", "api_key", "toolsets",
                        "reasoning", "max_turns", "ignore_rules", "yolo", "safe_mode", "ignore_user_config", "skills", "checkpoints",
                        "accept_hooks", "pass_session_id", "editor", "title", "hidden", "follow_profile_config", "service_tier",
@@ -795,6 +796,7 @@ class Bot:
         self.g, self.name = gateway, name
         self.path = str(gateway.hermes.path(name))
         self.sessions, self.served = {}, True
+        self.jobs = {}  # by id, as `cron.manage` lists them
         self.config = {"model": MODEL, "reasoning": "medium", "approvals.mode": "manual", "approval_mode": "manual",
                        "fast": False, "yolo": False, "busy": False, "verbose": False, "show_reasoning": True,
                        "service_tier": None, "daybreak": False, "skin": "default", "theme": "auto"}
@@ -879,6 +881,25 @@ class Bot:
             raise Refusal("not_found")
         return {"name": bot.name, "model": {"default": bot.config["model"], "provider": PROVIDER}, "description": "",
                 "soul": "", "skills": [], "toolsets": [], "toolsets_pinned": False, "mcp_servers": []}
+
+    def m_cron_manage(self, sock, p):
+        """Hermes' `cronjob` tool behind the RPC: a refusal is an answer with `success` false, not an error."""
+        action, ref = p.get("action", "list"), p.get("name")
+        if action == "list":
+            rows = [j for j in self.jobs.values() if j["enabled"] or p.get("include_disabled")]
+            return {"success": True, "count": len(rows), "jobs": [dict(j) for j in rows]}
+        if action == "add":
+            job = self.g.seed_job(self.name, ref, p.get("schedule", ""), prompt=p.get("prompt", ""), deliver=p.get("deliver", "local"))
+            return {"success": True, "job_id": job, "name": ref, "schedule": p.get("schedule", ""), "deliver": p.get("deliver", "local")}
+        job = self.jobs.get(ref) or next((j for j in self.jobs.values() if j["name"] == ref), None)
+        if job is None:
+            return {"success": False, "error": f"Job '{ref}' not found."}
+        if action == "remove":
+            del self.jobs[job["job_id"]]
+            return {"success": True, "message": f"Cron job '{job['name']}' removed."}
+        held = action == "pause"
+        job.update(enabled=not held, state="paused" if held else "scheduled", paused_at="2026-01-02T08:00:00+00:00" if held else None)
+        return {"success": True, "job": dict(job)}
 
     def m_profiles_list(self, sock, p):
         rows = [{"name": b.name, "path": b.path, "is_default": b.name == "default",
@@ -1270,6 +1291,8 @@ class FakeGateway:
         self.folder.mkdir(mode=0o700, parents=True, exist_ok=True)  # karga-core refuses a control socket others could reach
         self.home = bots[0]
         self.hermes = FakeHermes(self.folder / "hermes-home", profiles=[b for b in bots if b != "default"])
+        self.job_count = 0
+        self.restarts, self.restart_began, self.restart_seconds, self.restart_exit = 0, None, 4.0, 0  # `POST /api/gateway/restart`
         self.bots = {name: Bot(self, name) for name in dict.fromkeys(("default", *bots))}
         self.port, self.token = port, token or secrets.token_hex(16)
         self.pieces_per_second, self.chars_per_piece = pieces_per_second, chars_per_piece
@@ -1429,6 +1452,16 @@ class FakeGateway:
                 self.deliver(sock, "sessions.changed", frame)
 
     # ── what a run asks of it ──
+    def seed_job(self, bot, name, schedule, prompt="Say how it went.", deliver="bot-chat", **fields):
+        """A scheduled job of `bot`, as `cron.manage` lists it: its id. It never runs."""
+        with self.lock:
+            self.job_count += 1
+            job = f"{self.job_count:012x}"
+            self.bots[bot].jobs[job] = {
+                "job_id": job, "name": name, "schedule": schedule, "prompt_preview": prompt, "deliver": deliver, "enabled": True,
+                "state": "scheduled", "paused_at": None, "next_run_at": None, "last_run_at": None, "last_status": None, **fields}
+        return job
+
     def seed_chat(self, bot, rows, title=None, id=None, started_at=1_700_000_000.0):
         """A stored chat of `bot` with `rows` synthetic rows of mixed kinds, the same every time: its session id."""
         s = Session(self.bots[bot], sid=id, title=title or f"Seeded chat of {rows} rows", started_at=started_at)
@@ -1604,6 +1637,19 @@ class Handler(BaseHTTPRequestHandler):
             return self.plain(200, {"active": {"provider": PROVIDER, "model": MODEL},
                                     "providers": [{"id": PROVIDER, "label": "Karga fake provider"}],
                                     "builtin_files": {"memory": 1, "user": 0}})
+        if url.path == "/api/actions/gateway-restart/status":  # a restart takes a moment, then ends as `restart_exit` says
+            began = g.restart_began
+            running = began is not None and time.time() - began < g.restart_seconds
+            return self.plain(200, {"name": "gateway-restart", "running": running, "pid": 4242 if began else None, "lines": [],
+                                    "exit_code": None if running or began is None else g.restart_exit})
+        if url.path == "/api/cron/delivery-targets":
+            return self.plain(200, {"targets": [
+                {"id": "local", "name": "Local (save only)", "home_target_set": True, "home_env_var": None},
+                {"id": "telegram", "name": "Telegram", "home_target_set": True, "home_env_var": "TELEGRAM_HOME_CHANNEL"},
+                {"id": "discord", "name": "Discord", "home_target_set": False, "home_env_var": "DISCORD_HOME_CHANNEL"}]})
+        if url.path == "/api/cron/jobs":
+            bot = g.bots.get(query.get("profile", [""])[0])
+            return self.plain(200, [dict(j, id=j["job_id"]) for j in bot.jobs.values()]) if bot else self.plain(404, {"detail": "no profile"})
         if url.path in ("/api/files/download", "/api/files/stream"):
             return self.file(query.get("path", [""])[0])
         parts = url.path.split("/")  # /api/sessions/{id}/messages
@@ -1614,6 +1660,29 @@ class Handler(BaseHTTPRequestHandler):
             return self.plain(404, {"error": "session not found"})
         offset, limit = int(query.get("offset", [0])[0]), int(query.get("limit", [200])[0])
         return self.plain(200, {"messages": rows[offset:offset + limit]})
+
+    def do_POST(self):
+        g, url = self.gateway, urlsplit(self.path)
+        if not self.authorized(parse_qs(url.query)):
+            return self.plain(403, {"error": "token required"})
+        if url.path != "/api/gateway/restart":
+            return self.plain(404, {"error": "no route"})
+        g.restarts += 1
+        g.restart_began = time.time()
+        return self.plain(200, {"ok": True, "pid": 4242, "name": "gateway-restart"})
+
+    def do_PUT(self):
+        """A job's own fields, as the dashboard's `PUT /api/cron/jobs/{id}` takes them."""
+        g, url = self.gateway, urlsplit(self.path)
+        query, body = parse_qs(url.query), json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))) or b"{}")
+        if not self.authorized(query):
+            return self.plain(403, {"error": "token required"})
+        bot = g.bots.get(query.get("profile", [""])[0])
+        job = bot.jobs.get(url.path.rpartition("/")[2]) if bot and url.path.startswith("/api/cron/jobs/") else None
+        if job is None:
+            return self.plain(404, {"detail": "Job not found"})
+        job.update(body.get("updates", {}))
+        return self.plain(200, dict(job, id=job["job_id"]))
 
     def authorized(self, query):
         return self.headers.get("X-Hermes-Session-Token") == self.gateway.token or query.get("token", [""])[0] == self.gateway.token

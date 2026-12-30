@@ -385,13 +385,37 @@ internal data class AutomationJob(
     val lastRun: String?,
     val lastStatus: String?,
     val deliver: String?,
+    /** Why the last run failed, and why its result did not arrive, in Hermes' words; null when neither. */
+    val lastError: String? = null,
+    val deliveryError: String? = null,
 )
+
+/** A place an automation can report to, as the server lists it: [ready] when a job can reach it today. */
+internal data class DeliveryTarget(val id: String, val name: String, val ready: Boolean)
+
+/** What became of a change of where an automation reports to. */
+internal sealed interface DeliveryChange {
+    /** Hermes stored [deliver]. */
+    data class Saved(val deliver: String) : DeliveryChange
+
+    /** Hermes would not, or the job is gone. */
+    data object Refused : DeliveryChange
+
+    /** No answer: it may have been stored. */
+    data object Unconfirmed : DeliveryChange
+}
+
+/** What the server answered to "restart Hermes". */
+internal enum class HermesRestart { Started, Refused, OldServer, Unconfirmed }
+
+/** How the restart goes: running, then the exit code of the command that did it. */
+internal data class HermesRestartStatus(val running: Boolean, val exitCode: Int?)
 
 /** Saves a job across an activity recreate: a theme change at sunset must not close the detail the user is reading. */
 internal val AutomationJobSaver: Saver<AutomationJob?, Any> = listSaver(
     // Compose saves the current value even when it is null: nothing open saves as nothing and restores as nothing.
-    save = { job -> job?.let { listOf(it.id, it.name, it.schedule, it.prompt, it.enabled, it.paused, it.nextRun.orEmpty(), it.lastRun.orEmpty(), it.lastStatus.orEmpty(), it.deliver.orEmpty()) }.orEmpty() },
-    restore = { if (it.isEmpty()) null else AutomationJob(it[0] as String, it[1] as String, it[2] as String, it[3] as String, it[4] as Boolean, it[5] as Boolean, (it[6] as String).ifEmpty { null }, (it[7] as String).ifEmpty { null }, (it[8] as String).ifEmpty { null }, (it[9] as String).ifEmpty { null }) },
+    save = { job -> job?.let { listOf(it.id, it.name, it.schedule, it.prompt, it.enabled, it.paused, it.nextRun.orEmpty(), it.lastRun.orEmpty(), it.lastStatus.orEmpty(), it.deliver.orEmpty(), it.lastError.orEmpty(), it.deliveryError.orEmpty()) }.orEmpty() },
+    restore = { if (it.isEmpty()) null else AutomationJob(it[0] as String, it[1] as String, it[2] as String, it[3] as String, it[4] as Boolean, it[5] as Boolean, (it[6] as String).ifEmpty { null }, (it[7] as String).ifEmpty { null }, (it[8] as String).ifEmpty { null }, (it[9] as String).ifEmpty { null }, (it[10] as String).ifEmpty { null }, (it[11] as String).ifEmpty { null }) },
 )
 
 /**
@@ -672,6 +696,21 @@ internal fun interface TypedChatPort {
 
     /** Pauses or resumes one scheduled job by its name (F22). False when the server did not confirm it. */
     suspend fun setAutomationPaused(jobId: String, paused: Boolean): Boolean = false
+
+    /** Removes one scheduled job by its id. False when the server refused it; null when no answer came. */
+    suspend fun deleteAutomation(jobId: String): Boolean? = false
+
+    /** The places a job of the bot on screen may report to. Null when they cannot be read, or the server is too old to change them. */
+    suspend fun deliveryTargets(): List<DeliveryTarget>? = null
+
+    /** Sends the results of a job of the bot on screen to [deliver], Hermes' comma list. */
+    suspend fun setAutomationDelivery(jobId: String, deliver: String): DeliveryChange = DeliveryChange.Refused
+
+    /** Restarts Hermes' gateway (K86), asked for by the person; [hermesRestartStatus] says how it goes. */
+    suspend fun restartHermes(): HermesRestart = HermesRestart.OldServer
+
+    /** Null when no answer came. */
+    suspend fun hermesRestartStatus(): HermesRestartStatus? = null
 
     /** K35: Hermes's own verdict on a schedule string, for the review screen. */
     suspend fun parseSchedule(text: String): ScheduleVerdict = ScheduleVerdict.Unavailable
@@ -3132,6 +3171,20 @@ internal open class TypedChatController(
 
     /** Pauses or resumes one scheduled job by its name (F22). */
     open suspend fun setAutomationPaused(jobId: String, paused: Boolean): Boolean = port.setAutomationPaused(jobId, paused)
+
+    /** Removes one scheduled job by its id. */
+    open suspend fun deleteAutomation(jobId: String): Boolean? = port.deleteAutomation(jobId)
+
+    /** The places a job may report to. */
+    open suspend fun deliveryTargets(): List<DeliveryTarget>? = port.deliveryTargets()
+
+    /** Changes where one job reports to. */
+    open suspend fun setAutomationDelivery(jobId: String, deliver: String): DeliveryChange = port.setAutomationDelivery(jobId, deliver)
+
+    /** Restarts Hermes' gateway (K86). */
+    open suspend fun restartHermes(): HermesRestart = port.restartHermes()
+
+    suspend fun hermesRestartStatus(): HermesRestartStatus? = port.hermesRestartStatus()
 
     /** K35: Hermes's own verdict on a schedule string, for the review screen. */
     open suspend fun parseSchedule(text: String): ScheduleVerdict = port.parseSchedule(text)

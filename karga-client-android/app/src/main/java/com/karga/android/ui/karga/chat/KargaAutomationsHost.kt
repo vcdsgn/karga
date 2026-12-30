@@ -21,6 +21,12 @@ import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import com.karga.android.ui.karga.kit.KargaDialog
+import com.karga.android.ui.karga.kit.KargaDialogHost
+import com.karga.android.ui.karga.kit.KargaSheetHost
+import java.time.LocalDateTime
+import com.karga.android.ui.chat.DeliveryTarget
+import com.karga.android.ui.chat.DeliveryChange
 import com.karga.android.ui.chat.AutomationJob
 import com.karga.android.ui.chat.AutomationJobSaver
 import com.karga.android.ui.chat.ConnectionNote
@@ -30,43 +36,53 @@ import com.karga.android.ui.chat.TypedChatController
 import com.karga.android.ui.karga.kit.KargaPage
 import kotlinx.coroutines.launch
 
-/** The automations list sections (Figma F22.01): active jobs, then paused ones. A disabled job counts as paused. */
-internal fun automationSections(jobs: List<AutomationJob>): List<KargaAutomationSection> {
+/** The automations list sections (Figma F22.01): the ones that run, then the paused ones. A disabled job counts as paused. */
+internal fun automationSections(jobs: List<AutomationJob>, now: LocalDateTime = LocalDateTime.now()): List<KargaAutomationSection> {
     fun row(job: AutomationJob) = KargaAutomation(
         id = job.id,
         name = job.name,
-        schedule = job.schedule,
-        state = if (job.paused || !job.enabled) KargaAutomationState.Paused else KargaAutomationState.Active,
+        schedule = automationLine(job, now),
+        state = if (job.held) KargaAutomationState.Paused else KargaAutomationState.Active,
+        failed = job.failedRun,
     )
-    val active = jobs.filter { !it.paused && it.enabled }.map(::row)
-    val paused = jobs.filter { it.paused || !it.enabled }.map(::row)
+    val (paused, active) = jobs.partition { it.held }
     return listOfNotNull(
-        active.takeIf { it.isNotEmpty() }?.let { KargaAutomationSection(KargaAutomationCopy.ACTIVE_BADGE, it) },
-        paused.takeIf { it.isNotEmpty() }?.let { KargaAutomationSection(KargaAutomationCopy.PAUSED_BADGE, it) },
+        active.takeIf { it.isNotEmpty() }?.let { KargaAutomationSection(KargaAutomationCopy.ACTIVE_BADGE, it.map(::row)) },
+        paused.takeIf { it.isNotEmpty() }?.let { KargaAutomationSection(KargaAutomationCopy.PAUSED_BADGE, it.map(::row)) },
     )
 }
 
-/** The detail facts (Figma F22.02). A value the server does not give shows a dash rather than a guess. */
-internal fun automationFacts(job: AutomationJob): List<Pair<String, String>> = listOf(
-    KargaAutomationCopy.SCHEDULE to job.schedule.ifBlank { "\u2014" },
-    KargaAutomationCopy.NEXT_RUN to (job.nextRun ?: "\u2014"),
-    KargaAutomationCopy.LAST_RUN to (job.lastRun ?: "\u2014"),
-    KargaAutomationCopy.DELIVERS_TO to deliversToLabel(job.deliver),
+private val AutomationJob.held: Boolean get() = paused || !enabled
+
+/** Hermes' `last_status` of a run that did not end well ("error", "failed"). */
+private val AutomationJob.failedRun: Boolean
+    get() = lastStatus.orEmpty().let { it.contains("fail", ignoreCase = true) || it.contains("error", ignoreCase = true) }
+
+/** A row's one line: when it runs, then the one thing worth knowing: that it failed, or that it reports elsewhere. */
+internal fun automationLine(job: AutomationJob, now: LocalDateTime = LocalDateTime.now()): String {
+    val extra = when {
+        job.failedRun -> "last run failed"
+        job.deliver != null && !reportsHere(job.deliver) -> deliversToLabel(job.deliver).let { if (it == KargaDeliveryCopy.NOWHERE) "reports nowhere" else it }
+        else -> null
+    }
+    return listOfNotNull(scheduleWords(job.schedule, now).ifBlank { null }, extra).joinToString(" \u00b7 ")
+}
+
+/** The detail facts (Figma F22.02). */
+internal fun automationFacts(job: AutomationJob, now: LocalDateTime = LocalDateTime.now()): List<Pair<String, String>> = listOf(
+    KargaAutomationCopy.RUNS to scheduleWords(job.schedule, now).ifBlank { "\u2014" },
+    KargaAutomationCopy.NEXT_RUN to when {
+        job.held -> KargaAutomationCopy.NOT_PLANNED
+        else -> job.nextRun?.let { iso -> localMoment(iso)?.let { momentWords(it, now) } ?: iso } ?: "\u2014"
+    },
+    KargaAutomationCopy.LAST_RUN to (job.lastRun?.let { iso -> localMoment(iso)?.let { momentWords(it, now) } ?: iso } ?: KargaAutomationCopy.NEVER_RAN),
 )
 
-/**
- * What "Delivers to" says for a job's `deliver`, as Hermes stores it. F22.02 has one state, "This app": a job whose
- * every target is bare [BOT_CHAT_DELIVER] reports into the server's own Bot Chat, which is this app's cron channel.
- * Any other value is shown as it is (`origin`, `telegram`, `local`, `origin,bot-chat`): the listing carries no origin
- * platform to name it by, and a wording for those is the design's to give, not a guess made here.
- */
-internal fun deliversToLabel(deliver: String?): String {
-    val targets = deliver.orEmpty().split(',').map { it.trim() }.filter { it.isNotEmpty() }
-    return when {
-        targets.isEmpty() -> "\u2014"
-        targets.all { it.equals(BOT_CHAT_DELIVER, ignoreCase = true) } -> KargaAutomationCopy.DELIVERS_VALUE
-        else -> deliver.orEmpty()
-    }
+/** What went wrong with the last run, in one line: the run itself, else the way its report went. Null when nothing did. */
+internal fun automationTrouble(job: AutomationJob): String? = when {
+    job.failedRun -> KargaAutomationCopy.runFailed(job.lastError)
+    !job.deliveryError.isNullOrBlank() -> KargaAutomationCopy.notDelivered(job.deliveryError)
+    else -> null
 }
 
 /**
@@ -82,6 +98,8 @@ internal fun KargaAutomationsHost(
     onOpen: (Boolean) -> Unit,
     /** The connection as the chat shows it (todo #134); the list is read again when it is back. */
     connection: ConnectionNote,
+    /** The bot on screen, whose automations these are. */
+    bot: String = "this bot",
 ) {
     val scope = rememberCoroutineScope()
     var automationJobs by remember { mutableStateOf<List<AutomationJob>>(emptyList()) }
@@ -112,41 +130,108 @@ internal fun KargaAutomationsHost(
             createUnconfirmed = true
         }
     }
+    // read by every action before it: whether a read ever answered, and whether the last one did
+    var jobsRead by remember { mutableStateOf(false) }
+    var readFailed by remember { mutableStateOf(false) }
+    suspend fun readJobs() {
+        val read = chat.automations()
+        readFailed = read == null
+        if (read != null) automationJobs = read
+        // the open detail follows its job; one that is gone closes
+        openJob = openJob?.let { shown -> automationJobs.firstOrNull { it.id == shown.id } ?: shown.takeIf { read == null } }
+        jobsRead = true
+    }
     // pause or resume one job (F22): the list is read again after the server confirms; the open detail follows it
     fun toggleAutomation(job: AutomationJob) {
         scope.launch {
-            val pause = !job.paused
-            if (chat.setAutomationPaused(job.id, pause)) {
-                automationJobs = chat.automations() ?: automationJobs
-                if (openJob != null) openJob = automationJobs.firstOrNull { it.id == job.id }
-            } else {
-                // never silent: a refused toggle used to leave the switch exactly where it was, with no word
-                automationToast = if (pause) KargaAutomationCopy.PAUSE_FAILED else KargaAutomationCopy.RESUME_FAILED
+            val pause = !(job.paused || !job.enabled)
+            if (chat.setAutomationPaused(job.id, pause)) readJobs()
+            // never silent: a refused toggle used to leave the switch exactly where it was, with no word
+            else automationToast = if (pause) KargaAutomationCopy.PAUSE_FAILED else KargaAutomationCopy.RESUME_FAILED
+        }
+    }
+    // several at once, and the two questions an action asks first: where to report, and whether to delete
+    val selection = remember { KargaSelection() }
+    LaunchedEffect(open) { if (!open) selection.end() }
+    var reportFor by remember { mutableStateOf<List<AutomationJob>?>(null) }
+    var deleteFor by remember { mutableStateOf<List<AutomationJob>?>(null) }
+    var targets by remember { mutableStateOf<List<DeliveryTarget>?>(null) }
+    var working by remember { mutableStateOf(false) }
+    fun act(work: suspend () -> String) {
+        if (working) return
+        working = true
+        scope.launch {
+            try {
+                automationToast = work()
+                readJobs()
+            } finally {
+                working = false
             }
         }
     }
-    KargaPage(visible = open) {
-        BackHandler(onBack = { onOpen(false) })
-        // fetched whenever the list is composed open, so a recreated activity (a theme change at sunset) shows the
-        // jobs as well, not an empty list until the user closes and opens it again; and again when the connection
-        // is back. A fetch that failed while reconnecting keeps the previous rows standing without a word (found on
-        // the S9: after an unconfirmed save Hermes had the job, and the list still showed the old four).
-        var jobsRead by remember { mutableStateOf(false) }
-        LaunchedEffect(open, connection) {
-            if (connection == ConnectionNote.Online) {
-                automationJobs = chat.automations() ?: automationJobs
-                jobsRead = true
+    // the places are the server's to name, so they are read before the sheet opens; an old server cannot change them
+    fun askWhere(jobs: List<AutomationJob>) {
+        if (working || jobs.isEmpty()) return
+        working = true
+        scope.launch {
+            try {
+                targets = chat.deliveryTargets()
+                if (targets == null) automationToast = KargaAutomationCopy.DELIVERY_OLD else reportFor = jobs
+            } finally {
+                working = false
             }
         }
+    }
+    fun saveWhere(jobs: List<AutomationJob>, deliver: String) = act {
+        if (jobs.size == 1) when (chat.setAutomationDelivery(jobs.single().id, deliver)) {
+            is DeliveryChange.Saved -> KargaAutomationCopy.DELIVERY_SAVED
+            DeliveryChange.Refused -> KargaAutomationCopy.DELIVERY_REFUSED
+            DeliveryChange.Unconfirmed -> KargaAutomationCopy.DELIVERY_LOST
+        } else eachAutomation(jobs, did = "moved", couldnt = "move") { chat.setAutomationDelivery(it.id, deliver).asAnswer() }
+    }
+    fun delete(jobs: List<AutomationJob>) = act {
+        if (jobs.size == 1) when (chat.deleteAutomation(jobs.single().id)) {
+            true -> KargaAutomationCopy.DELETED
+            false -> KargaAutomationCopy.DELETE_REFUSED
+            null -> KargaAutomationCopy.DELETE_LOST
+        } else eachAutomation(jobs, did = "deleted", couldnt = "delete") { chat.deleteAutomation(it.id).asAnswer() }
+    }
+    KargaPage(visible = open) {
+        BackHandler(onBack = { if (selection.on) selection.end() else onOpen(false) })
+        // read whenever the list is composed open, so a recreated activity (a theme change at sunset) shows the jobs as
+        // well; and again when the connection is back. A read that fails keeps the rows standing.
+        LaunchedEffect(open, connection) { if (connection == ConnectionNote.Online) readJobs() }
+        val chosenJobs = automationJobs.filter { selection.ids?.contains(it.id) == true }
+        val resume = chosenJobs.isNotEmpty() && chosenJobs.all { it.paused || !it.enabled }
         KargaAutomationsList(
             loading = !jobsRead,
+            failed = readFailed,
+            onRetry = { jobsRead = false; scope.launch { readJobs() } },
             sections = automationSections(automationJobs),
             onBack = { onOpen(false) },
             // by id, never by name: two jobs may share a name, and Hermes refuses an ambiguous one
             onOpen = { row -> openJob = automationJobs.firstOrNull { it.id == row.id } },
             onToggle = { row -> automationJobs.firstOrNull { it.id == row.id }?.let(::toggleAutomation) },
-            toast = automationToast,
+            toast = automationToast.takeIf { openJob == null },
             onToastExpired = { automationToast = null },
+            selecting = KargaAutomationSelecting(
+                chosen = selection.among(automationJobs.map { it.id }),
+                onStart = selection::start,
+                onToggle = selection::toggle,
+                onToggleAll = selection::toggleAll,
+                onDone = selection::end,
+                resume = resume,
+                onPause = {
+                    selection.end()
+                    act {
+                        eachAutomation(chosenJobs, did = if (resume) "switched on" else "paused", couldnt = if (resume) "switch on" else "pause") {
+                            if (chat.setAutomationPaused(it.id, !resume)) JobAnswer.Done else JobAnswer.Refused
+                        }
+                    }
+                },
+                onReportTo = { askWhere(chosenJobs) },
+                onDelete = { deleteFor = chosenJobs },
+            ),
             // K35: compose -> mandatory review -> explicit Save. Nothing is scheduled before Save.
             onNew = {
                 scheduleChoice = ScheduleChoice()
@@ -202,7 +287,7 @@ internal fun KargaAutomationsHost(
                         // the banner sends the user to the list to see whether Hermes saved it: the list must be
                         // current when they arrive. It is already open underneath, so nothing else would fetch.
                         createStep = null
-                        scope.launch { automationJobs = chat.automations() ?: automationJobs }
+                        scope.launch { readJobs() }
                     } else createStep = CreateStep.Schedule
                 },
                 // F22.10's banner action returns to the schedule step, not the task
@@ -220,7 +305,7 @@ internal fun KargaAutomationsHost(
                                 true -> {
                                     automationToast = KargaAutomationCopy.SAVED
                                     createStep = null
-                                    automationJobs = chat.automations() ?: automationJobs
+                                    readJobs()
                                 }
                                 false -> createStatus = KargaCreateCopy.REFUSED
                                 // stay on the review: the user must see what may have been saved before leaving
@@ -243,18 +328,56 @@ internal fun KargaAutomationsHost(
         }
         null -> {}
     }
-    val detailJob = openJob
-    if (detailJob != null) {
+    // the job stays on the page while it leaves
+    var lastJob by remember { mutableStateOf<AutomationJob?>(null) }
+    openJob?.let { lastJob = it }
+    KargaPage(visible = openJob != null) {
+        val job = lastJob ?: return@KargaPage
         BackHandler(onBack = { openJob = null })
         KargaAutomationDetail(
-            name = detailJob.name,
-            facts = automationFacts(detailJob),
-            prompt = detailJob.prompt,
-            failedRun = detailJob.lastStatus?.takeIf { it.contains("fail", ignoreCase = true) || it.contains("error", ignoreCase = true) },
-            paused = detailJob.paused,
+            name = job.name,
+            facts = automationFacts(job),
+            prompt = job.prompt,
+            failedRun = automationTrouble(job),
+            paused = job.paused || !job.enabled,
+            reportsTo = deliversToLabel(job.deliver, targets.orEmpty()),
+            onReportsTo = { askWhere(listOf(job)) },
+            onDelete = { deleteFor = listOf(job) },
             onBack = { openJob = null },
-            onPauseToggle = { toggleAutomation(detailJob) },
+            onPauseToggle = { toggleAutomation(job) },
+            toast = automationToast.takeIf { openJob != null },
+            onToastExpired = { automationToast = null },
             modifier = Modifier.windowInsetsPadding(WindowInsets.systemBars),
+        )
+    }
+    KargaSheetHost(target = reportFor, onDismiss = { reportFor = null }) { jobs ->
+        KargaDeliverySheet(
+            // several start from what they have in common, or from this app
+            deliver = jobs.map { it.deliver }.distinct().singleOrNull() ?: BOT_CHAT_DELIVER.takeIf { jobs.size > 1 },
+            targets = targets.orEmpty(),
+            bot = bot,
+            count = jobs.size,
+            onClose = { reportFor = null },
+            onSave = { deliver ->
+                reportFor = null
+                selection.end()
+                saveWhere(jobs, deliver)
+            },
+        )
+    }
+    KargaDialogHost(target = deleteFor, onDismiss = { deleteFor = null }) { jobs ->
+        KargaDialog(
+            title = KargaAutomationBulkCopy.deleteTitle(jobs.size, jobs.first().name),
+            body = KargaAutomationBulkCopy.deleteBody(jobs.size),
+            confirmLabel = KargaAutomationCopy.DELETE,
+            confirmDanger = true,
+            onConfirm = {
+                deleteFor = null
+                selection.end()
+                delete(jobs)
+            },
+            cancelLabel = KargaChatsCopy.CANCEL,
+            onCancel = { deleteFor = null },
         )
     }
 }

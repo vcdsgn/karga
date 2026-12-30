@@ -27,8 +27,8 @@ class AutomationToggleTest {
     @Test
     fun `a paused job lands in the Paused section with its id`() {
         val sections = automationSections(listOf(job("a1", "daily", paused = true), job("b2", "hourly")))
-        assertEquals(listOf("Active", "Paused"), sections.map { it.label })
-        assertEquals("b2", sections.first { it.label == "Active" }.items.single().id)
+        assertEquals(listOf("On", "Paused"), sections.map { it.label })
+        assertEquals("b2", sections.first { it.label == "On" }.items.single().id)
         assertEquals("a1", sections.first { it.label == "Paused" }.items.single().id)
         assertEquals(KargaAutomationState.Paused, sections.first { it.label == "Paused" }.items.single().state)
     }

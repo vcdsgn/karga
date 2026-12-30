@@ -138,10 +138,10 @@ internal suspend fun pinChats(
 }
 
 /**
- * Which chats are chosen, in the drawer or in the search: null [ids] is the ordinary list. Choosing starts from
- * "Select" over the list or from a chat's own actions, and ends with Done, Back, or the action that was chosen for.
+ * Which rows of a list are chosen (chats, automations): null [ids] is the ordinary list. Choosing starts from
+ * "Select" over the list or from a row's own actions, and ends with Done, Back, or the action that was chosen for.
  */
-internal class KargaChatSelection {
+internal class KargaSelection {
     var ids by mutableStateOf<Set<String>?>(null)
         private set
 
@@ -166,8 +166,8 @@ internal class KargaChatSelection {
         ids = if (now.containsAll(group)) now - group.toSet() else now + group
     }
 
-    /** The chosen among the chats [listed]: one that has left the list (deleted elsewhere) is not chosen any more. */
-    fun among(listed: List<ChatSummary>): Set<String>? = ids?.let { now -> listed.mapNotNullTo(HashSet()) { row -> row.id.takeIf { it in now } } }
+    /** The chosen among the rows [listed]: one that has left the list (deleted elsewhere) is not chosen any more. */
+    fun among(listed: List<String>): Set<String>? = ids?.let { now -> listed.filterTo(HashSet()) { it in now } }
 }
 
 /** The round mark of a row that can be chosen: a ring, filled with a check when it is. */
@@ -207,13 +207,13 @@ internal fun KargaTextAction(label: String, onClick: () -> Unit, modifier: Modif
     }
 }
 
-/** What stands over the list while chats are being chosen: the way out, and how many are chosen. */
+/** What stands over the list while rows are being chosen: the way out, and how many are chosen. */
 @Composable
-internal fun KargaSelectionHeader(count: Int, onDone: () -> Unit, modifier: Modifier = Modifier) {
+internal fun KargaSelectionHeader(title: String, onDone: () -> Unit, modifier: Modifier = Modifier) {
     Row(modifier.fillMaxWidth().height(48.dp), verticalAlignment = Alignment.CenterVertically) {
         KargaIconButton(R.drawable.karga_icon_close, KargaSelectCopy.DONE, onDone)
         BasicText(
-            KargaSelectCopy.count(count),
+            title,
             Modifier.weight(1f).padding(start = 4.dp).semantics {
                 heading()
                 liveRegion = LiveRegionMode.Polite
@@ -225,17 +225,25 @@ internal fun KargaSelectionHeader(count: Int, onDone: () -> Unit, modifier: Modi
     }
 }
 
-/** What can be done with the chats chosen, at the foot of the list. Dimmed until there is one. */
+/** One thing to do with the rows chosen. */
+internal class KargaSelectionAction(val icon: Int, val label: String, val danger: Boolean = false, val onClick: () -> Unit)
+
+/** What can be done with the rows chosen, at the foot of the list. Dimmed until there is one. */
 @Composable
-internal fun KargaSelectionActions(enabled: Boolean, unpin: Boolean, onPin: () -> Unit, onDelete: () -> Unit, modifier: Modifier = Modifier) {
+internal fun KargaSelectionActions(enabled: Boolean, actions: List<KargaSelectionAction>, modifier: Modifier = Modifier) {
     Row(
         modifier.fillMaxWidth().clip(KargaShapes.md).background(KargaTokenColors.bgSurface, KargaShapes.md),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        SelectionAction(R.drawable.karga_chat_pin, if (unpin) KargaChatsCopy.UNPIN else KargaChatsCopy.PIN, enabled, danger = false, onPin)
-        SelectionAction(R.drawable.karga_chat_delete, KargaChatsCopy.DELETE, enabled, danger = true, onDelete)
+        actions.forEach { SelectionAction(it.icon, it.label, enabled, it.danger, it.onClick) }
     }
 }
+
+/** What can be done with the chats chosen. */
+internal fun chatActions(unpin: Boolean, onPin: () -> Unit, onDelete: () -> Unit): List<KargaSelectionAction> = listOf(
+    KargaSelectionAction(R.drawable.karga_chat_pin, if (unpin) KargaChatsCopy.UNPIN else KargaChatsCopy.PIN, onClick = onPin),
+    KargaSelectionAction(R.drawable.karga_chat_delete, KargaChatsCopy.DELETE, danger = true, onClick = onDelete),
+)
 
 @Composable
 private fun RowScope.SelectionAction(icon: Int, label: String, enabled: Boolean, danger: Boolean, onClick: () -> Unit) {

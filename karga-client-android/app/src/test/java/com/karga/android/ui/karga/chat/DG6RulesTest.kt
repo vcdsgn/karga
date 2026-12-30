@@ -184,12 +184,12 @@ class DG6BatchCViewTest {
     }
 
     @Test
-    fun `a paused automation shows the Paused badge and offers Resume`() {
+    fun `a paused automation shows the Paused badge and offers to switch it on`() {
         compose.setContent {
             KargaAutomationDetail(name = "Weekly NAS report", facts = emptyList(), prompt = "p", failedRun = null, paused = true, onBack = {}, onPauseToggle = {})
         }
         compose.onNodeWithText("Paused").assertIsDisplayed()
-        compose.onNodeWithText("Resume").assertIsDisplayed()
+        compose.onNodeWithText("Switch on").assertIsDisplayed()
     }
 }
 
