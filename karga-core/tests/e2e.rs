@@ -16,6 +16,9 @@ mod api;
 #[path = "../src/auth.rs"]
 mod auth;
 #[allow(dead_code)]
+#[path = "../src/automations.rs"]
+mod automations;
+#[allow(dead_code)]
 #[path = "../src/bots.rs"]
 mod bots;
 #[allow(dead_code)]

@@ -1100,10 +1100,15 @@ pub fn router_with_push(
         .route("/challenge", get(challenge))
         .route("/ws", get(ws_upgrade))
         .route("/v1/pair", axum::routing::post(pair_join_v1))
-        // Hermes' memory status for the Memory tab: the one REST route passed to the dashboard, read only
-        // (K84; `api::allowed`). The command center's update and restart are not routes of karga-core:
-        // a plain 404, and nothing reaches the dashboard.
+        // Passed to the dashboard as they are (`api::upstream_path`): Hermes' memory status for the Memory tab,
+        // the restart of its gateway, and how that goes. Hermes' update is no route of karga-core (K84): a plain
+        // 404, and nothing reaches the dashboard.
         .route("/api/memory", get(crate::api::handler))
+        .route("/api/gateway/restart", axum::routing::post(crate::api::handler))
+        .route("/api/actions/gateway-restart/status", get(crate::api::handler))
+        // Where a scheduled job of one of this server's bots reports to: `automations.rs`.
+        .route("/v1/automations/targets", get(crate::automations::targets))
+        .route("/v1/automations/deliver", axum::routing::put(crate::automations::set_deliver))
         // Dictation (K50): signed devices get the speech base URL and their token here,
         // then send audio to karga-core, which forwards it to the configured provider.
         .route("/v1/stt/config", get(crate::api::stt_config))

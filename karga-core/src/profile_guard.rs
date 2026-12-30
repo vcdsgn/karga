@@ -112,7 +112,7 @@ fn nested_profile_key(value: &Value) -> bool {
 
 /// A delivery list (`origin,bot-chat:ops`) that sends a job's results to the Bot Chat of a profile that is
 /// no bot of this server.
-fn delivers_elsewhere(deliver: Option<&Value>, bots: &Bots) -> bool {
+pub(crate) fn delivers_elsewhere(deliver: Option<&Value>, bots: &Bots) -> bool {
     let Some(Value::String(deliver)) = deliver else {
         return false;
     };

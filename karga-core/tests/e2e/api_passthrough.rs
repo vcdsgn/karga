@@ -1,10 +1,10 @@
-//! The signed REST passthrough (`GET /api/memory` alone) against a mock
+//! The signed REST passthrough (`GET /api/memory`, the restart of the gateway
+//! and its status) and the change of a job's delivery, against a mock
 //! dashboard. The mock records every request it sees, so tests prove both
-//! what reached the dashboard (method, path, token header) and what must
-//! NOT have: the command center's update check, Hermes' update, the
-//! restart of the gateway and the status of the two actions are not routes
-//! of karga-core (K84), so a phone gets the router's plain 404 and the
-//! dashboard nothing, whatever headers the phone sent.
+//! what reached the dashboard (method, path, token header, body) and what
+//! must NOT have: Hermes' update, its check and its status are not routes of
+//! karga-core (K84), so a phone gets the router's plain 404 and the dashboard
+//! nothing, whatever headers the phone sent.
 
 use crate::common::*;
 use std::net::SocketAddr;
@@ -19,15 +19,16 @@ type Seen = Arc<Mutex<Vec<(String, String)>>>; // (request line, raw head)
 const MEMORY_BODY: &str =
     r#"{"active":"hindsight","providers":[],"builtin_files":{"memory":0,"user":0}}"#;
 
-/// The routes a paired phone could once reach, each with the method and the
-/// query it had. None is a route of karga-core any more (K84): the gateway
-/// carries Telegram, and no screen asked for them.
+/// The jobs of each bot, as Hermes' `GET /api/cron/jobs?profile=` lists them. A job another profile holds is
+/// in no list a phone may ask for.
+const OPS_JOBS: &str = r#"[{"id":"aaaaaaaaaaaa","name":"report","deliver":"telegram:-100:7"}]"#;
+
+/// The update routes a paired phone could once reach, each with the method
+/// and the query it had. None is a route of karga-core any more (K84).
 const REMOVED: &[(&str, &str)] = &[
     ("GET", "/api/hermes/update/check?force=true"),
     ("POST", "/api/hermes/update"),
-    ("POST", "/api/gateway/restart"),
     ("GET", "/api/actions/hermes-update/status?lines=50"),
-    ("GET", "/api/actions/gateway-restart/status"),
 ];
 
 async fn mock_dashboard() -> (u16, Seen) {
@@ -49,6 +50,14 @@ async fn mock_dashboard() -> (u16, Seen) {
                 seen.lock().unwrap().push((line.clone(), head));
                 let body = if line.contains("/api/memory") {
                     MEMORY_BODY
+                } else if line.starts_with("GET /api/cron/jobs?profile=ops ") {
+                    OPS_JOBS
+                } else if line.starts_with("GET /api/cron/jobs?") {
+                    "[]"
+                } else if line.starts_with("PUT /api/cron/jobs/") {
+                    r#"{"id":"aaaaaaaaaaaa","name":"report","deliver":"bot-chat"}"#
+                } else if line.contains("/api/cron/delivery-targets") {
+                    r#"{"targets":[{"id":"telegram","name":"Telegram","home_target_set":true,"home_env_var":"SECRET_NAME"}]}"#
                 } else {
                     r#"{"ok":true,"name":"mock"}"#
                 };
@@ -64,9 +73,14 @@ async fn mock_dashboard() -> (u16, Seen) {
 }
 
 async fn call(addr: SocketAddr, method: &str, path: &str, hdrs: &str) -> (u16, String) {
+    call_with(addr, method, path, hdrs, "").await
+}
+
+async fn call_with(addr: SocketAddr, method: &str, path: &str, hdrs: &str, sent: &str) -> (u16, String) {
     let mut s = tokio::net::TcpStream::connect(addr).await.unwrap();
     let req = format!(
-        "{method} {path} HTTP/1.1\r\nHost: qa\r\n{hdrs}Content-Length: 0\r\nConnection: close\r\n\r\n"
+        "{method} {path} HTTP/1.1\r\nHost: qa\r\n{hdrs}Content-Length: {}\r\nConnection: close\r\n\r\n{sent}",
+        sent.len()
     );
     s.write_all(req.as_bytes()).await.unwrap();
     let mut buf = Vec::new();
@@ -88,6 +102,16 @@ async fn signed(
     method: &str,
     path: &str,
 ) -> (u16, String) {
+    signed_with(addr, sk, method, path, "").await
+}
+
+async fn signed_with(
+    addr: SocketAddr,
+    sk: &ed25519_dalek::SigningKey,
+    method: &str,
+    path: &str,
+    sent: &str,
+) -> (u16, String) {
     let nonce = fetch_nonce(addr).await;
     let h = format!(
         "x-karga-device: {}\r\nx-karga-nonce: {}\r\nx-karga-sig: {}\r\n",
@@ -95,7 +119,7 @@ async fn signed(
         nonce,
         sign_nonce(sk, &nonce)
     );
-    call(addr, method, path, &h).await
+    call_with(addr, method, path, &h, sent).await
 }
 
 /// The request lines the dashboard recorded, in order.
@@ -226,13 +250,99 @@ async fn non_allowlisted_paths_and_methods_are_rejected() {
         ("DELETE", "/api/hermes/update"),
         ("GET", "/api/hermes/update"),
         ("POST", "/api/hermes/update/check"),
-        ("GET", "/api/gateway/restart"),
     ] {
         let (st, _) = signed(sc.addr, &sk, m, p).await;
         assert_eq!(st, 404, "{m} {p}");
     }
+    // a route, and of one method alone
+    assert_eq!(signed(sc.addr, &sk, "GET", "/api/gateway/restart").await.0, 405);
+    assert_eq!(signed(sc.addr, &sk, "POST", "/api/actions/gateway-restart/status").await.0, 405);
     assert!(
         lines(&seen).is_empty(),
         "nothing non-allowlisted reached upstream"
     );
+}
+
+#[tokio::test]
+async fn a_paired_phone_restarts_the_gateway_and_reads_how_it_goes() {
+    let (port, seen) = mock_dashboard().await;
+    let sk = test_key(1);
+    let sc = spawn_sidecar(port, 30, &[&sk]).await;
+
+    assert_eq!(call(sc.addr, "POST", "/api/gateway/restart", "").await.0, 401, "unsigned");
+    assert_eq!(signed(sc.addr, &test_key(9), "POST", "/api/gateway/restart").await.0, 401, "unpaired");
+    assert!(lines(&seen).is_empty(), "a stranger restarts nothing");
+
+    let (st, body) = signed(sc.addr, &sk, "POST", "/api/gateway/restart?profile=ops").await;
+    assert_eq!((st, body.as_str()), (200, r#"{"ok":true,"name":"mock"}"#));
+    let (st, _) = signed(sc.addr, &sk, "GET", "/api/actions/gateway-restart/status?lines=2000").await;
+    assert_eq!(st, 200);
+    assert_eq!(
+        lines(&seen),
+        vec![
+            "POST /api/gateway/restart HTTP/1.0".to_string(),
+            "GET /api/actions/gateway-restart/status?lines=1 HTTP/1.0".to_string(),
+        ],
+        "nothing of the phone's query goes along"
+    );
+}
+
+const DELIVER: &str = "/v1/automations/deliver";
+
+#[tokio::test]
+async fn a_jobs_delivery_is_changed_and_nothing_else_of_it() {
+    let (port, seen) = mock_dashboard().await;
+    let sk = test_key(1);
+    let sc = spawn_sidecar_with_bots(port, 30, &[&sk], "default", &["default", "ops"]).await;
+
+    let ask = r#"{"bot":"ops","job":"aaaaaaaaaaaa","deliver":"bot-chat","prompt":"rm -rf /"}"#;
+    let (st, body) = signed_with(sc.addr, &sk, "PUT", DELIVER, ask).await;
+    assert_eq!((st, body.as_str()), (200, r#"{"deliver":"bot-chat"}"#), "what Hermes stored");
+    assert_eq!(
+        lines(&seen),
+        vec![
+            "GET /api/cron/jobs?profile=ops HTTP/1.0".to_string(),
+            "PUT /api/cron/jobs/aaaaaaaaaaaa?profile=ops HTTP/1.0".to_string(),
+        ]
+    );
+    let put = seen.lock().unwrap()[1].1.clone();
+    assert!(put.ends_with("\r\n\r\n{\"updates\":{\"deliver\":\"bot-chat\"}}"), "one field: {put}");
+    assert!(put.contains(&format!("X-Hermes-Session-Token: {TOKEN}")));
+}
+
+#[tokio::test]
+async fn a_delivery_that_is_not_this_bots_to_change_never_reaches_the_job() {
+    let (port, seen) = mock_dashboard().await;
+    let sk = test_key(1);
+    let sc = spawn_sidecar_with_bots(port, 30, &[&sk], "default", &["default", "ops"]).await;
+
+    for (ask, status, why) in [
+        (r#"{"bot":"lab","job":"aaaaaaaaaaaa","deliver":"bot-chat"}"#, 404, "no bot of this server"),
+        (r#"{"job":"aaaaaaaaaaaa","deliver":"bot-chat"}"#, 404, "another bot's job, by its id"),
+        (r#"{"bot":"ops","job":"report","deliver":"bot-chat"}"#, 404, "a name is not an id"),
+        (r#"{"bot":"ops","job":"../../config","deliver":"bot-chat"}"#, 400, "not an id at all"),
+        (r#"{"bot":"ops","job":"aaaaaaaaaaaa","deliver":"origin,bot-chat:lab"}"#, 400, "a Bot Chat outside this server"),
+        (r#"{"bot":"ops","job":"aaaaaaaaaaaa","deliver":" "}"#, 400, "nowhere"),
+        (r#"{"bot":"ops","job":"aaaaaaaaaaaa"}"#, 400, "no delivery"),
+        ("not json", 400, "no request"),
+    ] {
+        assert_eq!(signed_with(sc.addr, &sk, "PUT", DELIVER, ask).await.0, status, "{why}");
+    }
+    let good = r#"{"bot":"ops","job":"aaaaaaaaaaaa","deliver":"bot-chat"}"#;
+    assert_eq!(call_with(sc.addr, "PUT", DELIVER, "", good).await.0, 401, "unsigned");
+    assert_eq!(signed_with(sc.addr, &sk, "POST", DELIVER, good).await.0, 405, "one method");
+    assert!(lines(&seen).iter().all(|l| l.starts_with("GET /api/cron/jobs?profile=")), "no write went out: {:?}", lines(&seen));
+}
+
+#[tokio::test]
+async fn the_places_a_job_may_report_to_come_without_what_the_server_keeps() {
+    let (port, seen) = mock_dashboard().await;
+    let sk = test_key(1);
+    let sc = spawn_sidecar_with_bots(port, 30, &[&sk], "default", &["default", "ops"]).await;
+
+    let (st, body) = signed(sc.addr, &sk, "GET", "/v1/automations/targets?bot=ops").await;
+    assert_eq!((st, body.as_str()), (200, r#"{"targets":[{"id":"telegram","name":"Telegram","ready":true}]}"#));
+    assert_eq!(signed(sc.addr, &sk, "GET", "/v1/automations/targets?bot=lab").await.0, 404);
+    assert_eq!(call(sc.addr, "GET", "/v1/automations/targets?bot=ops", "").await.0, 401);
+    assert_eq!(lines(&seen), vec!["GET /api/cron/delivery-targets?profile=ops HTTP/1.0".to_string()]);
 }

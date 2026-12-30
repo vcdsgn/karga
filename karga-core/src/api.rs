@@ -1,21 +1,25 @@
-//! Device-authenticated passthrough of one Hermes dashboard REST route:
-//! `GET /api/memory`, the memory status the Hermes Desktop app's Memory tab
-//! reads (`hermes_cli/web_routers/ops.py`): the active provider, the
-//! providers and the built-in file sizes. Read only.
+//! Device-authenticated passthrough of three Hermes dashboard REST routes, the
+//! ones the Hermes Desktop app uses for the same things:
 //!
-//! Not a generic proxy: only the pair in [`allowed`] exists, pinned to its
-//! method, and no query is forwarded. Auth is the `/ws` handshake
+//! - `GET /api/memory`: the memory status its Memory tab reads
+//!   (`hermes_cli/web_routers/ops.py`): the active provider, the providers and
+//!   the built-in file sizes. Read only.
+//! - `POST /api/gateway/restart` and `GET /api/actions/gateway-restart/status`:
+//!   "Restart gateway" and how it goes (`hermes_cli/web_routers/actions.py`).
+//!   Hermes does the restart itself, detached, and joins a second request to
+//!   one under way. The phone asks its person first: the gateway carries every
+//!   bot and every other channel, and a restart cuts replies short.
+//!
+//! Not a generic proxy: only the pairs in [`upstream_path`] exist, each pinned
+//! to its method, and no query of the phone's is forwarded. Auth is the `/ws` handshake
 //! (`x-karga-device|nonce|sig`, single-use nonce from `/challenge`); the
 //! dashboard token is attached server-side as `X-Hermes-Session-Token` and
 //! never reaches the client. Upstream is loopback HTTP, spoken as HTTP/1.0
 //! (no chunking, close-delimited).
 //!
-//! Nothing else passes (K84). The command center's update check, Hermes'
-//! update, the restart of the gateway and the status of those two actions
-//! (`hermes_cli/web_routers/actions.py`) are not routes of karga-core: the
-//! gateway carries Telegram, no phone screen asked for them, and a paired
-//! phone can neither restart the gateway nor update Hermes. They are the
-//! router's plain 404 and never reach the dashboard.
+//! Nothing else passes. Hermes' update and its update check are not routes of
+//! karga-core (K84): they are the router's plain 404 and never reach the
+//! dashboard. Where a job reports to is changed in `automations.rs`.
 
 use crate::proxy::AppState;
 use axum::body::Body;
@@ -104,41 +108,64 @@ print(json.dumps({"source": "telegram", "hidden": hidden,
                   "commands": [{"name": n, "description": d} for n, d in menu]}))
 "#;
 
-/// Exact (method, path) pair that passes: the memory status, read only.
-fn allowed(method: &Method, path: &str) -> bool {
+/// Exact (method, path) pairs that pass, each with what is asked of the dashboard for it.
+fn upstream_path(method: &Method, path: &str) -> Option<&'static str> {
     match (method.as_str(), path) {
         // the active provider, the providers and the built-in file sizes
-        ("GET", "/api/memory") => true,
-        _ => false,
+        ("GET", "/api/memory") => Some("/api/memory"),
+        ("POST", "/api/gateway/restart") => Some("/api/gateway/restart"),
+        // running, and the exit code once it is not; the log stays on the server but for its last line
+        ("GET", "/api/actions/gateway-restart/status") => Some("/api/actions/gateway-restart/status?lines=1"),
+        _ => None,
     }
 }
 
+/// The `/ws` handshake for one signed request: the rate limit, then the device's signature over a fresh nonce.
+/// `Err` is the answer that refuses it.
+#[allow(clippy::result_large_err)]
+pub(crate) fn signed_device(state: &AppState, addr: SocketAddr, headers: &HeaderMap, path: &str) -> Result<(), Response> {
+    if !state.limits.ws.check(addr.ip()) {
+        state.metrics.rate_limited_ws();
+        return Err(StatusCode::TOO_MANY_REQUESTS.into_response());
+    }
+    let hdr = |n: &str| headers.get(n).and_then(|v| v.to_str().ok()).unwrap_or_default().to_string();
+    let (device, nonce, sig) = (hdr("x-karga-device"), hdr("x-karga-nonce"), hdr("x-karga-sig"));
+    let devices = state.devices.current();
+    if let Err(reason) = crate::auth::verify(&devices, &state.challenges, &device, &nonce, &sig) {
+        tracing::warn!(ip = %addr.ip(), reason, path, "api request rejected");
+        return Err(StatusCode::UNAUTHORIZED.into_response());
+    }
+    Ok(())
+}
+
 /// `host:port` of the upstream, from the configured `ws://host:port/...` URL.
-fn upstream_authority(upstream: &str) -> Option<String> {
+pub(crate) fn upstream_authority(upstream: &str) -> Option<String> {
     let rest = upstream.strip_prefix("ws://")?;
     let auth = rest.split('/').next()?;
     (!auth.is_empty()).then(|| auth.to_string())
 }
 
-/// One HTTP/1.0 exchange; returns (status, content-type, body).
+/// One HTTP/1.0 exchange, with a JSON `body` where there is one; returns (status, content-type, body).
 pub async fn forward(
     authority: &str,
     token: &str,
     method: &str,
     path_and_query: &str,
+    body: Option<&str>,
 ) -> Result<(u16, String, Vec<u8>), String> {
     let work = async {
         let mut s = tokio::net::TcpStream::connect(authority)
             .await
             .map_err(|e| format!("connect: {e}"))?;
-        let body_hdr = if method == "POST" {
-            "Content-Type: application/json\r\nContent-Length: 0\r\n"
+        let sent = body.unwrap_or_default();
+        let body_hdr = if method == "POST" || body.is_some() {
+            format!("Content-Type: application/json\r\nContent-Length: {}\r\n", sent.len())
         } else {
-            ""
+            String::new()
         };
         let req = format!(
             "{method} {path_and_query} HTTP/1.0\r\nHost: {authority}\r\n\
-             X-Hermes-Session-Token: {token}\r\nAccept: application/json\r\n{body_hdr}\r\n"
+             X-Hermes-Session-Token: {token}\r\nAccept: application/json\r\n{body_hdr}\r\n{sent}"
         );
         s.write_all(req.as_bytes())
             .await
@@ -660,37 +687,17 @@ pub async fn handler(
     headers: HeaderMap,
 ) -> Response {
     // Path allowlist first: unknown routes answer 404 without spending a nonce.
-    if !allowed(&method, uri.path()) {
+    let Some(path) = upstream_path(&method, uri.path()) else {
         return StatusCode::NOT_FOUND.into_response();
-    }
-    if !state.limits.ws.check(addr.ip()) {
-        state.metrics.rate_limited_ws();
-        return StatusCode::TOO_MANY_REQUESTS.into_response();
-    }
-    let hdr = |n: &str| {
-        headers
-            .get(n)
-            .and_then(|v| v.to_str().ok())
-            .unwrap_or_default()
-            .to_string()
     };
-    let (device, nonce, sig) = (
-        hdr("x-karga-device"),
-        hdr("x-karga-nonce"),
-        hdr("x-karga-sig"),
-    );
-    let devices = state.devices.current();
-    if let Err(reason) = crate::auth::verify(&devices, &state.challenges, &device, &nonce, &sig) {
-        tracing::warn!(ip = %addr.ip(), reason, path = uri.path(), "api request rejected");
-        return StatusCode::UNAUTHORIZED.into_response();
+    if let Err(refused) = signed_device(&state, addr, &headers, uri.path()) {
+        return refused;
     }
     let Some(authority) = upstream_authority(&state.cfg.upstream) else {
         return StatusCode::BAD_GATEWAY.into_response();
     };
     tracing::info!(path = uri.path(), method = %method, "api passthrough");
-    match forward(&authority, &state.cfg.dashboard_token, method.as_str(), uri.path())
-        .await
-    {
+    match forward(&authority, &state.cfg.dashboard_token, method.as_str(), path, None).await {
         Ok((status, ctype, body)) => {
             Response::builder()
                 .status(StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY))
@@ -711,18 +718,22 @@ mod tests {
 
     #[test]
     fn allowlist_is_exact() {
-        // the memory status, read only: the one route
+        let allowed = |method: &Method, path: &str| upstream_path(method, path).is_some();
+        // the memory status, read only
         assert!(allowed(&Method::GET, "/api/memory"));
         assert!(!allowed(&Method::POST, "/api/memory"));
         assert!(!allowed(&Method::PUT, "/api/memory/provider"));
         assert!(!allowed(&Method::POST, "/api/memory/reset"));
         assert!(!allowed(&Method::GET, "/api/memory/providers/hindsight/config"));
-        // the command center's update and restart are not routes (K84)
+        // the restart of the gateway and how it goes, each with its one method
+        assert!(allowed(&Method::POST, "/api/gateway/restart"));
+        assert!(!allowed(&Method::GET, "/api/gateway/restart"));
+        assert!(allowed(&Method::GET, "/api/actions/gateway-restart/status"));
+        assert!(!allowed(&Method::POST, "/api/actions/gateway-restart/status"));
+        // the command center's update is no route (K84)
         assert!(!allowed(&Method::GET, "/api/hermes/update/check"));
         assert!(!allowed(&Method::POST, "/api/hermes/update"));
-        assert!(!allowed(&Method::POST, "/api/gateway/restart"));
         assert!(!allowed(&Method::GET, "/api/actions/hermes-update/status"));
-        assert!(!allowed(&Method::GET, "/api/actions/gateway-restart/status"));
         assert!(!allowed(&Method::GET, "/api/config"));
         assert!(!allowed(&Method::GET, "/api/actions/../config/status"));
         assert!(!allowed(&Method::GET, "/api/actions/other/status"));
