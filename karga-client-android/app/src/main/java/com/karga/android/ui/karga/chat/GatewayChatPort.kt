@@ -4089,6 +4089,7 @@ internal class GatewayChatPort(
 
     override suspend fun deliveryTargets(): List<DeliveryTarget>? = asked("deliveryTargets") { http ->
         val answer = http.deliveryTargets(profile())
+        if (answer.code == 404) return@asked emptyList() // a karga-core without the route
         if (answer.code != 200) return@asked null
         kotlinx.serialization.json.Json.parseToJsonElement(answer.body).jsonObject["targets"]?.jsonArray?.mapNotNull { row ->
             val id = row.jsonObject["id"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null

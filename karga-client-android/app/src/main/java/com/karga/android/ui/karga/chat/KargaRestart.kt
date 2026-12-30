@@ -22,7 +22,7 @@ internal object KargaRestartCopy {
     const val DONE = "Hermes is back"
     fun failed(server: String): String = "Hermes didn’t restart. Its log on $server says why."
     fun oldServer(server: String): String = "Karga on $server is too old for this. Run karga update there first."
-    fun lost(server: String): String = "Lost touch with $server, so I can’t tell if Hermes is back."
+    fun lost(server: String): String = "Lost touch with $server, so it’s unclear whether Hermes is back."
 }
 
 /** How a restart ended, as far as the phone can tell. */

@@ -705,7 +705,7 @@ internal fun interface TypedChatPort {
     /** Removes one scheduled job by its id. False when the server refused it; null when no answer came. */
     suspend fun deleteAutomation(jobId: String): Boolean? = false
 
-    /** The places a job of the bot on screen may report to. Null when they cannot be read, or the server is too old to change them. */
+    /** The places a job of the bot on screen may report to. Null when no answer came; empty when the server is too old to change them. */
     suspend fun deliveryTargets(): List<DeliveryTarget>? = null
 
     /** Sends the results of a job of the bot on screen to [deliver], Hermes' comma list. */

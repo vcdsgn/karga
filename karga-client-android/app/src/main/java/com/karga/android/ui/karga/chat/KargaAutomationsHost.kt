@@ -175,8 +175,13 @@ internal fun KargaAutomationsHost(
         working = true
         scope.launch {
             try {
-                targets = chat.deliveryTargets()
-                if (targets == null) automationToast = KargaAutomationCopy.DELIVERY_OLD else reportFor = jobs
+                val places = chat.deliveryTargets()
+                targets = places
+                when {
+                    places == null -> automationToast = KargaAutomationCopy.DELIVERY_UNREAD
+                    places.isEmpty() -> automationToast = KargaAutomationCopy.DELIVERY_OLD
+                    else -> reportFor = jobs
+                }
             } finally {
                 working = false
             }

@@ -128,6 +128,27 @@ class AutomationListReconnectTest {
     }
 
     @Test
+    fun `asking where a job reports tells a lost connection from an old server`() {
+        connection.value = ConnectionNote.Online
+        var places: List<com.karga.android.ui.chat.DeliveryTarget>? = null
+        val base = port(mutableListOf()) { jobs.toList() }
+        openList(object : TypedChatPort by base {
+            override suspend fun deliveryTargets() = places
+        })
+        compose.onNodeWithText("Disk check").performClick()
+        compose.onNodeWithText(KargaAutomationCopy.DELIVERS_TO).performClick()
+        compose.onNodeWithText(KargaAutomationCopy.DELIVERY_UNREAD).assertIsDisplayed()
+
+        places = emptyList() // the answer of a karga-core without the route
+        compose.onNodeWithText(KargaAutomationCopy.DELIVERS_TO).performClick()
+        compose.onNodeWithText(KargaAutomationCopy.DELIVERY_OLD).assertIsDisplayed()
+
+        places = listOf(com.karga.android.ui.chat.DeliveryTarget("telegram", "Telegram", ready = true))
+        compose.onNodeWithText(KargaAutomationCopy.DELIVERS_TO).performClick()
+        compose.onNodeWithText("Where should it report?").assertIsDisplayed()
+    }
+
+    @Test
     fun `leaving an unconfirmed save brings the list up to date, because the banner sends the user there`() {
         val jobs = mutableListOf(AutomationJob("j1", "Disk check", "every friday 17:00", "p", true, false, null, null, null, null))
         val fetches = mutableListOf<String>()

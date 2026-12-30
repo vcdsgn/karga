@@ -92,6 +92,7 @@ internal object KargaAutomationCopy {
     const val DELIVERY_SAVED = "Done. It reports there from now on."
     const val DELIVERY_REFUSED = "Hermes didn’t take that. Is the channel set up on the server?"
     const val DELIVERY_LOST = "No answer from the server. Check where it reports before trying again."
+    const val DELIVERY_UNREAD = "Couldn’t reach your server. Try again in a moment."
     const val DELIVERY_OLD = "Your server can’t change this yet. Run karga update there first."
     const val DELETED = "Deleted"
     const val DELETE_REFUSED = "Couldn’t delete it. Hermes said no."
